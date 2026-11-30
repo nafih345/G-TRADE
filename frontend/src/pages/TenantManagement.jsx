@@ -33,7 +33,7 @@ import CustomerClientsPanel from '../components/superadmin/licensing/CustomerCli
 import { LIC_API } from '../components/superadmin/licensing/licenceApi';
 import { AuditTab, PlansTab } from './LicenceManagement';
 import { SUBSCRIPTION_STATUS } from '../components/superadmin/licensing/HostedSubscriptionFields';
-import ClientWorkspaceDialog, { WORKSPACE_TABS } from '../components/superadmin/ClientWorkspaceDialog';
+import ClientWorkspaceDialog, { WORKSPACE_TABS, subscriptionView } from '../components/superadmin/ClientWorkspaceDialog';
 import { DeactivateDialog, ReactivateDialog } from '../components/superadmin/LifecycleDialogs';
 import {
   API, STATUS_META, copy, countryName, fmtDate, isReauth, lifecycleOf, packageLabel, planLabel,
@@ -93,7 +93,7 @@ function SuccessBanner({ created, onClose }) {
             <KeyReveal licence={licence} note={`Signed licence key for Installation ID ${licence.install_id}. Send it to the customer: Licence Details → Activate (offline).`} />
           ) : (
             <Typography variant="body2">
-              No Installation ID yet. When the customer sends it, open the client → <b>Manage</b> → <b>Subscription Plans</b>
+              No Installation ID yet. When the customer sends it, open the client → <b>Manage</b> → <b>Subscription &amp; Plans</b>
               {' '}→ <b>Bind installation &amp; generate key</b>.
             </Typography>
           )}
@@ -290,7 +290,7 @@ export default function TenantManagement() {
 
   const by = summary?.by_status || {};
   const quickFilter = (next) => { setExpiring(false); setStatus((s) => (s === next ? '' : next)); setPage(0); };
-  const moduleNames = (t) => (t.modules || []).map((m) => catalog?.modules.find((x) => x.key === m)?.label || m).join(', ');
+  const moduleLabels = (t) => (t.modules || []).map((m) => catalog?.modules.find((x) => x.key === m)?.label || m);
   const filtered = Boolean(query || status || plan || country || expiring);
 
   return (
@@ -390,15 +390,15 @@ export default function TenantManagement() {
                   <TableCell>Client</TableCell>
                   <TableCell sx={{ display: { xs: 'none', xl: 'table-cell' } }}>Company</TableCell>
                   <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Country</TableCell>
-                  <TableCell>{IS_LOCAL_EDITION ? 'Subscription Plan' : 'Plan'}</TableCell>
-                  {IS_LOCAL_EDITION && <TableCell>Subscription ID</TableCell>}
-                  {IS_LOCAL_EDITION && <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Installation ID</TableCell>}
-                  {IS_LOCAL_EDITION && <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Start Date</TableCell>}
-                  <TableCell sx={{ display: { xs: 'none', xl: 'table-cell' } }}>{IS_LOCAL_EDITION ? 'Enabled Modules' : 'Modules'}</TableCell>
+                  <TableCell>Subscription ID</TableCell>
+                  <TableCell>Subscription Plan</TableCell>
+                  <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Installation ID</TableCell>
+                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Start Date</TableCell>
+                  <TableCell>Expiry Date</TableCell>
+                  <TableCell>Subscription Status</TableCell>
+                  <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Enabled Modules</TableCell>
                   <TableCell align="right">Users</TableCell>
                   <TableCell align="right">Branches</TableCell>
-                  <TableCell>{IS_LOCAL_EDITION ? 'Subscription Status' : 'Status'}</TableCell>
-                  <TableCell>{IS_LOCAL_EDITION ? 'Expiry Date' : 'Expiry'}</TableCell>
                   <TableCell align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
@@ -407,15 +407,20 @@ export default function TenantManagement() {
                   const meta = STATUS_META[t.status] || STATUS_META.ACTIVE;
                   const life = lifecycleOf(t.status);
                   const soon = t.days_to_expiry != null && t.days_to_expiry >= 0 && t.days_to_expiry <= 30;
-                  // Windows edition: the workspace's current subscription (server: by dates + status).
-                  const sub = IS_LOCAL_EDITION && !t.is_platform ? t.subscription : null;
+                  // The client's current subscription: the signed one (server picks it by dates +
+                  // status), else the plan and dates kept on the workspace itself.
+                  const sub = t.is_platform ? null : subscriptionView(t);
                   const subMeta = sub ? SUBSCRIPTION_STATUS[sub.status] : null;
+                  const mods = moduleLabels(t);
                   return (
                     <TableRow key={t.id} hover sx={{ opacity: t.status === 'INACTIVE' ? 0.7 : 1, cursor: 'pointer' }}
                       onClick={() => openWorkspace(t.id)}>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         #{t.id}
-                        <Typography variant="caption" color="text.secondary" component="div" noWrap sx={{ maxWidth: 120 }}>{t.code}</Typography>
+                        <Typography variant="caption" color="text.secondary" component="div" noWrap sx={{ maxWidth: 120 }}
+                          title={sub?.clientId ? `Client ID ${sub.clientId}` : `Client code ${t.code}`}>
+                          {sub?.clientId || t.code}
+                        </Typography>
                       </TableCell>
                       <TableCell sx={{ maxWidth: 220 }}>
                         <Typography variant="body2" fontWeight={600} noWrap title={t.name}>{t.name}</Typography>
@@ -429,59 +434,63 @@ export default function TenantManagement() {
                       <TableCell sx={{ display: { xs: 'none', xl: 'table-cell' }, maxWidth: 180 }}>
                         <Typography variant="body2" noWrap title={t.company_name}>{t.company_name}</Typography>
                       </TableCell>
-                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, whiteSpace: 'nowrap' }}>{t.country ? countryName(catalog, t.country) : '—'}</TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, whiteSpace: 'nowrap' }}
+                        title={t.country_inferred ? 'From the client’s store profile' : undefined}>
+                        {t.country ? countryName(catalog, t.country) : '—'}
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 12 }} onClick={(e) => sub?.id && e.stopPropagation()}>
+                        {sub?.id ? (
+                          <>
+                            {sub.id}
+                            <Tooltip title="Copy Subscription ID">
+                              <IconButton size="small" aria-label={`Copy Subscription ID of ${t.name}`} onClick={() => copy(sub.id)}><CopyIcon fontSize="inherit" /></IconButton>
+                            </Tooltip>
+                          </>
+                        ) : (
+                          <Typography variant="caption" color="text.secondary" title="No signed subscription: plan and dates are kept on the workspace">
+                            {t.is_platform ? '—' : 'Manual'}
+                          </Typography>
+                        )}
+                      </TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                        {t.is_platform ? '—' : (sub ? sub.plan : planLabel(catalog, t.subscription_plan))}
-                        <Tooltip title={moduleNames(t)}>
-                          <Typography variant="caption" color="text.secondary" component="div" noWrap>
-                            {packageLabel(catalog, t.package)}
-                            <Box component="span" sx={{ display: { xs: 'inline', xl: 'none' } }}> · {(t.modules || []).length} modules</Box>
+                        {t.is_platform ? '—' : (sub.signed ? sub.plan : planLabel(catalog, sub.plan))}
+                        <Typography variant="caption" color="text.secondary" component="div" noWrap>{packageLabel(catalog, t.package)}</Typography>
+                      </TableCell>
+                      <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' }, fontFamily: 'monospace', fontSize: 12, whiteSpace: 'nowrap' }}
+                        title={sub?.installId || ''}>
+                        {!sub ? '—' : sub.installId ? `${sub.installId.slice(0, 8)}…`
+                          : sub.cloudHosted ? <Typography variant="caption" color="text.secondary">Cloud-hosted</Typography>
+                            : sub.signed ? <Typography variant="caption" color="warning.main">Not bound</Typography> : '—'}
+                      </TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, whiteSpace: 'nowrap' }}>
+                        {sub?.startsOn ? fmtDate(sub.startsOn) : '—'}
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap', color: soon ? 'warning.main' : (t.status === 'EXPIRED' || sub?.status === 'EXPIRED' ? 'error.main' : 'inherit') }}>
+                        {!sub ? '—' : (sub.lifetime || !sub.expiresOn ? 'Never' : fmtDate(sub.expiresOn))}
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        {subMeta ? <Chip size="small" label={subMeta.label} color={subMeta.color} /> : (
+                          <Chip size="small" label={meta.label} color={meta.color} variant={t.status === 'INACTIVE' ? 'outlined' : 'filled'} />
+                        )}
+                        {subMeta && ['INACTIVE', 'SCHEDULED'].includes(t.status) && (
+                          <Chip size="small" label={meta.label} color={meta.color} variant="outlined" sx={{ ml: 0.5 }} />
+                        )}
+                      </TableCell>
+                      <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' }, maxWidth: 240 }}>
+                        <Tooltip title={mods.join(', ') || 'No modules'}>
+                          <Typography variant="body2" noWrap>
+                            {t.is_platform ? 'All modules' : (mods.slice(0, 3).join(', ') || '—')}
+                            {!t.is_platform && mods.length > 3 && (
+                              <Typography component="span" variant="caption" color="text.secondary">{` +${mods.length - 3}`}</Typography>
+                            )}
                           </Typography>
                         </Tooltip>
-                      </TableCell>
-                      {IS_LOCAL_EDITION && (
-                        <TableCell sx={{ whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 12 }} onClick={(e) => e.stopPropagation()}>
-                          {sub ? (
-                            <>
-                              {sub.subscription_id}
-                              <Tooltip title="Copy Subscription ID">
-                                <IconButton size="small" aria-label={`Copy Subscription ID of ${t.name}`} onClick={() => copy(sub.subscription_id)}><CopyIcon fontSize="inherit" /></IconButton>
-                              </Tooltip>
-                            </>
-                          ) : '—'}
-                        </TableCell>
-                      )}
-                      {IS_LOCAL_EDITION && (
-                        <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' }, fontFamily: 'monospace', fontSize: 12, whiteSpace: 'nowrap' }}
-                          title={sub?.install_id || ''}>
-                          {sub ? (sub.install_id ? `${sub.install_id.slice(0, 8)}…` : <Typography variant="caption" color="warning.main">Not bound</Typography>) : '—'}
-                        </TableCell>
-                      )}
-                      {IS_LOCAL_EDITION && (
-                        <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, whiteSpace: 'nowrap' }}>
-                          {fmtDate(sub ? sub.starts_on : t.subscription_starts_on) || '—'}
-                        </TableCell>
-                      )}
-                      <TableCell sx={{ display: { xs: 'none', xl: 'table-cell' } }}>
-                        <Tooltip title={moduleNames(t)}><Chip size="small" variant="outlined" label={`${(t.modules || []).length} modules`} /></Tooltip>
                       </TableCell>
                       <TableCell align="right" sx={{ whiteSpace: 'nowrap', color: t.active_user_count >= t.max_users ? 'warning.main' : 'inherit' }}>
                         {t.active_user_count}/{t.max_users >= 100000 ? '∞' : t.max_users}
                       </TableCell>
                       <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                         {t.active_branch_count ?? t.branch_count}{t.max_branches ? `/${t.max_branches}` : ''}
-                      </TableCell>
-                      <TableCell>
-                        {subMeta ? <Chip size="small" label={subMeta.label} color={subMeta.color} /> : (
-                          <Chip size="small" label={meta.label} color={meta.color} variant={t.status === 'INACTIVE' ? 'outlined' : 'filled'} />
-                        )}
-                        {subMeta && t.status === 'INACTIVE' && (
-                          <Chip size="small" label={meta.label} color={meta.color} variant="outlined" sx={{ ml: 0.5 }} />
-                        )}
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: 'nowrap', color: soon ? 'warning.main' : (t.status === 'EXPIRED' ? 'error.main' : 'inherit') }}>
-                        {sub ? (sub.lifetime ? 'Never' : fmtDate(sub.expires_on))
-                          : (t.subscription_expires_on ? fmtDate(t.subscription_expires_on) : '—')}
                       </TableCell>
                       <TableCell align="right" sx={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                         <Tooltip title="Profile, subscription, modules, users and branches">
@@ -522,7 +531,7 @@ export default function TenantManagement() {
                 })}
                 {!loading && !rows.length && (
                   <TableRow>
-                    <TableCell colSpan={IS_LOCAL_EDITION ? 14 : 11} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                    <TableCell colSpan={14} align="center" sx={{ py: 4, color: 'text.secondary' }}>
                       {filtered ? 'No client matches these filters.' : 'No clients yet — use “New client”.'}
                     </TableCell>
                   </TableRow>

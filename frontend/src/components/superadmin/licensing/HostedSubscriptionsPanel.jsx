@@ -1,4 +1,5 @@
-// Client Management → Hosted Workspaces → Manage → Subscription Plans (Windows Local Super Admin).
+// Client Management → Manage → Subscription & Plans: Windows Local Hosted Workspaces and the cloud
+// console's clients (Cloud Edition licences: no Installation ID to bind; the plan drives the terms).
 // The workspace's CURRENT subscription (chosen by the server from validity dates and status), its
 // whole history, and every action on the correct client + subscription: new subscription / change
 // plan, renew, change start date, bind or change the Installation ID (signed key), copy the key,
@@ -86,6 +87,8 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
   const ren = current ? (RENEWAL_STATUS[current.renewal_status] || null) : null;
   const act = current ? activationMeta(current, true) : null;
   const signing = licCatalog?.signing;
+  const cloud = licCatalog ? !licCatalog.local : false;
+  const cloudLic = current?.edition === 'CLOUD';
 
   return (
     <Box>
@@ -107,7 +110,10 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
         </Stack>
         {!current ? (
           <Typography variant="body2" color="text.secondary">
-            {tenant.name} has no subscription yet. Create one below; the client&apos;s details are taken from this workspace.
+            {cloud
+              ? <>{tenant.name} has no signed subscription. Its plan and dates are kept on the workspace (Manual subscription above).
+                {' '}Create a subscription below to have the plan&apos;s term, modules, seats and branches applied and enforced by a licence.</>
+              : <>{tenant.name} has no subscription yet. Create one below; the client&apos;s details are taken from this workspace.</>}
           </Typography>
         ) : (
           <Grid container spacing={2}>
@@ -127,7 +133,7 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
             <Grid item xs={12} md={5}>
               <Box component="dl" sx={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: 2, rowGap: 0.6, m: 0, fontSize: 14 }}>
                 <Field label="Installation ID">
-                  {current.install_id ? (
+                  {cloudLic && !current.install_id ? <Typography variant="body2" component="span">Cloud-hosted (no installation)</Typography> : current.install_id ? (
                     <>
                       <Box component="span" sx={{ fontFamily: 'monospace' }}>{current.install_id}</Box>
                       <Tooltip title="Copy Installation ID"><IconButton size="small" aria-label="Copy Installation ID" onClick={() => copy(current.install_id)}><CopyIcon fontSize="inherit" /></IconButton></Tooltip>
@@ -141,12 +147,12 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
             </Grid>
             <Grid item xs={12}>
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                {!current.install_id && current.status !== 'REVOKED' && (
+                {!cloudLic && !current.install_id && current.status !== 'REVOKED' && (
                   <Button size="small" variant="contained" onClick={() => setOpenLicence({ id: current.id, action: 'bind' })}>
                     Bind installation &amp; generate key
                   </Button>
                 )}
-                {current.install_id && current.status !== 'REVOKED' && (
+                {!cloudLic && current.install_id && current.status !== 'REVOKED' && (
                   <Button size="small" variant="outlined" onClick={() => setOpenLicence({ id: current.id, action: 'replace-key' })}>
                     Change Installation ID
                   </Button>
@@ -155,10 +161,10 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
                   <Button size="small" variant="outlined" startIcon={<CopyIcon />} onClick={() => copyLicenceKey(current)}>Copy licence key</Button>
                 )}
                 {current.status !== 'REVOKED' && !current.lifetime && (
-                  <Button size="small" variant="outlined" onClick={() => setOpenLicence({ id: current.id, action: 'renew' })}>Renew</Button>
+                  <Button size="small" variant="contained" onClick={() => setOpenLicence({ id: current.id, action: 'renew' })}>Renew / extend</Button>
                 )}
                 {current.status !== 'REVOKED' && (
-                  <Button size="small" variant="outlined" onClick={() => setOpenLicence({ id: current.id, action: 'change-plan' })}>Change plan</Button>
+                  <Button size="small" variant="outlined" onClick={() => setOpenLicence({ id: current.id, action: 'change-plan' })}>Upgrade / downgrade plan</Button>
                 )}
                 {current.status !== 'REVOKED' && (
                   <Button size="small" variant="outlined" onClick={() => setOpenLicence({ id: current.id, action: 'change-start' })}>Change start date</Button>
@@ -191,8 +197,10 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
           {errors.general && <Alert severity="error" sx={{ mb: 1 }}>{errors.general}</Alert>}
           <HostedSubscriptionFields licCatalog={licCatalog} value={form} onChange={setForm} errors={errors} disabled={saving} />
           <Typography variant="caption" color="text.secondary" display="block">
-            The subscription is created for {tenant.name} with this workspace&apos;s enabled modules and limits. A new plan for the
-            same client and Installation ID replaces the previous licence on the customer&apos;s PC; their data is kept.
+            {cloud
+              ? `The subscription is created for ${tenant.name}. The plan's modules, seats and branches replace the workspace's current ones; the data is kept.`
+              : <>The subscription is created for {tenant.name} with this workspace&apos;s enabled modules and limits. A new plan for the
+                {' '}same client and Installation ID replaces the previous licence on the customer&apos;s PC; their data is kept.</>}
           </Typography>
           <Stack direction="row" justifyContent="flex-end" spacing={1} sx={{ mt: 1 }}>
             <Button onClick={() => setCreating(false)} disabled={saving}>Cancel</Button>
@@ -221,7 +229,7 @@ export default function HostedSubscriptionsPanel({ tenant, onChanged }) {
                   <TableCell><Chip size="small" label={s.label} color={s.color} variant="outlined" /></TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(l.starts_on)}</TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>{l.lifetime ? 'Never' : fmtDate(l.expires_on)}</TableCell>
-                  <TableCell sx={{ fontFamily: 'monospace', fontSize: 12 }}>{l.install_id || '—'}</TableCell>
+                  <TableCell sx={{ fontFamily: 'monospace', fontSize: 12 }}>{l.install_id || (l.edition === 'CLOUD' ? 'Cloud' : '—')}</TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(l.issued_at)} · rev {l.revision}</TableCell>
                   <TableCell align="right"><Button size="small" onClick={() => setOpenLicence({ id: l.id, action: null })}>Open</Button></TableCell>
                 </TableRow>

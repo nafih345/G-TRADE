@@ -237,6 +237,29 @@ def tenant_status(tenant):
     return 'TRIAL' if tenant.subscription_plan == 'TRIAL' else 'ACTIVE'
 
 
+# Subscription status of a client without a signed licence: same vocabulary as the licensed
+# subscriptions (vendor_licensing.service.subscription_status) so one list column covers both.
+RENEWAL_WINDOW_DAYS = {'MONTHLY': 7, 'QUARTERLY': 15}
+
+
+def subscription_state(tenant, today=None):
+    """ACTIVE | UPCOMING (starts later) | RENEWAL_DUE | EXPIRED | LIFETIME | TRIAL, from the
+    client's own plan / start / expiry fields. Deactivation is shown separately (status)."""
+    today = today or timezone.localdate()
+    plan = tenant.subscription_plan or 'PERPETUAL'
+    starts, expires = tenant.subscription_starts_on, tenant.subscription_expires_on
+    if starts and starts > today:
+        return 'UPCOMING'
+    if plan == 'PERPETUAL' or not expires:
+        return 'LIFETIME' if plan == 'PERPETUAL' else 'ACTIVE'
+    if expires < today:
+        return 'EXPIRED'
+    if plan == 'TRIAL':
+        return 'TRIAL'
+    window = RENEWAL_WINDOW_DAYS.get(plan, 30)
+    return 'RENEWAL_DUE' if (expires - today).days <= window else 'ACTIVE'
+
+
 class TenantSerializer(serializers.ModelSerializer):
     """List / detail row. primary_admin, branch_count and active_user_count come from maps the
     view builds for the whole page in a few queries (TenantAdminViewSet._context_for)."""
@@ -254,6 +277,12 @@ class TenantSerializer(serializers.ModelSerializer):
     active_branch_count = serializers.SerializerMethodField()
     days_to_expiry = serializers.SerializerMethodField()
     subscription = serializers.SerializerMethodField()
+    # The client's country: its own, else inferred from the store profile / localization settings
+    # (country_inferred = True; the Tenant field itself stays blank until someone saves one).
+    country = serializers.SerializerMethodField()
+    country_inferred = serializers.SerializerMethodField()
+    # One subscription lifecycle state for every client, licensed or not (see subscription_state).
+    subscription_status = serializers.SerializerMethodField()
     # Is the Wholesale Order Status workflow on for this client (switch + Wholesale module)?
     enable_wholesale_order_status = serializers.SerializerMethodField()
 
@@ -261,19 +290,34 @@ class TenantSerializer(serializers.ModelSerializer):
         model = Tenant
         fields = ('id', 'name', 'code', 'is_active', 'status', 'is_platform', 'created_at',
                   'organization_id', 'organization_name', 'max_companies', 'company_name',
-                  'owner_name', 'country', 'address',
+                  'owner_name', 'country', 'country_inferred', 'address',
                   'contact_email', 'contact_phone', 'primary_admin', 'user_count', 'active_user_count',
                   'max_users', 'branch_count', 'active_branch_count', 'max_branches',
                   'package', 'modules', 'settings_features', 'module_features',
                   'enable_wholesale_order_status',
                   'subscription_plan', 'subscription_starts_on', 'subscription_expires_on', 'days_to_expiry',
                   'deactivation_category', 'deactivation_reason', 'deactivation_effective_date',
-                  'deactivation_until', 'deactivated_at', 'deactivated_by', 'subscription')
+                  'deactivation_until', 'deactivated_at', 'deactivated_by', 'subscription',
+                  'subscription_status')
         read_only_fields = fields
 
     def get_subscription(self, obj):
-        # Windows Local Hosted Workspaces: the current subscription (by dates and status), or None.
+        # The current signed subscription (by dates and status), or None: Windows Local Hosted
+        # Workspaces and licensed Cloud Edition clients alike.
         return self.context.get('subscriptions', {}).get(obj.pk)
+
+    def get_country(self, obj):
+        return (obj.country or '').strip() or self.context.get('countries', {}).get(obj.pk, '')
+
+    def get_country_inferred(self, obj):
+        return not (obj.country or '').strip() and bool(self.context.get('countries', {}).get(obj.pk))
+
+    def get_subscription_status(self, obj):
+        from apps.common import tenancy
+        if obj.pk == tenancy.DEFAULT_TENANT_ID:  # the platform account has no subscription
+            return None
+        sub = self.context.get('subscriptions', {}).get(obj.pk)
+        return sub['status'] if sub else subscription_state(obj)
 
     def get_enable_wholesale_order_status(self, obj):
         # From the row itself (no extra query per client in the list).

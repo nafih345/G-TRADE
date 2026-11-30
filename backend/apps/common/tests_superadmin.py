@@ -349,3 +349,67 @@ class ClientManagementTests(SuperAdminFixture):
         self.assertEqual((rows[tenant.pk]['status'], rows[tenant.pk]['is_active']), ('INACTIVE', False))
         actions = [r['action'] for r in self.api.get(f'{URL}{tenant.pk}/audit/').data]
         self.assertEqual(actions[:2], ['DEACTIVATION_EFFECTIVE', 'DEACTIVATION_SCHEDULED'])
+
+
+class ClientListSubscriptionTests(SuperAdminFixture):
+    """List parity with the Windows console: country never blank when the profile knows it, and one
+    subscription status for clients without a signed licence."""
+
+    def test_country_inferred_from_store_profile(self):
+        from apps.company.models import BusinessSettings
+        with tenancy.use_tenant(self.other.pk):
+            import datetime
+            Company.objects.create(name='Other Shop LLC', country='India', fiscal_year_start=datetime.date(2026, 4, 1),
+                                   fiscal_year_end=datetime.date(2027, 3, 31))
+        rows = {r['id']: r for r in self.api.get(URL).data}
+        self.assertEqual((rows[self.other.pk]['country'], rows[self.other.pk]['country_inferred']), ('IN', True))
+        # ?country= matches the country shown, inferred or not.
+        self.assertIn('Other Shop', _rows(self.api.get(URL, {'country': 'IN'})))
+        self.assertNotIn('Other Shop', _rows(self.api.get(URL, {'country': 'AE'})))
+        # The client's own field wins; nothing was written by reading.
+        self.other.refresh_from_db()
+        self.assertEqual(self.other.country, '')
+        Tenant.objects.filter(pk=self.other.pk).update(country='AE')
+        rows = {r['id']: r for r in self.api.get(URL).data}
+        self.assertEqual((rows[self.other.pk]['country'], rows[self.other.pk]['country_inferred']), ('AE', False))
+        # No Company country -> Business & Localization preference.
+        Tenant.objects.filter(pk=self.other.pk).update(country='')
+        with tenancy.use_tenant(self.other.pk):
+            Company.objects.update(country='')
+            BusinessSettings.objects.create(preferences={'country': 'QA'})
+        self.assertEqual({r['id']: r for r in self.api.get(URL).data}[self.other.pk]['country'], 'QA')
+
+    def test_subscription_status_for_manual_terms(self):
+        import datetime
+        from django.utils import timezone
+        today = timezone.localdate()
+        day = datetime.timedelta(days=1)
+
+        def status(**fields):
+            Tenant.objects.filter(pk=self.other.pk).update(**fields)
+            return {r['id']: r for r in self.api.get(URL).data}[self.other.pk]['subscription_status']
+
+        self.assertEqual(status(subscription_plan='PERPETUAL', subscription_starts_on=today, subscription_expires_on=None), 'LIFETIME')
+        self.assertEqual(status(subscription_plan='ANNUAL', subscription_expires_on=today + 200 * day), 'ACTIVE')
+        self.assertEqual(status(subscription_plan='ANNUAL', subscription_expires_on=today + 10 * day), 'RENEWAL_DUE')
+        self.assertEqual(status(subscription_plan='MONTHLY', subscription_expires_on=today + 10 * day), 'ACTIVE')
+        self.assertEqual(status(subscription_plan='ANNUAL', subscription_expires_on=today - day), 'EXPIRED')
+        self.assertEqual(status(subscription_plan='TRIAL', subscription_expires_on=today + 5 * day), 'TRIAL')
+        self.assertEqual(status(subscription_plan='ANNUAL', subscription_starts_on=today + day,
+                                subscription_expires_on=today + 300 * day), 'UPCOMING')
+        rows = {r['id']: r for r in self.api.get(URL).data}
+        self.assertIsNone(rows[self.t1.pk]['subscription_status'])  # the platform account
+
+    def test_renew_by_patching_the_expiry(self):
+        import datetime
+        from django.utils import timezone
+        today = timezone.localdate()
+        Tenant.objects.filter(pk=self.other.pk).update(subscription_plan='MONTHLY', subscription_starts_on=today - datetime.timedelta(days=40),
+                                                       subscription_expires_on=today - datetime.timedelta(days=10))
+        new_end = today + datetime.timedelta(days=30)
+        res = self.api.patch(f'{URL}{self.other.pk}/', {'subscription_starts_on': today.isoformat(),
+                                                         'subscription_expires_on': new_end.isoformat()}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual((res.data['status'], res.data['subscription_status']), ('ACTIVE', 'ACTIVE'))
+        actions = [r['action'] for r in self.api.get(f'{URL}{self.other.pk}/audit/').data]
+        self.assertIn('SUBSCRIPTION_CHANGED', actions)

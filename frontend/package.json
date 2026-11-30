@@ -37,7 +37,8 @@
     "test:ui-scale": "node --import ./src/utils/__tests__/viteResolve.mjs --test src/utils/__tests__/uiScale.test.js",
     "test:desktop-print": "node --test src/utils/__tests__/desktopPrint.test.js",
     "test:vendor-licensing": "node --test src/utils/__tests__/vendorLicensing.test.js",
-    "test:offer-whatsapp": "node --test src/utils/__tests__/offerWhatsApp.test.js"
+    "test:offer-whatsapp": "node --test src/utils/__tests__/offerWhatsApp.test.js",
+    "test:subscription-terms": "node --test src/utils/__tests__/subscriptionTerms.test.js"
   },
   "dependencies": {
     "@emotion/react": "^11.11.4",

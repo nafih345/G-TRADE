@@ -1,4 +1,5 @@
-// One client's workspace in the platform console: Overview (profile, seats, status), Modules &
+// One client's workspace in the platform console: Overview (client details, limits, status),
+// Subscription & Plans (current subscription, renew / extend / change plan, history), Modules &
 // Permissions, Users, Branches, Data & Audit (read-only records), Backups and History. Every save answers with the full client detail, which
 // replaces what is shown here and is passed up (onUpdated) to refresh the list row.
 import React, { useCallback, useEffect, useState } from 'react';
@@ -19,10 +20,12 @@ import ClientDataPanel from './ClientDataPanel';
 import ClientBackupsPanel from './ClientBackupsPanel';
 import { DeactivateDialog, ReactivateDialog } from './LifecycleDialogs';
 import HostedSubscriptionsPanel from './licensing/HostedSubscriptionsPanel';
+import ManualSubscriptionPanel from './ManualSubscriptionPanel';
+import { SUBSCRIPTION_STATUS } from './licensing/HostedSubscriptionFields';
 import { IS_LOCAL_EDITION } from '../../utils/edition';
 import { useAuth } from '../../context/AuthContext';
 import {
-  API, STATUS_META, fmtDate, fmtDateTime, isReauth, lifecycleOf, packageLabel, planLabel, splitErrors,
+  API, STATUS_META, countryName, fmtDate, fmtDateTime, isReauth, lifecycleOf, packageLabel, planLabel, splitErrors,
 } from './clientApi';
 
 const ACTION_LABELS = {
@@ -58,8 +61,8 @@ const ACTION_LABELS = {
   BACKUP_SCHEDULE_CHANGED: 'Backup schedule changed',
 };
 
-// Tab indexes (existing values unchanged). Windows edition: Subscription Plans is shown second but
-// keeps index 7, so links that open a tab by number keep working.
+// Tab indexes (existing values unchanged). Subscription & Plans is shown second but keeps index 7,
+// so links that open a tab by number keep working.
 export const WORKSPACE_TABS = { overview: 0, modules: 1, users: 2, branches: 3, data: 4, backups: 5, history: 6, subscription: 7 };
 
 const describe = (row, catalog) => {
@@ -85,12 +88,25 @@ const describe = (row, catalog) => {
   return '';
 };
 
-// Overview form fields: [key, kind]. Numbers and dates are compared / sent in their API shape.
+// Overview form fields: [key, kind]. Numbers are compared / sent in their API shape. The plan and
+// its dates are managed in the Subscription & Plans tab.
 const OVERVIEW_FIELDS = [
   ['name', 'text'], ['owner_name', 'text'], ['contact_email', 'text'], ['contact_phone', 'text'],
   ['country', 'text'], ['address', 'text'], ['max_users', 'int'], ['max_branches', 'intOrNull'],
-  ['subscription_plan', 'text'], ['subscription_starts_on', 'date'], ['subscription_expires_on', 'date'],
 ];
+
+/** The client's current subscription for display: the signed one, else the workspace's own terms. */
+export const subscriptionView = (t) => {
+  const sub = t.subscription;
+  if (sub) {
+    return { signed: true, id: sub.subscription_id, clientId: sub.client_code, plan: sub.plan, startsOn: sub.starts_on,
+      expiresOn: sub.expires_on, lifetime: sub.lifetime, installId: sub.install_id, status: sub.status,
+      cloudHosted: !sub.install_id && !IS_LOCAL_EDITION };
+  }
+  return { signed: false, id: null, clientId: null, plan: t.subscription_plan, startsOn: t.subscription_starts_on,
+    expiresOn: t.subscription_expires_on, lifetime: t.subscription_plan === 'PERPETUAL', installId: null,
+    status: t.subscription_status, cloudHosted: !IS_LOCAL_EDITION };
+};
 const toApi = (kind, value) => {
   if (kind === 'int') return Number(value);
   if (kind === 'intOrNull' || kind === 'date') return value === '' || value == null ? null : (kind === 'date' ? value : Number(value));
@@ -98,6 +114,11 @@ const toApi = (kind, value) => {
 };
 
 function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscriptions }) {
+  const view = subscriptionView(tenant);
+  const subMeta = SUBSCRIPTION_STATUS[view.status];
+  // A licensed cloud client's seats and branches come from its licence; a Windows hosted workspace
+  // keeps them editable (its subscription drives plan and dates only).
+  const limitsManaged = !IS_LOCAL_EDITION && Boolean(tenant.licence);
   const [form, setForm] = useState({});
   const [errors, setErrors] = useState({});
   useEffect(() => {
@@ -105,15 +126,17 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
     setErrors({});
   }, [tenant]);
   const set = (key) => (e) => { setForm((f) => ({ ...f, [key]: e.target.value })); setErrors((x) => ({ ...x, [key]: undefined })); };
-  const changed = OVERVIEW_FIELDS.filter(([k, kind]) => toApi(kind, form[k]) !== toApi(kind, tenant[k] ?? ''));
+  // An inferred country (blank on the client, taken from its store profile) counts as a change so
+  // Save stores it on the client.
+  const changed = OVERVIEW_FIELDS.filter(([k, kind]) => toApi(kind, form[k]) !== toApi(kind, tenant[k] ?? '')
+    || (k === 'country' && tenant.country_inferred && form.country));
   const dirty = changed.length > 0;
   const status = STATUS_META[tenant.status] || STATUS_META.ACTIVE;
-  const perpetual = form.subscription_plan === 'PERPETUAL';
 
   const submit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(changed.map(([k, kind]) => [k, toApi(kind, form[k])]));
-    if (perpetual && 'subscription_plan' in body) delete body.subscription_expires_on;
+    if (limitsManaged) { delete body.max_users; delete body.max_branches; }
     const fieldErrors = await onSave(body, OVERVIEW_FIELDS.map(([k]) => k));
     if (fieldErrors) setErrors(fieldErrors);
   };
@@ -135,63 +158,29 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
             <Grid item xs={12} sm={6}>
               {field('country', 'Country', {
                 select: true,
+                helperText: tenant.country_inferred ? 'Taken from the store profile — Save to keep it on the client' : undefined,
                 children: [<MenuItem key="" value="">—</MenuItem>,
                   ...(catalog.localization?.countries || []).map((c) => <MenuItem key={c.code} value={c.code}>{c.name}</MenuItem>)],
               })}
             </Grid>
             <Grid item xs={12} sm={6}>{field('address', 'Address', { inputProps: { maxLength: 1000 } })}</Grid>
           </Grid>
-          {!tenant.is_platform && IS_LOCAL_EDITION && (tenant.licence || tenant.subscription) && (
+          {!tenant.is_platform && (
             <>
-              <Alert severity="info" sx={{ mb: 2 }}
-                action={<Button size="small" color="inherit" onClick={onSubscriptions}>Subscription Plans</Button>}>
-                Plan, start and expiry come from subscription <b>{(tenant.subscription || tenant.licence).subscription_id || tenant.licence.lic_id}</b>.
-                {' '}Change, renew or bind it in Subscription Plans.
-              </Alert>
               <Typography variant="subtitle2" fontWeight={700} gutterBottom>Limits</Typography>
+              {limitsManaged && (
+                <Alert severity="info" sx={{ mb: 2 }}
+                  action={<Button size="small" color="inherit" onClick={onSubscriptions}>Subscription &amp; Plans</Button>}>
+                  Seats, branches and modules come from subscription <b>{tenant.licence.lic_id}</b>. Change the plan to change them.
+                </Alert>
+              )}
               <Grid container columnSpacing={2}>
                 <Grid item xs={6} sm={4}>
-                  {field('max_users', 'Max users (seats)', { type: 'number', inputProps: { min: 1, max: 10000 },
+                  {field('max_users', 'Max users (seats)', { type: 'number', inputProps: { min: 1, max: 10000 }, disabled: limitsManaged,
                     helperText: `${tenant.active_user_count} active now` })}
                 </Grid>
                 <Grid item xs={6} sm={4}>
-                  {field('max_branches', 'Max branches', { type: 'number', inputProps: { min: 1, max: 1000 },
-                    helperText: `${tenant.active_branch_count ?? tenant.branch_count} active · blank = no limit` })}
-                </Grid>
-              </Grid>
-            </>
-          )}
-          {!tenant.is_platform && !IS_LOCAL_EDITION && tenant.licence && (
-            <Alert severity="info" sx={{ mb: 2 }}
-              action={<Button size="small" color="inherit" href="#/superadmin/licences">Licences</Button>}>
-              Subscription, seats, branches and modules are managed by licence <b>{tenant.licence.lic_id}</b>
-              {' '}({tenant.licence.plan}, {tenant.licence.lifetime ? 'lifetime' : `until ${fmtDate(tenant.licence.expires_on)}`}).
-              Renew or change the plan in Licences &amp; Plans.
-            </Alert>
-          )}
-          {!tenant.is_platform && !tenant.licence && !(IS_LOCAL_EDITION && tenant.subscription) && (
-            <>
-              <Typography variant="subtitle2" fontWeight={700} gutterBottom>Subscription &amp; limits</Typography>
-              <Grid container columnSpacing={2}>
-                <Grid item xs={12} sm={4}>
-                  {field('subscription_plan', 'Plan', {
-                    select: true,
-                    children: (catalog.subscription_plans || []).map((p) => <MenuItem key={p.key} value={p.key}>{p.label}</MenuItem>),
-                  })}
-                </Grid>
-                <Grid item xs={6} sm={4}>{field('subscription_starts_on', 'Start date', { type: 'date', InputLabelProps: { shrink: true } })}</Grid>
-                <Grid item xs={6} sm={4}>
-                  {field('subscription_expires_on', form.subscription_plan === 'TRIAL' ? 'Trial ends' : 'Expiry date', {
-                    type: 'date', InputLabelProps: { shrink: true }, disabled: perpetual,
-                    helperText: perpetual ? 'No expiry' : 'Last day the client can work',
-                  })}
-                </Grid>
-                <Grid item xs={6} sm={4}>
-                  {field('max_users', 'Max users (seats)', { type: 'number', inputProps: { min: 1, max: 10000 },
-                    helperText: `${tenant.active_user_count} active now` })}
-                </Grid>
-                <Grid item xs={6} sm={4}>
-                  {field('max_branches', 'Max branches', { type: 'number', inputProps: { min: 1, max: 1000 },
+                  {field('max_branches', 'Max branches', { type: 'number', inputProps: { min: 1, max: 1000 }, disabled: limitsManaged,
                     helperText: `${tenant.active_branch_count ?? tenant.branch_count} active · blank = no limit` })}
                 </Grid>
               </Grid>
@@ -208,17 +197,30 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
         <Box component="dl" sx={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: 2, rowGap: 0.75, m: 0, fontSize: 14 }}>
           <dt>Status</dt><dd style={{ margin: 0 }}><Chip size="small" label={status.label} color={status.color} /></dd>
           <dt>Tenant ID</dt><dd style={{ margin: 0 }}>#{tenant.id} · {tenant.code}</dd>
+          <dt>Client ID</dt><dd style={{ margin: 0, fontFamily: 'monospace' }}>{view.clientId || tenant.code}</dd>
           <dt>Company</dt><dd style={{ margin: 0 }}>{tenant.company_name || '—'}</dd>
+          <dt>Country</dt><dd style={{ margin: 0 }}>{tenant.country ? countryName(catalog, tenant.country) : '—'}</dd>
           <dt>Created</dt><dd style={{ margin: 0 }}>{fmtDate(tenant.created_at)}</dd>
           <dt>Owner login</dt><dd style={{ margin: 0, fontFamily: 'monospace' }}>{tenant.primary_admin || '—'}</dd>
           <dt>Branches</dt><dd style={{ margin: 0 }}>{tenant.active_branch_count ?? tenant.branch_count} active{tenant.max_branches ? ` of ${tenant.max_branches}` : ''}</dd>
+          <dt>Enabled modules</dt>
+          <dd style={{ margin: 0 }}>{tenant.is_platform ? 'All' : `${(tenant.modules || []).length} · ${packageLabel(catalog, tenant.package)}`}</dd>
           {!tenant.is_platform && (
             <>
-              <dt>Plan</dt><dd style={{ margin: 0 }}>{planLabel(catalog, tenant.subscription_plan)}</dd>
-              <dt>Expires</dt>
-              <dd style={{ margin: 0 }}>
-                {tenant.subscription_expires_on ? `${fmtDate(tenant.subscription_expires_on)} (${tenant.days_to_expiry >= 0 ? `${tenant.days_to_expiry} days left` : 'ended'})` : 'Never'}
+              <dt>Subscription ID</dt><dd style={{ margin: 0, fontFamily: 'monospace' }}>{view.id || '— (manual terms)'}</dd>
+              <dt>Installation ID</dt>
+              <dd style={{ margin: 0, fontFamily: 'monospace', wordBreak: 'break-all' }}>
+                {view.installId || (view.cloudHosted ? 'Cloud-hosted' : (view.signed ? 'Not bound yet' : '—'))}
               </dd>
+              <dt>Plan</dt><dd style={{ margin: 0 }}>{view.signed ? view.plan : planLabel(catalog, view.plan)}</dd>
+              <dt>Start date</dt><dd style={{ margin: 0 }}>{fmtDate(view.startsOn)}</dd>
+              <dt>Expiry date</dt>
+              <dd style={{ margin: 0 }}>
+                {view.lifetime || !view.expiresOn ? 'Never'
+                  : `${fmtDate(view.expiresOn)} (${tenant.days_to_expiry >= 0 ? `${tenant.days_to_expiry} days left` : 'ended'})`}
+              </dd>
+              <dt>Subscription</dt>
+              <dd style={{ margin: 0 }}>{subMeta ? <Chip size="small" variant="outlined" label={subMeta.label} color={subMeta.color} /> : '—'}</dd>
             </>
           )}
           {tenant.status !== 'ACTIVE' && (
@@ -231,10 +233,13 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
           )}
         </Box>
         {!tenant.is_platform && (
-          <Button sx={{ mt: 2 }} variant="outlined" color={lifecycleOf(tenant.status).color} startIcon={<PowerIcon />}
-            onClick={onLifecycle}>
-            {`${lifecycleOf(tenant.status).label} client…`}
-          </Button>
+          <Stack direction="row" spacing={1} sx={{ mt: 2 }} flexWrap="wrap" useFlexGap>
+            <Button variant="outlined" onClick={onSubscriptions}>Manage subscription</Button>
+            <Button variant="outlined" color={lifecycleOf(tenant.status).color} startIcon={<PowerIcon />}
+              onClick={onLifecycle}>
+              {`${lifecycleOf(tenant.status).label} client…`}
+            </Button>
+          </Stack>
         )}
       </Grid>
     </Grid>
@@ -399,7 +404,7 @@ export default function ClientWorkspaceDialog({ catalog, tenantId, initialTab = 
         </Stack>
         <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ mt: 1 }}>
           <Tab label="Overview" value={0} />
-          {IS_LOCAL_EDITION && data && !data.is_platform && <Tab label="Subscription Plans" value={WORKSPACE_TABS.subscription} />}
+          {data && !data.is_platform && <Tab label="Subscription & Plans" value={WORKSPACE_TABS.subscription} />}
           <Tab label="Modules & Permissions" value={1} />
           <Tab label={data ? `Users (${data.users.length})` : 'Users'} value={2} />
           <Tab label={data ? `Branches (${data.branches.length})` : 'Branches'} value={3} />
@@ -413,9 +418,14 @@ export default function ClientWorkspaceDialog({ catalog, tenantId, initialTab = 
         {!data && !error && <LinearProgress />}
         {data && tab === 0 && <Overview catalog={catalog} tenant={data} onSave={save} saving={saving} onLifecycle={() => setLifecycle(true)}
           onSubscriptions={() => setTab(WORKSPACE_TABS.subscription)} />}
-        {data && tab === WORKSPACE_TABS.subscription && IS_LOCAL_EDITION && !data.is_platform && (
-          <HostedSubscriptionsPanel tenant={data}
-            onChanged={() => axios.get(`${API}${tenantId}/`).then(({ data: d }) => changed(d)).catch(() => {})} />
+        {data && tab === WORKSPACE_TABS.subscription && !data.is_platform && (
+          <>
+            {!data.licence && !data.subscription && (
+              <ManualSubscriptionPanel catalog={catalog} tenant={data} onSave={save} saving={saving} />
+            )}
+            <HostedSubscriptionsPanel tenant={data}
+              onChanged={() => axios.get(`${API}${tenantId}/`).then(({ data: d }) => changed(d)).catch(() => {})} />
+          </>
         )}
         {data && tab === 1 && <ModulesTab catalog={catalog} tenant={data} onSave={save} saving={saving} />}
         {data && tab === 2 && <ClientUsersPanel catalog={catalog} tenant={data} onChanged={changed} />}

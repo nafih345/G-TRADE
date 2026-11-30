@@ -19,6 +19,7 @@ export const SUBSCRIPTION_STATUS = {
   SUSPENDED: { label: 'Suspended', color: 'warning' },
   LIFETIME: { label: 'Lifetime', color: 'success' },
   REVOKED: { label: 'Revoked', color: 'default' },
+  TRIAL: { label: 'Trial', color: 'info' },
   NONE: { label: 'No subscription', color: 'default' },
 };
 
@@ -33,8 +34,12 @@ export const plannedStatus = (preview, startsOn) => {
 
 export default function HostedSubscriptionFields({ licCatalog, value, onChange, errors = {}, disabled }) {
   const [preview, setPreview] = useState(null);
-  const plans = (licCatalog?.plans || []).filter((p) => p.edition === 'WINDOWS_LOCAL');
-  const presets = LOCAL_SUBSCRIPTIONS.map(([code, label]) => [plans.find((p) => p.code === code), label]).filter(([p]) => p);
+  // Windows Local: the five local presets. Cloud console: every active Cloud Edition plan (a cloud
+  // workspace has no installation to bind, so the Installation ID field is not shown there).
+  const cloud = licCatalog ? !licCatalog.local : false;
+  const plans = (licCatalog?.plans || []).filter((p) => p.edition === (cloud ? 'CLOUD' : 'WINDOWS_LOCAL'));
+  const presets = cloud ? plans.map((p) => [p, p.name])
+    : LOCAL_SUBSCRIPTIONS.map(([code, label]) => [plans.find((p) => p.code === code), label]).filter(([p]) => p);
   const set = (patch) => onChange({ ...value, ...patch });
 
   useEffect(() => {
@@ -60,6 +65,7 @@ export default function HostedSubscriptionFields({ licCatalog, value, onChange, 
       </ToggleButtonGroup>
       <Typography variant="caption" display="block" color={errors.licence_plan_id || errors.plan_id ? 'error' : 'text.secondary'} sx={{ mb: 1.5 }}>
         {errors.licence_plan_id || errors.plan_id
+          || (cloud ? (presets.length ? 'The plan sets the term, modules, seats and branches.' : 'No active Cloud Edition plan — create one in Licences & Plans.') : null)
           || 'Monthly = 1 calendar month · Quarterly = 3 · Half-Yearly = 6 · Yearly = 12 · Lifetime = never expires'}
       </Typography>
       <Grid container columnSpacing={2}>
@@ -80,15 +86,15 @@ export default function HostedSubscriptionFields({ licCatalog, value, onChange, 
             <Box>{st ? <Chip size="small" label={st.label} color={st.color} /> : <Typography variant="body2">—</Typography>}</Box>
           </Stack>
         </Grid>
-        <Grid item xs={12}>
+        {!cloud && <Grid item xs={12}>
           <TextField fullWidth size="small" multiline maxRows={3} disabled={disabled}
             label="Customer Installation ID (optional)" value={value.installation || ''}
             onChange={(e) => set({ installation: e.target.value })}
             error={Boolean(errors.installation)} inputProps={{ spellCheck: false, 'aria-label': 'Customer Installation ID' }}
             helperText={errors.installation || 'Paste the Installation ID (or installation request code) from the customer\'s G-TRADE '
               + 'Licence Details page. This is NOT the Subscription ID. Not available yet? Leave it blank: the client and subscription '
-              + 'are saved, and you bind the installation later in Manage → Subscription Plans.'} />
-        </Grid>
+              + 'are saved, and you bind the installation later in Manage → Subscription & Plans.'} />
+        </Grid>}
       </Grid>
     </Box>
   );

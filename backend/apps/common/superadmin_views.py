@@ -126,6 +126,43 @@ def _company_names(tenant_ids):
     return names
 
 
+def _country_code(value):
+    """'IN' / 'in' / 'India' -> 'IN'; '' when it is not a supported country."""
+    from apps.company import localization
+    v = str(value or '').strip()
+    if not v:
+        return ''
+    if v.upper() in localization.COUNTRY_CODES:
+        return v.upper()
+    low = v.lower()
+    return next((c[0] for c in localization.COUNTRIES if c[1].lower() == low), '')
+
+
+def _inferred_countries(tenants):
+    """Tenant id -> country code for clients whose own country field is blank (clients onboarded
+    before Tenant.country existed, or created without one): the store profile's country, else the
+    Business & Localization country. Two queries for the whole page; nothing is written."""
+    from apps.company.models import BusinessSettings, Company
+    ids = [t.pk for t in tenants if not (t.country or '').strip()]
+    if not ids:
+        return {}
+    found = {}
+    with tenancy.unscoped():
+        for tenant_id, country in (Company.objects.filter(tenant_id__in=ids)
+                                   .order_by('tenant_id', 'created_at').values_list('tenant_id', 'country')):
+            code = _country_code(country)
+            if code:
+                found.setdefault(tenant_id, code)
+        missing = [i for i in ids if i not in found]
+        if missing:
+            for tenant_id, prefs in (BusinessSettings.objects.filter(tenant_id__in=missing)
+                                     .values_list('tenant_id', 'preferences')):
+                code = _country_code((prefs or {}).get('country') if isinstance(prefs, dict) else '')
+                if code:
+                    found.setdefault(tenant_id, code)
+    return found
+
+
 # Client list filters (?status=): the status values tenant_status() produces, plus groupings.
 STATUS_FILTERS = {
     'ACTIVE': {'ACTIVE', 'TRIAL', 'SCHEDULED'},  # can be used today
@@ -234,7 +271,8 @@ class TenantAdminViewSet(TenantDataBackupMixin, mixins.ListModelMixin, mixins.Re
         ids = [t.pk for t in tenants]
         return {**self.get_serializer_context(), 'admins': _admin_usernames(ids),
                 'branch_counts': _branch_counts(ids), 'active_branch_counts': _branch_counts(ids, active=True),
-                'company_names': _company_names(ids), 'subscriptions': _subscriptions(ids)}
+                'company_names': _company_names(ids), 'subscriptions': _subscriptions(ids),
+                'countries': _inferred_countries(tenants)}
 
     def _row(self, tenant_id):
         tenant = self.get_queryset().get(pk=tenant_id)
@@ -283,11 +321,16 @@ class TenantAdminViewSet(TenantDataBackupMixin, mixins.ListModelMixin, mixins.Re
             if q.lstrip('#').isdigit():
                 match |= Q(pk=int(q.lstrip('#')))
             qs = qs.filter(match)
-        for param, field in (('plan', 'subscription_plan'), ('package', 'package'), ('country', 'country')):
+        for param, field in (('plan', 'subscription_plan'), ('package', 'package')):
             value = (params.get(param) or '').strip().upper()
             if value:
                 qs = qs.filter(**{field: value})
         tenants = list(qs)
+        country = (params.get('country') or '').strip().upper()
+        if country:
+            # The country shown in the list: the client's own, else the one inferred from its profile.
+            inferred = _inferred_countries(tenants)
+            tenants = [t for t in tenants if ((t.country or '').strip().upper() or inferred.get(t.pk, '')) == country]
         status_filter = (params.get('status') or '').strip().upper()
         if status_filter in STATUS_FILTERS:
             allowed = STATUS_FILTERS[status_filter]
