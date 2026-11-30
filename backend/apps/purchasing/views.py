@@ -4,7 +4,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.serializers import ModelSerializer
 from django.db import transaction, IntegrityError
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Sum
 from django.utils import timezone
 from .models import Supplier, PurchaseOrder, PurchaseOrderItem, PurchaseInvoice, PurchaseInvoiceItem
 from .supplier_utils import reserve_supplier_codes, get_or_create_supplier_ledger_account
@@ -24,6 +24,14 @@ class SupplierSerializer(ModelSerializer):
     class Meta:
         model = Supplier
         fields = '__all__'
+
+    def update(self, instance, validated_data):
+        # outstanding_balance is the opening due typed when the supplier is created; after that it
+        # is moved only by the documents (Purchase Entry, Payment Voucher, purchase return). A
+        # supplier edit must never overwrite it — the screen's figure would no longer match the
+        # payable ledger. (accounting supplier-balances realigns it with the ledger if needed.)
+        validated_data.pop('outstanding_balance', None)
+        return super().update(instance, validated_data)
 
     def validate_name(self, value):
         # Same company typed again (any case/spacing) must not become a second supplier row —
@@ -290,11 +298,45 @@ class PurchaseInvoiceSerializer(ModelSerializer):
         return instance
 
 
-def _owes_supplier(invoice):
-    """Whether this entry's balance is still owed to the supplier: a credit purchase, or a cash
-    one whose cash was marked Unpaid."""
-    return invoice.purchase_type == 'CREDIT' or (
-        invoice.payment_method == 'CASH' and invoice.payment_status == 'UNPAID')
+def _posts(invoice):
+    """A DRAFT or CANCELLED entry holds no stock and owes nothing; every other status does."""
+    return invoice.status not in ('DRAFT', 'CANCELLED')
+
+
+def _line_units(invoice):
+    """{product_id: units} the entry's lines receive - quantity + free, two lines of one
+    product summed. Matched by product id, never by line position."""
+    units = {}
+    for pid, qty, free in invoice.items.values_list('product_id', 'quantity', 'free_quantity'):
+        units[pid] = units.get(pid, 0) + int((qty or 0) + (free or 0))
+    return units
+
+
+def _payable_claim(invoice):
+    """{supplier_id: amount} this entry adds to its supplier's Outstanding — exactly what its
+    purchase journals leave on the supplier's payable ledger (posting_rules.purchase_payable),
+    nothing while DRAFT / CANCELLED. Read from the row passed in, never from a cached supplier."""
+    if invoice is None or not invoice.supplier_id:
+        return {}
+    from apps.financial.posting_rules import purchase_payable
+    amount = purchase_payable(invoice)
+    return {invoice.supplier_id: amount} if amount else {}
+
+
+def _move_supplier_balances(before, after):
+    """Apply after - before to each supplier's outstanding_balance as one atomic SQL increment
+    per supplier (F expression on the row, in a fixed order). Never assigns a value computed
+    from an in-memory Supplier: that object can predate the reversal of the old figure, which
+    is how an edit used to add the whole balance again on every save. Unchanged -> no write."""
+    from django.db.models import F
+    deltas = {}
+    for sid in set(before) | set(after):
+        delta = after.get(sid, 0) - before.get(sid, 0)
+        if delta:
+            deltas[sid] = delta
+    for sid in sorted(deltas, key=str):
+        Supplier.all_objects.filter(pk=sid).update(outstanding_balance=F('outstanding_balance') + deltas[sid])
+    return deltas
 
 
 def _accounting_status(invoice_id):
@@ -404,8 +446,8 @@ class PurchaseInvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewse
         if number:
             extra['invoice_number'] = number
         invoice = serializer.save(**extra)
-        if invoice.status not in ('DRAFT', 'CANCELLED'):
-            self._apply_stock_and_payables(invoice)
+        self._sync_stock(invoice, before={})
+        _move_supplier_balances({}, _payable_claim(invoice))
         if lens_po is not None:
             from .lens_orders import link_purchase_invoice
             link_purchase_invoice(lens_po, invoice)
@@ -420,83 +462,109 @@ class PurchaseInvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewse
     @transaction.atomic
     def perform_update(self, serializer):
         # Editing an existing entry (the "Edit" button on Purchase Order Reports).
-        # Reverse whatever stock and credit balance the previous version applied
-        # *before* the serializer deletes/recreates the item rows below — otherwise
-        # a quantity edit never reaches BranchStock: _apply_stock_and_payables skips
-        # any product that already has a StockLedger row for this invoice, which
-        # every re-saved line always does.
-        # Row lock: two simultaneous saves of the same entry must not both reverse and
-        # re-apply its stock (that would double-count the received quantity).
+        # Stock moves by the DIFFERENCE only: what this entry has already put on the shelf (its
+        # live StockLedger rows, per branch and product) against what the saved lines now say.
+        # Unchanged lines move nothing, a raised quantity adds only the increase, a removed line
+        # takes back what it received. Earlier ledger rows are never deleted: each edit adds
+        # correcting rows, so Stock Overview -> History still shows the original receipt.
+        # Row lock first: two simultaneous saves of the same entry must not both diff against
+        # the same starting point (that would double-count the received quantity).
+        # The supplier's Outstanding moves the same way: by what the entry owed before (read from
+        # this locked row) against what it owes now, per supplier — so an identical re-save moves
+        # nothing, a supplier change takes the old figure off one and puts the new on the other.
         old = PurchaseInvoice.objects.select_for_update().filter(pk=serializer.instance.pk).first()
-        if old and old.status not in ('DRAFT', 'CANCELLED'):
-            self._reverse_stock_and_payables(old)
+        before = self._received_stock(old) if old else {}
+        owed_before = _payable_claim(old)
 
         invoice = serializer.save()
-        if invoice.status not in ('DRAFT', 'CANCELLED'):
-            self._apply_stock_and_payables(invoice)
+        self._sync_stock(invoice, before=before)
+        _move_supplier_balances(owed_before, _payable_claim(invoice))
         self._reload_for_response(serializer)
 
-    def _reverse_stock_and_payables(self, invoice):
+    # ---- stock ---------------------------------------------------------------------------------
+
+    def _received_stock(self, invoice):
+        """{(branch_id, product_id): units} this entry has put into stock so far - read before
+        the serializer replaces the lines. The live ledger rows are the record of what actually
+        moved BranchStock (grouped by the branch each row was posted to, whatever the entry's
+        branch says now). An entry posted with no ledger rows at all (saved while the install had
+        no warehouse, so the audit row could not be written) received exactly its lines."""
+        received = {}
+        rows = (StockLedger.objects.filter(reference_id=invoice.pk).order_by()
+                .values_list('branch_id', 'product_id').annotate(q=Sum('quantity')))
+        for branch_id, product_id, qty in rows:
+            received[(branch_id, product_id)] = int(qty or 0)
+        if received or not _posts(invoice):
+            return received
+        branch_id = getattr(self._stock_branch(invoice), 'pk', None)
+        return {(branch_id, pid): qty for pid, qty in _line_units(invoice).items()}
+
+    @staticmethod
+    def _stock_branch(invoice):
         from apps.company.models import Branch
-        branch = invoice.branch or Branch.get_default()
+        return invoice.branch or Branch.get_default()
 
-        # Undo exactly what the ledger says was received, rather than re-deriving it from the
-        # lines: that is the quantity that actually moved BranchStock.
-        rows = list(StockLedger.objects.filter(reference_id=invoice.id, branch=branch).select_related('product'))
-        deltas = {}
-        for row in rows:
-            deltas[row.product] = deltas.get(row.product, 0) - int(row.quantity or 0)
-        adjust_branch_stock_many(deltas, branch)
-        if rows:
-            StockLedger.objects.filter(pk__in=[r.pk for r in rows]).delete()  # soft delete
-
-        if _owes_supplier(invoice) and invoice.balance_amount:
-            supplier = invoice.supplier
-            supplier.outstanding_balance = (supplier.outstanding_balance or 0) - invoice.balance_amount
-            supplier.save(update_fields=['outstanding_balance'])
-
-    def _apply_stock_and_payables(self, invoice):
+    def _sync_stock(self, invoice, *, before):
+        """Bring this entry's stock to exactly what its lines say (nothing while DRAFT/CANCELLED),
+        moving each (branch, product) by target - already received. Running it again with the
+        same lines moves nothing, so a repeated save can't add stock twice."""
         from apps.company.models import Branch
-        branch = invoice.branch or Branch.get_default()
-        warehouse = invoice.warehouse
+        branch = self._stock_branch(invoice)
+        branch_id = getattr(branch, 'pk', None)
+        target = {}
+        if _posts(invoice):
+            self._update_prices(invoice)
+            target = {(branch_id, pid): qty for pid, qty in _line_units(invoice).items()}
 
-        # Batched: a fixed handful of queries for the whole entry, not ~20 per line. On the
-        # hosted stack every query is a round trip to the database, and the per-line version
-        # made a many-line save take seconds.
-        products, qty_by_product = {}, {}
+        deltas_by_branch = {}
+        for key in set(before) | set(target):
+            delta = target.get(key, 0) - before.get(key, 0)
+            if delta:
+                deltas_by_branch.setdefault(key[0], {})[key[1]] = delta
+        if not deltas_by_branch:
+            return
+
+        product_ids = {pid for d in deltas_by_branch.values() for pid in d}
+        products = {p.pk: p for p in Product.all_objects.filter(pk__in=product_ids)}
+        branches = {b.pk: b for b in Branch.all_objects.filter(pk__in=[k for k in deltas_by_branch if k])}
+        first_posting = not before
+        for b_id, deltas in deltas_by_branch.items():
+            b = branches.get(b_id) if b_id else None
+            warehouse = invoice.warehouse if (invoice.warehouse_id and b_id == branch_id
+                                              and invoice.warehouse.branch_id == b_id) else None
+            for sign, kind in ((1, 'IN'), (-1, 'OUT')):
+                part = {products[pid]: d for pid, d in deltas.items() if pid in products and d * sign > 0}
+                if not part:
+                    continue
+                if first_posting:
+                    notes = f"Received via Purchase Entry {invoice.invoice_number}"
+                elif not _posts(invoice):
+                    notes = f"Purchase Entry {invoice.invoice_number} {invoice.status.lower()} - receipt reversed"
+                else:
+                    notes = f"Purchase Entry {invoice.invoice_number} edited - quantity difference"
+                adjust_branch_stock_many(part, b, append=True, ledger={
+                    'warehouse': warehouse,
+                    'transaction_type': kind,
+                    'reference_id': invoice.pk,
+                    'notes': notes,
+                    'reference_number': invoice.invoice_number,
+                })
+
+    @staticmethod
+    def _update_prices(invoice):
+        """Last purchase rate / selling price on the entry become the product's cost / retail."""
+        products = {}
         for item in invoice.items.select_related('product'):
             product = products.setdefault(item.product_id, item.product)
             if item.purchase_rate:
                 product.cost_price = item.purchase_rate
             if item.selling_price:
                 product.retail_price = item.selling_price
-            # Two lines of the same product both count (one ledger row carries the sum).
-            qty_by_product[item.product_id] = qty_by_product.get(item.product_id, 0) \
-                + int((item.quantity or 0) + (item.free_quantity or 0))
         if products:
             now = timezone.now()
             for product in products.values():
                 product.updated_at = now
             Product.objects.bulk_update(products.values(), ['cost_price', 'retail_price', 'updated_at'])
-
-            received = set(StockLedger.objects.filter(reference_id=invoice.id, product_id__in=products)
-                           .values_list('product_id', flat=True))
-            adjust_branch_stock_many(
-                {products[pk]: qty for pk, qty in qty_by_product.items() if pk not in received},
-                branch,
-                ledger={
-                    'warehouse': warehouse,
-                    'transaction_type': 'IN',
-                    'reference_id': invoice.id,
-                    'notes': f"Received via Purchase Entry {invoice.invoice_number}",
-                    'reference_number': invoice.invoice_number,
-                },
-            )
-
-        if _owes_supplier(invoice) and invoice.balance_amount:
-            supplier = invoice.supplier
-            supplier.outstanding_balance = (supplier.outstanding_balance or 0) + invoice.balance_amount
-            supplier.save()
 
     # ---- Barcode Printing (label_printing.py) -------------------------------------------
 

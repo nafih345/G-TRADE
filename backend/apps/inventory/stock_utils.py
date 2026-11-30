@@ -19,6 +19,25 @@ def _default_branch():
     return Branch.get_default()
 
 
+def ensure_warehouse(branch):
+    """The warehouse stock-ledger rows for `branch` are filed under — its own, else any, else a
+    new "Main Warehouse" for the branch. StockLedger.warehouse is NOT NULL: without this an
+    install whose warehouse was never seeded moved stock with no ledger row at all, and every
+    edit that reverses "what the ledger says was received" then reversed nothing (Purchase
+    Entry edits re-added the whole entry). None only when there is no branch either."""
+    import uuid
+    from apps.company.models import Warehouse
+    warehouse = None
+    if branch is not None:
+        warehouse = Warehouse.objects.filter(branch=branch).order_by('created_at').first()
+    warehouse = warehouse or Warehouse.objects.order_by('created_at').first()
+    if warehouse is None and branch is not None:
+        code = 'WH-MAIN' if not Warehouse.all_objects.filter(code='WH-MAIN').exists() \
+            else f"WH-{uuid.uuid4().hex[:6].upper()}"
+        warehouse = Warehouse.objects.create(branch=branch, name='Main Warehouse', code=code)
+    return warehouse
+
+
 def negative_stock_blocked():
     """True when Settings → Business & Localization has "Allow Negative Stock" switched off."""
     from apps.company.localization import get_preference
@@ -40,7 +59,7 @@ def _refuse_shortfalls(shortfalls):
 
 
 @transaction.atomic
-def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=False):
+def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=False, append=False):
     """Apply `delta` (may be negative) to BranchStock for (product, branch).
 
     ledger: optional dict of StockLedger kwargs (transaction_type, reference_id, notes,
@@ -72,7 +91,7 @@ def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=Fa
         if enforce_stock and delta < 0 and (product.stock or 0) + delta < 0 and negative_stock_blocked():
             _refuse_shortfalls([(product, int(product.stock or 0), -delta)])
         _apply_scalar_stock(product, delta)
-        _write_ledger(None, product, delta, ledger)
+        _write_ledger(None, product, delta, ledger, append)
         return None
 
     # Use all_objects: the (product, branch) unique constraint still covers soft-deleted rows,
@@ -105,12 +124,12 @@ def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=Fa
 
     _sync_product_total(product)
 
-    _write_ledger(branch, product, delta, ledger)
+    _write_ledger(branch, product, delta, ledger, append)
     return row
 
 
 @transaction.atomic
-def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False):
+def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False, append=False):
     """Batched adjust_branch_stock for one document touching many products.
 
     deltas: {Product instance: delta}. Same rules as adjust_branch_stock — revive soft-deleted
@@ -118,6 +137,9 @@ def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False
     sum, one StockLedger row per product — but in a fixed handful of queries instead of ~10
     per product. That difference is what made a many-line Purchase Entry take seconds on the
     hosted database, where every query is a network round trip.
+
+    append: write the ledger rows even when this reference already has rows for the product
+    (a document edit's correcting movement). Default: one row per (reference, product, branch).
     """
     from django.utils import timezone
     from apps.company.models import BranchStock, Warehouse
@@ -131,7 +153,7 @@ def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False
     if branch is None:
         for product, delta in deltas.items():
             adjust_branch_stock(product, None, delta, ledger=dict(ledger) if ledger else None,
-                                enforce_stock=enforce_stock)
+                                enforce_stock=enforce_stock, append=append)
         return
 
     products = {p.pk: p for p in deltas}
@@ -180,13 +202,12 @@ def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False
     if ledger is None:
         return
     ledger = dict(ledger)
-    warehouse = ledger.pop('warehouse', None) or Warehouse.objects.filter(branch=branch).first() \
-        or Warehouse.objects.first()
+    warehouse = ledger.pop('warehouse', None) or ensure_warehouse(branch)
     if warehouse is None:
         return
     ref = ledger.get('reference_id')
     already = set(StockLedger.objects.filter(reference_id=ref, branch=branch, product_id__in=products)
-                  .values_list('product_id', flat=True)) if ref else set()
+                  .values_list('product_id', flat=True)) if ref and not append else set()
     StockLedger.objects.bulk_create([
         StockLedger(
             product=product, warehouse=warehouse, branch=branch, quantity=delta,
@@ -224,24 +245,19 @@ def _apply_scalar_stock(product, delta):
     _refresh_stock(product)
 
 
-def _write_ledger(branch, product, delta, ledger):
+def _write_ledger(branch, product, delta, ledger, append=False):
     if ledger is None:
         return
-    from apps.company.models import Warehouse
     from apps.inventory.models import StockLedger
 
-    warehouse = ledger.pop('warehouse', None)
+    warehouse = ledger.pop('warehouse', None) or ensure_warehouse(branch)
     if warehouse is None:
-        if branch is not None:
-            warehouse = Warehouse.objects.filter(branch=branch).first()
-        warehouse = warehouse or Warehouse.objects.first()
-    if warehouse is None:
-        # StockLedger.warehouse is non-nullable; without one we can't write the audit row,
-        # but the quantity change above still stands.
+        # No branch and no warehouse at all: StockLedger.warehouse is non-nullable, so the
+        # audit row can't be written, but the quantity change above still stands.
         return
 
     ref = ledger.get('reference_id')
-    if ref and StockLedger.objects.filter(
+    if ref and not append and StockLedger.objects.filter(
         reference_id=ref, product=product, branch=branch
     ).exists():
         return

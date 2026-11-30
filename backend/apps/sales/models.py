@@ -59,6 +59,12 @@ class Customer(BaseUUIDModel):
     medical_aid_member_number = models.CharField(max_length=100, blank=True, null=True)
     # Free-text remarks from the Sales > Register Customer form.
     notes = models.TextField(blank=True, null=True)
+    # Saved from New Sale's inline customer Save: the customer's tax registration (GSTIN / VAT
+    # no.) and the presenting issue for a walk-in with no eye test. A patient's latest
+    # EyeExamination diagnosis still wins over `diagnosis` when a sale is filled.
+    gstin = models.CharField(max_length=30, blank=True, null=True)
+    diagnosis = models.TextField(blank=True, null=True)
+    icd_code = models.CharField(max_length=30, blank=True, null=True)
     # Optional lens power for a customer who buys powered lenses without a full eye test
     # (keys: sphRight/cylRight/axisRight/sphLeft/cylLeft/axisLeft/distancePD). A real
     # EyeExamination on file always wins over this when filling a sale's Rx.

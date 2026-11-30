@@ -426,6 +426,23 @@ def build_purchase_payment(pi, previous=None):
     }
 
 
+def purchase_payable(pi):
+    """What this Purchase Entry leaves owing to its supplier on the books: the payable credit of
+    build_purchase_invoice minus the payable debit of build_purchase_payment. Computed from the
+    same rules that post the journals (not read from the ledger), so it is also right while
+    auto-posting is off or the entry predates the accounting go-live date. 0 for a draft,
+    cancelled or deleted entry."""
+    acc = party_account(pi.supplier) if pi.supplier_id else None
+    due = ZERO
+    for plan in (build_purchase_invoice(pi), build_purchase_payment(pi)):
+        for line in (plan or {}).get('lines', []):
+            on_payable = line['role'] == 'SUPPLIER_PAYABLE' or (
+                acc is not None and line['account'] is not None and line['account'].pk == acc.pk)
+            if on_payable:
+                due += line['credit'] - line['debit']
+    return money(due)
+
+
 def build_purchase_order(po, previous=None):
     """A PO is a commitment, not a transaction. It is booked only when it was received
     *directly* (its own receive moved stock — StockLedger rows reference it). A PO flipped to

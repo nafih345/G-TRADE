@@ -64,7 +64,11 @@ class PurchaseEntrySaveTests(APITestCase):
         self.assertEqual(put.status_code, 200, put.content)
         a.refresh_from_db(); b.refresh_from_db()
         self.assertEqual((a.stock, b.stock), (11, 0))
-        self.assertEqual(StockLedger.objects.filter(reference_id=res.data['id']).count(), 1)
+        # History is kept: the original receipts stay and the edit adds the differences.
+        net = {}
+        for pid, qty in StockLedger.objects.filter(reference_id=res.data['id']).values_list('product_id', 'quantity'):
+            net[pid] = net.get(pid, 0) + qty
+        self.assertEqual(net, {a.pk: 1, b.pk: 0})
 
     def test_unknown_product_is_rejected(self):
         bad = self.line(make_product(name='C'), 1)

@@ -375,6 +375,10 @@ export default function SalesInvoice() {
               age: c.age || '',
               gender: c.gender || '',
               notes: c.notes || '',
+              // Saved by New Sale's inline customer Save.
+              gstin: c.gstin || '',
+              diagnosis: c.diagnosis || '',
+              icd_code: c.icd_code || '',
               // Lens power typed at Register Customer — an eye exam on file wins over it.
               prescription: c.prescription || {},
               sphRight: matchedExam?.sub_sph_od || c.prescription?.sphRight || c.sphRight || 'Plano',
@@ -505,6 +509,25 @@ export default function SalesInvoice() {
   const [registerFrom, setRegisterFrom] = useState('customers');
   const [registeredCustomer, setRegisteredCustomer] = useState(null);
   const [patientInput, setPatientInput] = useState(EMPTY_CUSTOMER_FORM);
+  // New Sale's inline Save (or a walk-in registered on Complete) just wrote this Customer: put
+  // it in the shared list (replacing a stale copy) so every later search finds it at once.
+  const handleCustomerSavedFromSale = (c) => {
+    if (!c?.id) return;
+    setCustomers(prev => {
+      const old = prev.find(x => x.id === c.id) || {};
+      const row = {
+        ...old,
+        ...c,
+        phone: c.phone || old.phone || 'N/A',
+        prescription: c.prescription || old.prescription || {},
+        balance: c.outstanding_balance ?? old.balance ?? 0,
+        hasSpecBooking: old.hasSpecBooking || false,
+        specDetails: old.specDetails || null,
+        date: old.date || new Date().toISOString().split('T')[0],
+      };
+      return [row, ...prev.filter(x => x.id !== c.id)];
+    });
+  };
   const openRegisterCustomer = (from = 'customers') => {
     setRegisterFrom(from);
     setAddPatientDialogOpen(true);
@@ -979,6 +1002,7 @@ export default function SalesInvoice() {
           // through registeredCustomer and is loaded into the bill.
           onRegisterCustomer={() => openRegisterCustomer('new-sale')}
           registeredCustomer={registeredCustomer}
+          onCustomerSaved={handleCustomerSavedFromSale}
           onCheckoutComplete={(completedOrder) => {
             // The sale just moved stock on the server — reload so the next search shows it.
             refreshProducts();

@@ -61,7 +61,9 @@ import {
   AddCircleOutline as NewSaleIcon,
   Edit as EditIcon,
   GppMaybe as PriceLockIcon,
-  Lock as LockIcon
+  Lock as LockIcon,
+  PersonAddAlt1 as NewCustomerIcon,
+  Save as SaveIcon
 } from '@mui/icons-material';
 import PrintInvoiceModal from './PrintInvoiceModal';
 import OrderSettlementDialog from './OrderSettlementDialog';
@@ -492,7 +494,7 @@ const buildPatientDirectory = (pool) => {
 
     let entry = byKey.get(key);
     if (!entry) {
-      entry = { name, phone, age: '', gender: '', address: '', gstin: '', patientCode: code, customerId: '', testNos: [], exam: null, prescription: null, nameFromCustomer: false };
+      entry = { name, phone, age: '', gender: '', address: '', gstin: '', diagnosis: '', icd_code: '', patientCode: code, customerId: '', testNos: [], exam: null, prescription: null, nameFromCustomer: false };
       byKey.set(key, entry);
     }
     if (uuid && !entry.customerId) entry.customerId = uuid;
@@ -500,7 +502,7 @@ const buildPatientDirectory = (pool) => {
     // The Customer record's name/phone win over an exam's snapshot of them.
     if (!exam && !entry.nameFromCustomer) { entry.name = name; entry.nameFromCustomer = true; }
     if (!entry.phone && phone) entry.phone = phone;
-    ['age', 'gender', 'address', 'gstin'].forEach((f) => { if (!entry[f] && c[f]) entry[f] = c[f]; });
+    ['age', 'gender', 'address', 'gstin', 'diagnosis', 'icd_code'].forEach((f) => { if (!entry[f] && c[f]) entry[f] = c[f]; });
     if (!exam && !entry.prescription && c.prescription && Object.keys(c.prescription).length) {
       entry.prescription = c.prescription;
     }
@@ -694,6 +696,9 @@ export default function NewSaleWizard({
   // comes back as registeredCustomer ({ customer, at }) and is loaded into this bill.
   onRegisterCustomer,
   registeredCustomer = null,
+  // Called with the saved Customer row after New Sale's inline Save (or a walk-in registered on
+  // Complete), so the parent's customer list — and every later search — includes them.
+  onCustomerSaved,
   // Set when Sales > Orders sends a saved Order / Invoice / Quotation here to be edited: the form
   // loads it, and "Complete" then updates that same record instead of creating a new bill.
   editDocumentId = null,
@@ -1174,6 +1179,7 @@ export default function NewSaleWizard({
       baseOS: '',
       notes: cust.primary_diagnosis || cust.diagnosis || cust.notes || ''
     });
+    setIcdCode(cust.icd_code || '');
   };
 
   // Register Customer (from the + beside Search Customer) just saved someone — load them. Prefer
@@ -1195,34 +1201,101 @@ export default function NewSaleWizard({
     setRxData({ ...EMPTY_RX });
   };
 
-  // Saves whatever is already typed into the Customer Name/Phone/Age/Gender fields as a new
-  // patient — no separate re-entry form. If a patient is already selected (selectedCustomerId
-  // set), there's nothing to save. Previously generated a fake local id and mutated the
-  // `customers` prop array directly (no POST, no re-render) — a walk-in typed here never
-  // actually reached the database and was invisible to Appointments/OpticalServices/
-  // PatientHistory, and vanished on refresh. Now resolves-or-creates a real backend Customer,
-  // same pattern used by Appointments.jsx.
-  const handleSavePatient = async () => {
-    if (selectedCustomerId) return;
-    if (!customerInput.name || !customerInput.phone) {
-      alert('Please enter the patient name and mobile number first.');
+  // "New Customer" (beside the customer details, like the Eye Test's "New Patient"): clears the
+  // patient picked for this bill — name/phone/age/gender/address, GSTIN, diagnosis, ICD code,
+  // Test No and the Rx it filled — so a walk-in's details can be typed straight in. Items already
+  // on the bill, salesman, dates and payment stay as they are.
+  const handleNewCustomer = () => {
+    setSelectedCustomerId('');
+    setCustomerInput({ ...EMPTY_CUSTOMER });
+    setCustomerNameError(false);
+    setTestNo('');
+    setRxData({ ...EMPTY_RX });
+    setIcdCode('');
+    setTimeout(() => customerNameRef.current?.focus(), 30);
+  };
+
+  // The Customer row as typed on this screen. Lens power typed into the Rx grid goes on
+  // Customer.prescription (the walk-in-with-an-outside-prescription case) only for someone with
+  // no eye test on file — an exam's Rx already lives on the exam and always wins over it.
+  const customerPayloadFromForm = ({ withRx = true } = {}) => {
+    const payload = {
+      name: realCustomerName(customerInput.name),
+      phone: String(customerInput.phone || '').trim(),
+      age: String(customerInput.age || '').trim(),
+      gender: customerInput.gender || 'MALE',
+      address: String(customerInput.address || '').trim(),
+      gstin: String(customerInput.gstin || '').trim(),
+      diagnosis: String(rxData.notes || '').trim(),
+      icd_code: String(icdCode || '').trim(),
+    };
+    if (withRx) {
+      const rx = {
+        sphRight: rxData.sphOD, cylRight: rxData.cylOD, axisRight: rxData.axisOD,
+        sphLeft: rxData.sphOS, cylLeft: rxData.cylOS, axisLeft: rxData.axisOS,
+        distancePD: rxData.ipdOD || rxData.ipdOS,
+      };
+      const prescription = Object.fromEntries(
+        Object.entries(rx).map(([k, v]) => [k, String(v ?? '').trim()]).filter(([, v]) => v)
+      );
+      if (Object.keys(prescription).length) payload.prescription = prescription;
+    }
+    return payload;
+  };
+
+  // Inline "Save" (after Patient Address): writes the typed customer to the database and keeps
+  // them selected on this bill — nothing is cleared. A customer already picked is updated in
+  // place; a new name + mobile that's already registered (the server's duplicate guard answers
+  // 200 with that row) loads that customer and fills in what was typed. The parent adds the
+  // saved row to its customer list, so it's searchable at once here and on the next sale.
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const selectedOption = customerOptions.find(o => String(o.id) === String(selectedCustomerId)) || null;
+  const hasExamOnFile = Boolean(selectedOption && (selectedOption.entityType === 'Patient'));
+  const existingCustomerId = isBackendUuid(selectedCustomerId) ? selectedCustomerId : '';
+  const handleSaveCustomer = async () => {
+    if (savingCustomer) return;
+    const payload = customerPayloadFromForm({ withRx: !hasExamOnFile });
+    if (!payload.name) {
+      setCustomerNameError(true);
+      customerNameRef.current?.focus();
+      notify('Enter the customer name first.');
       return;
     }
-    const existingMatch = customers.find(c => c.phone && c.phone === customerInput.phone);
-    if (existingMatch) {
-      handleSelectCustomer(existingMatch);
+    if (!payload.phone && !existingCustomerId) {
+      notify('Enter the mobile number first — it is how this customer is found again.');
+      focusNsField('customerPhone');
       return;
     }
+    setSavingCustomer(true);
     try {
-      const res = await axios.post('/api/sales/customers/', {
-        name: customerInput.name,
-        phone: customerInput.phone,
-        age: customerInput.age || '',
-        gender: customerInput.gender || 'MALE'
-      });
-      handleSelectCustomer(res.data);
+      let res;
+      let message;
+      if (existingCustomerId) {
+        res = await axios.patch(`/api/sales/customers/${existingCustomerId}/`, payload);
+        message = `✔ ${res.data.name} updated.`;
+      } else {
+        res = await axios.post('/api/sales/customers/', payload);
+        if (res.status === 200) {
+          // Same name + mobile already registered: keep that record, add what was typed now.
+          const fill = Object.fromEntries(Object.entries(payload).filter(([k, v]) =>
+            k !== 'name' && k !== 'phone' && (k === 'prescription' ? Object.keys(v).length : v)));
+          if (Object.keys(fill).length) res = await axios.patch(`/api/sales/customers/${res.data.id}/`, fill);
+          message = `${res.data.name} is already registered${res.data.patient_code ? ` (${res.data.patient_code})` : ''} — details updated and loaded.`;
+        } else {
+          message = `✔ Customer ${res.data.name}${res.data.patient_code ? ` (${res.data.patient_code})` : ''} saved.`;
+        }
+      }
+      const saved = { ...res.data, ...(res.data.prescription || {}) };
+      onCustomerSaved?.(saved);
+      // Keep what's on screen (incl. Rx typed in the grid) — only adopt the saved identity.
+      setSelectedCustomerId(saved.id);
+      setCustomerInput(prev => ({ ...prev, id: saved.id }));
+      setCustomerNameError(false);
+      notify(message);
     } catch (e) {
-      alert('Could not save the new patient to the database. Please try again.');
+      notify(`Could not save the customer — ${apiErrorMessage(e)}`);
+    } finally {
+      setSavingCustomer(false);
     }
   };
 
@@ -2614,7 +2687,7 @@ export default function NewSaleWizard({
   const saveCompletedSale = async (priceExtra = {}, settle = null) => {
 
     // Resolve-or-create the real backend Customer this sale belongs to — same pattern as
-    // handleSavePatient/Appointments.jsx, so a walk-in typed directly here still lands in the
+    // handleSaveCustomer/Appointments.jsx, so a walk-in typed directly here still lands in the
     // shared Customer table instead of only existing as a name string on this one invoice.
     const customerName = realCustomerName(customerInput.name);
     // Only a real database id can be linked. A patient this browser only knows by a legacy local id
@@ -2629,13 +2702,9 @@ export default function NewSaleWizard({
         customerId = existingMatch.id;
       } else {
         try {
-          const res = await axios.post('/api/sales/customers/', {
-            name: customerName,
-            phone: customerInput.phone || '',
-            age: customerInput.age || '',
-            gender: customerInput.gender || 'MALE'
-          });
+          const res = await axios.post('/api/sales/customers/', customerPayloadFromForm());
           customerId = res.data.id;
+          onCustomerSaved?.({ ...res.data, ...(res.data.prescription || {}) });
         } catch (e) {
           // Continue without a linked patient record rather than blocking the sale — the bill
           // still carries the customer's name (customer_name).
@@ -3178,6 +3247,17 @@ export default function NewSaleWizard({
                       </Button>
                     </span>
                   </Tooltip>
+                  <Tooltip title="Clear the customer details to enter a new walk-in customer">
+                    <Button
+                      variant="outlined" color="primary" size="small"
+                      startIcon={<NewCustomerIcon />}
+                      onClick={handleNewCustomer}
+                      data-ns-action="newCustomer"
+                      sx={{ height: 38, px: 1.25, fontWeight: 800, whiteSpace: 'nowrap', flexShrink: 0, borderRadius: 2, textTransform: 'none' }}
+                    >
+                      New Customer
+                    </Button>
+                  </Tooltip>
                 </Stack>
               </Grid>
 
@@ -3210,8 +3290,8 @@ export default function NewSaleWizard({
                 </Stack>
               </Grid>
 
-              {/* Row 2: Customer Name, Phone, Age, Gender, Payment Mode */}
-              <Grid item xs={12} sm={4} md={3}>
+              {/* Row 2: Customer Name, Mobile, Age, Gender, Patient Address, [Save] */}
+              <Grid item xs={12} sm={6} md={3}>
                 <TextField
                   fullWidth size="small" label="Customer Name" placeholder="Patient / customer name" required
                   inputRef={customerNameRef}
@@ -3226,16 +3306,16 @@ export default function NewSaleWizard({
                 />
               </Grid>
 
-              <Grid item xs={12} sm={4} md={3}>
-                <TextField 
-                  fullWidth size="small" label="Mobile Phone No" placeholder="+91 Phone"
+              <Grid item xs={12} sm={6} md={2}>
+                <TextField
+                  fullWidth size="small" label="Mobile Number" placeholder="+91 Phone"
                   value={customerInput.phone} onChange={(e) => setCustomerInput({ ...customerInput, phone: e.target.value })}
-                  inputProps={{ style: { fontWeight: 700, fontSize: '0.85rem' } }}
+                  inputProps={{ 'data-ns-field': 'customerPhone', inputMode: 'tel', style: { fontWeight: 700, fontSize: '0.85rem' } }}
                 />
               </Grid>
 
-              <Grid item xs={6} sm={2} md={1.5}>
-                <TextField 
+              <Grid item xs={6} sm={2} md={1}>
+                <TextField
                   fullWidth size="small" label="Age" placeholder="20"
                   value={customerInput.age} onChange={(e) => setCustomerInput({ ...customerInput, age: e.target.value })}
                   inputProps={{ style: { fontWeight: 800, textAlign: 'center', fontSize: '0.85rem' } }}
@@ -3243,7 +3323,7 @@ export default function NewSaleWizard({
               </Grid>
 
               <Grid item xs={6} sm={2} md={1.5}>
-                <TextField 
+                <TextField
                   select fullWidth size="small" label="Gender"
                   value={customerInput.gender} onChange={(e) => setCustomerInput({ ...customerInput, gender: e.target.value })}
                   SelectProps={{ style: { fontWeight: 800, fontSize: '0.85rem' } }}
@@ -3254,45 +3334,37 @@ export default function NewSaleWizard({
                 </TextField>
               </Grid>
 
-              <Grid item xs={12} sm={4} md={3}>
-                <TextField 
-                  select fullWidth size="small" label="Payment Mode"
-                  value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)}
-                  SelectProps={{ style: { fontWeight: 800, fontSize: '0.85rem' } }}
-                >
-                  <MenuItem value="Cash">Cash</MenuItem>
-                  <MenuItem value="Credit">Credit</MenuItem>
-                </TextField>
-              </Grid>
-
-              {/* Row 3: Address, Delivery Date, GSTIN, Salesman, Remark */}
-              <Grid item xs={12} md={4}>
-                <TextField 
+              <Grid item xs={12} sm={5} md={3}>
+                <TextField
                   fullWidth size="small" label="Patient Address" placeholder="City & Address"
                   value={customerInput.address} onChange={(e) => setCustomerInput({ ...customerInput, address: e.target.value })}
                   inputProps={{ style: { fontSize: '0.82rem' } }}
                 />
               </Grid>
 
-              <Grid item xs={12} sm={4} md={2}>
+              <Grid item xs={12} sm={3} md={1.5}>
+                <Tooltip title={existingCustomerId
+                  ? 'Save changes to this customer (incl. GST No, diagnosis and ICD code)'
+                  : 'Save this customer to the database and keep them on this bill'}>
+                  <span>
+                    <Button
+                      fullWidth variant="contained" color="success" size="small"
+                      startIcon={<SaveIcon />}
+                      onClick={handleSaveCustomer}
+                      disabled={savingCustomer}
+                      data-nav-stop=""
+                      data-ns-action="saveCustomer"
+                      sx={{ height: 38, fontWeight: 900, borderRadius: 2, textTransform: 'none' }}
+                    >
+                      {savingCustomer ? 'Saving…' : existingCustomerId ? 'Update' : 'Save'}
+                    </Button>
+                  </span>
+                </Tooltip>
+              </Grid>
+
+              {/* Row 3: Salesman, GST Number, Delivery Date, Remarks */}
+              <Grid item xs={12} sm={6} md={2.5}>
                 <TextField
-                  type="date" fullWidth size="small" label="Delivery Date"
-                  value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)}
-                  InputLabelProps={{ shrink: true }}
-                  inputProps={{ style: { fontWeight: 700, fontSize: '0.82rem' } }}
-                />
-              </Grid>
-
-              <Grid item xs={12} sm={4} md={2}>
-                <TextField 
-                  fullWidth size="small" label={taxRegLabel === 'GSTIN' ? 'GSTIN No' : taxRegLabel} placeholder={taxRegLabel === 'GSTIN' ? '07AAAAA0000A1Z5' : ''}
-                  value={customerInput.gstin} onChange={(e) => setCustomerInput({ ...customerInput, gstin: e.target.value })}
-                  inputProps={{ style: { fontSize: '0.82rem' } }}
-                />
-              </Grid>
-
-              <Grid item xs={12} sm={4} md={2}>
-                <TextField 
                   select fullWidth size="small" label="Salesman"
                   value={salesman} onChange={(e) => setSalesman(e.target.value)}
                   SelectProps={{ style: { fontWeight: 800, fontSize: '0.82rem' } }}
@@ -3301,30 +3373,59 @@ export default function NewSaleWizard({
                 </TextField>
               </Grid>
 
-              <Grid item xs={12} md={2}>
+              <Grid item xs={12} sm={6} md={2.5}>
                 <TextField
-                  fullWidth size="small" label="Remark" placeholder="Notes"
+                  fullWidth size="small" label={taxRegLabel === 'GSTIN' ? 'GST Number' : taxRegLabel} placeholder={taxRegLabel === 'GSTIN' ? '07AAAAA0000A1Z5' : ''}
+                  value={customerInput.gstin} onChange={(e) => setCustomerInput({ ...customerInput, gstin: e.target.value })}
+                  inputProps={{ style: { fontSize: '0.82rem' } }}
+                />
+              </Grid>
+
+              <Grid item xs={12} sm={6} md={2.5}>
+                <TextField
+                  type="date" fullWidth size="small" label="Delivery Date"
+                  value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  inputProps={{ style: { fontWeight: 700, fontSize: '0.82rem' } }}
+                />
+              </Grid>
+
+              <Grid item xs={12} sm={6} md={4.5}>
+                <TextField
+                  fullWidth size="small" label="Remarks" placeholder="Notes for this bill"
                   value={remark} onChange={(e) => setRemark(e.target.value)}
                   inputProps={{ style: { fontSize: '0.82rem' } }}
                 />
               </Grid>
 
-              {/* Row 4: Diagnosis & ICD Code — printed on the invoice alongside patient details.
-                  Diagnosis auto-fills from the patient's last eye exam when one is on file. */}
-              <Grid item xs={12} md={8}>
+              {/* Row 4: Diagnosis & ICD Code — printed on the invoice alongside patient details and
+                  saved on the customer by Save. Diagnosis auto-fills from the patient's last eye
+                  exam when one is on file. Payment Mode sits last. */}
+              <Grid item xs={12} md={6}>
                 <TextField
-                  fullWidth size="small" label="Diagnosis / Patient Issue" placeholder="e.g. Compound Myopic Astigmatism"
+                  fullWidth size="small" label="Diagnosis / Patient Issue" placeholder="e.g. Blurred distance vision, Compound Myopic Astigmatism"
                   value={rxData.notes} onChange={(e) => setRxData({ ...rxData, notes: e.target.value })}
                   inputProps={{ style: { fontSize: '0.82rem' } }}
                 />
               </Grid>
 
-              <Grid item xs={12} md={4}>
+              <Grid item xs={12} sm={6} md={3}>
                 <TextField
-                  fullWidth size="small" label="ICD Code" placeholder="e.g. H52.13"
+                  fullWidth size="small" label="ICD Code (optional)" placeholder="e.g. H52.13"
                   value={icdCode} onChange={(e) => setIcdCode(e.target.value)}
                   inputProps={{ style: { fontSize: '0.82rem' } }}
                 />
+              </Grid>
+
+              <Grid item xs={12} sm={6} md={3}>
+                <TextField
+                  select fullWidth size="small" label="Payment Mode"
+                  value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)}
+                  SelectProps={{ style: { fontWeight: 800, fontSize: '0.85rem' } }}
+                >
+                  <MenuItem value="Cash">Cash</MenuItem>
+                  <MenuItem value="Credit">Credit</MenuItem>
+                </TextField>
               </Grid>
 
             </Grid>
@@ -4712,7 +4813,7 @@ export default function NewSaleWizard({
                       inputRef={firstFieldRef}
                     />
                   </Box>
-                  <Button variant="contained" onClick={handleSavePatient}>Save Patient</Button>
+                  <Button variant="contained" onClick={handleSaveCustomer} disabled={savingCustomer}>Save Patient</Button>
                 </Card>
               )}
 

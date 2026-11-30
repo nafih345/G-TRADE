@@ -926,6 +926,9 @@ export default function Purchases() {
             setEntryLensSalesOrder(null);
             fetchPurchaseOrders();
             fetchPurchaseEntries();
+            // The save moved the supplier's Outstanding on the server: re-read the suppliers
+            // (bypassing the master cache) so the Outstanding chip shows the new figure.
+            window.dispatchEvent(new Event('optical_suppliers_updated'));
             const supplierName = invoice.supplierName || 'Supplier';
             if (!invoice.wasEdit) setPurchaseOrders(prev => [{
               id: invoice.invoice_number,

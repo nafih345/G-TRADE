@@ -9,10 +9,11 @@ import {
 } from '@mui/material';
 import {
   Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon, Save as SaveIcon, LocalOffer as OfferIcon,
-  Lock as LockIcon, Search as SearchIcon, QrCode2 as BarcodeIcon,
+  Lock as LockIcon, Search as SearchIcon, QrCode2 as BarcodeIcon, WhatsApp as WhatsAppIcon,
 } from '@mui/icons-material';
 import ConfirmActionDialog from '../../common/ConfirmActionDialog';
 import BarcodePrintDialog from '../../inventory/BarcodePrintDialog';
+import ShareOffersWhatsAppDialog from './ShareOffersWhatsAppDialog';
 import { GREEN, greenButtonSx } from '../store/storeUi';
 import { notify } from '../../../utils/notify';
 import { apiErrorMessage } from '../../../utils/apiError';
@@ -95,6 +96,7 @@ export default function PricingRulesSettings() {
   const [dialog, setDialog] = useState(null); // null | {mode:'new'|'edit', form, offer?}
   const [deleting, setDeleting] = useState(null);
   const [printing, setPrinting] = useState(null); // offer whose tags are being printed
+  const [sharing, setSharing] = useState(null); // offer ids pre-ticked in the WhatsApp share dialog
 
   const loadOffers = useCallback(async () => {
     setLoadingOffers(true);
@@ -368,12 +370,20 @@ export default function PricingRulesSettings() {
               Products or whole categories allowed to sell below cost, with an optional offer price and validity period.
             </Typography>
           </Box>
-          {canEdit && (
-            <Button variant="contained" startIcon={<AddIcon />} sx={greenButtonSx}
-              onClick={() => setDialog({ mode: 'new', form: { ...EMPTY_OFFER } })}>
-              Add Clearance / Offer Items
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            <Button variant="outlined" startIcon={<WhatsAppIcon />} data-action="share-offers-whatsapp"
+              disabled={!offers.some(o => o.state === 'RUNNING' || o.state === 'SCHEDULED')}
+              onClick={() => setSharing(offers.filter(o => o.state === 'RUNNING').map(o => o.id))}
+              sx={{ fontWeight: 800, color: '#128C7E', borderColor: '#25D366', '&:hover': { borderColor: '#128C7E' } }}>
+              Share on WhatsApp
             </Button>
-          )}
+            {canEdit && (
+              <Button variant="contained" startIcon={<AddIcon />} sx={greenButtonSx}
+                onClick={() => setDialog({ mode: 'new', form: { ...EMPTY_OFFER } })}>
+                Add Clearance / Offer Items
+              </Button>
+            )}
+          </Stack>
         </Box>
 
         {!saved.offers_enabled && (
@@ -407,7 +417,7 @@ export default function PricingRulesSettings() {
                 <TableCell>Tag</TableCell>
                 <TableCell>Validity</TableCell>
                 <TableCell>Status</TableCell>
-                {canEdit && <TableCell align="right">Actions</TableCell>}
+                <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -471,8 +481,15 @@ export default function PricingRulesSettings() {
                     </Typography>
                   </TableCell>
                   <TableCell><Chip size="small" {...STATE_CHIP[o.state]} /></TableCell>
-                  {canEdit && (
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                    {(o.state === 'RUNNING' || o.state === 'SCHEDULED') && (
+                      <Tooltip title="Share this offer on WhatsApp">
+                        <IconButton size="small" onClick={() => setSharing([o.id])} sx={{ color: '#25D366' }} data-action="share-offer-whatsapp">
+                          <WhatsAppIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                  {canEdit && (<>
                       <Tooltip title={o.is_active ? 'Pause offer' : 'Resume offer'}>
                         <Switch size="small" checked={o.is_active} onChange={() => toggleActive(o)} color="success" />
                       </Tooltip>
@@ -488,8 +505,8 @@ export default function PricingRulesSettings() {
                       <Tooltip title="Remove">
                         <IconButton size="small" color="error" onClick={() => setDeleting(o)}><DeleteIcon fontSize="small" /></IconButton>
                       </Tooltip>
-                    </TableCell>
-                  )}
+                  </>)}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -510,6 +527,15 @@ export default function PricingRulesSettings() {
             });
             setDialog(null);
           }}
+        />
+      )}
+
+      {sharing && (
+        <ShareOffersWhatsAppDialog
+          open
+          offers={offers}
+          initialOfferIds={sharing}
+          onClose={() => setSharing(null)}
         />
       )}
 

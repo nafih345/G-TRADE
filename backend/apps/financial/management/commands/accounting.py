@@ -7,12 +7,16 @@
     python manage.py accounting recompute-balances
     python manage.py accounting restore-defaults [--commit]
     python manage.py accounting link-party-ledgers [--party supplier|dealer] [--commit]
+    python manage.py accounting supplier-balances [--supplier SUP-1001] [--commit]
 
 backfill and restore-defaults are dry runs unless --commit is given. Run reconcile first and
 review the list. restore-defaults puts back missing default accounts / posting-role mappings
 (e.g. after wipe_database); postings also restore them on their own when a role was never mapped.
 link-party-ledgers gives suppliers / dealers created before sub-ledgers existed their own AP / AR
 ledger and re-books their posted documents onto it (new parties get one automatically).
+supplier-balances lists suppliers whose Outstanding differs from their AP sub-ledger (e.g. inflated
+by Purchase Entry edits before 2026-11-25) and, with --commit, sets it to the ledger balance where
+the ledger is complete for that supplier (see apps/purchasing/supplier_balances.py).
 """
 import json
 
@@ -31,17 +35,18 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('action', choices=['status', 'reconcile', 'backfill', 'retry-failures', 'recompute-balances', 'restore-defaults',
-                                               'link-party-ledgers'])
+                                               'link-party-ledgers', 'supplier-balances'])
         parser.add_argument('--party', choices=list(PARTIES), help='link-party-ledgers: only suppliers or only dealers')
+        parser.add_argument('--supplier', help='supplier-balances: only this supplier code')
         parser.add_argument('--source', choices=list(SOURCES))
         parser.add_argument('--from', dest='date_from')
         parser.add_argument('--to', dest='date_to')
-        parser.add_argument('--commit', action='store_true', help='backfill / restore-defaults / link-party-ledgers: actually write (default is a dry run)')
+        parser.add_argument('--commit', action='store_true', help='backfill / restore-defaults / link-party-ledgers / supplier-balances: actually write (default is a dry run)')
 
     def out(self, data):
         self.stdout.write(json.dumps(data, indent=2, default=str))
 
-    def handle(self, action, source=None, date_from=None, date_to=None, commit=False, party=None, **opts):
+    def handle(self, action, source=None, date_from=None, date_to=None, commit=False, party=None, supplier=None, **opts):
         df, dt = reports.parse_date(date_from), reports.parse_date(date_to)
         if action == 'status':
             self.out(integration.integration_status())
@@ -71,5 +76,14 @@ class Command(BaseCommand):
             docs = sum(r['documents'] for r in rows)
             self.stdout.write(self.style.SUCCESS(f"{len(rows)} part(y/ies), {docs} posted document(s) "
                                                  f"{'moved' if commit else 'would move (dry run — re-run with --commit)'}."))
+        elif action == 'supplier-balances':
+            from apps.purchasing.supplier_balances import reconcile
+            rows = reconcile(supplier, commit=commit)
+            self.out(rows)
+            fixable = sum(r['action'] == 'set' for r in rows)
+            done = sum(r['applied'] for r in rows)
+            self.stdout.write(self.style.SUCCESS(
+                f"{len(rows)} supplier(s) differ from their ledger; {fixable} can be set from it, "
+                f"{len(rows) - fixable} skipped" + (f"; {done} updated." if commit else " (dry run - re-run with --commit).")))
         elif action == 'recompute-balances':
             self.stdout.write(f"{recompute_balance_cache()} cached balance(s) corrected.")

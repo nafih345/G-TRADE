@@ -184,6 +184,17 @@ function recalcRow(row, changedField, gstType, isInterstate) {
 
 // Rebuilds an editable grid row from a saved PurchaseInvoiceItem (snake_case, string
 // decimals) exactly as it was stored — the "Edit" flow must not silently alter any line.
+// {productId: units (qty + free)} for a set of grid rows — matched by product, never by position.
+const unitsByProduct = (rows) => {
+  const units = {};
+  (rows || []).forEach((r) => {
+    if (!r?.productId) return;
+    const k = String(r.productId);
+    units[k] = (units[k] || 0) + (parseFloat(r.quantity) || 0) + (parseFloat(r.freeQuantity) || 0);
+  });
+  return units;
+};
+
 const rowFromInvoiceItem = (it) => {
   const num = (v) => parseFloat(v) || 0;
   return {
@@ -227,6 +238,9 @@ export default function PurchaseEntryView({ suppliers = [], suppliersLoading = f
   const productSearchRef = useRef(null);
   const paidAmountRef = useRef(null);
   const cellRefs = useRef({});
+  // Units per product the entry being edited had already received when it was loaded, so the
+  // browser stock cache moves by the edit's difference, not by the whole entry again.
+  const postedUnitsRef = useRef({});
 
   // Header
   // Non-empty only while re-opening a saved entry from Purchase Order Reports → Edit.
@@ -675,7 +689,9 @@ export default function PurchaseEntryView({ suppliers = [], suppliersLoading = f
       setCashStatus(inv.payment_status === CASH_UNPAID ? CASH_UNPAID : CASH_PAID);
       const items = Array.isArray(inv.items) ? inv.items : [];
       if (items.length) setDefaultGstPercent(parseFloat(items[0].gst_percent) || 0);
-      setRows(items.map(rowFromInvoiceItem));
+      const loadedRows = items.map(rowFromInvoiceItem);
+      postedUnitsRef.current = ['DRAFT', 'CANCELLED'].includes(inv.status) ? {} : unitsByProduct(loadedRows);
+      setRows(loadedRows);
       cellRefs.current = {};
     }).catch(() => {
       alert('Could not load this purchase entry for editing.');
@@ -864,6 +880,7 @@ export default function PurchaseEntryView({ suppliers = [], suppliersLoading = f
 
   // --- Reset form ---
   const resetForm = () => {
+    postedUnitsRef.current = {};
     setEditingId('');
     setSavedAttachment(null);
     setEditingLabel('');
@@ -1060,17 +1077,28 @@ export default function PurchaseEntryView({ suppliers = [], suppliersLoading = f
       };
       localStorage.setItem('optical_purchase_orders', JSON.stringify([poEntry, ...existingPOs]));
 
-      if (status !== 'DRAFT') {
+      // Browser stock cache: move each product by what this save changed — the whole quantity
+      // for a new entry, only the difference for an edit (the server does the same). Adding the
+      // full quantities again on every edit showed 1001×10 → 20 after an edit that left it at 10.
+      const now = status !== 'DRAFT' ? unitsByProduct(rows) : {};
+      const was = postedUnitsRef.current || {};
+      const changes = Object.keys({ ...was, ...now })
+        .map(pid => ({ pid, delta: (now[pid] || 0) - (was[pid] || 0) }))
+        .filter(c => c.delta);
+      if (changes.length) {
         const existingItems = JSON.parse(localStorage.getItem('optical_inventory_items') || '[]');
-        rows.forEach(r => {
-          const idx = existingItems.findIndex(i => i.id === r.productId || i.barcode === r.barcode || i.name === r.productName);
+        changes.forEach(({ pid, delta }) => {
+          const r = rows.find(x => String(x.productId) === pid) || {};
+          const idx = existingItems.findIndex(i => String(i.id) === pid
+            || (r.barcode && i.barcode === r.barcode) || (r.productName && i.name === r.productName));
           if (idx !== -1) {
-            existingItems[idx].stock = (parseInt(existingItems[idx].stock) || 0) + (parseFloat(r.quantity) || 0) + (parseFloat(r.freeQuantity) || 0);
+            existingItems[idx].stock = (parseInt(existingItems[idx].stock) || 0) + delta;
           }
         });
         localStorage.setItem('optical_inventory_items', JSON.stringify(existingItems));
         window.dispatchEvent(new Event('optical_stock_updated'));
       }
+      postedUnitsRef.current = now;
 
       window.dispatchEvent(new Event('optical_accounts_updated'));
     } catch (e) {}

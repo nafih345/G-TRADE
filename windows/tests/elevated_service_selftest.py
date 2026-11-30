@@ -427,24 +427,81 @@ class SelfTest:
         return pg.log_since(offsets)
 
     # ---- teardown ------------------------------------------------------------------------------
-    def cleanup(self):
-        for kind, sid in reversed(self.registered):
-            assert sid.startswith(PREFIX)
+    def _own(self, sid: str) -> str:
+        """Only the three ids THIS run generated may be stopped / unregistered / deleted - never
+        GTrade-DB/App/Web, never another run's GTradeST-* service."""
+        if sid not in self.ids.values() or not sid.startswith(PREFIX) or sid in services.ALL:
+            raise RuntimeError(f'refused: {sid!r} is not one of this run\'s temporary services')
+        return sid
+
+    def _remove_service(self, role: str) -> dict:
+        """Stop, then unregister/delete one of this run's services. Never raises: every failure is
+        recorded with the exact command and error, so the other services are still cleaned up."""
+        sid = self._own(self.ids[role])
+        out = {'service': sid, 'state_before': services.query(sid), 'errors': []}
+        if out['state_before'] == 'NOT_INSTALLED':  # never registered (or already gone)
+            out['final_state'] = 'NOT_INSTALLED'
+            return out
+        if out['state_before'] != 'STOPPED':
             try:
                 services.stop_service(sid, timeout=120)
             except Exception as exc:  # noqa: BLE001
-                print(f'warning: {sid} did not stop: {exc}')
-            if kind == 'pg':
-                sh([self.lay.pg_bin / 'pg_ctl.exe', 'unregister', '-N', sid], check=False)
-            else:
-                exe = self.lay.install_root / 'services' / f'{sid}.exe'
-                sh([exe, 'uninstall'], check=False) if exe.exists() else sh(['sc.exe', 'delete', sid], check=False)
-        time.sleep(2)
-        self._remove_folder(self.root)
-        own = not self.root.exists() and all(services.query(s) == 'NOT_INSTALLED' for _k, s in self.registered)
+                out['errors'].append(f'stop: {exc}')
+        out['state_after_stop'] = services.query(sid)
+        # The tool that registered it first (removes its own bookkeeping), then SCM delete as fallback.
+        attempts = []
+        if role == 'db':
+            pg_ctl = self.lay.pg_bin / 'pg_ctl.exe'
+            if pg_ctl.exists():
+                attempts.append([pg_ctl, 'unregister', '-N', sid])
+        else:
+            exe = self.lay.install_root / 'services' / f'{sid}.exe'
+            if exe.exists():
+                attempts.append([exe, 'uninstall'])
+        attempts.append(['sc.exe', 'delete', sid])
+        for cmd in attempts:
+            if services.query(sid) == 'NOT_INSTALLED':
+                break
+            try:
+                p = sh(cmd, check=False, timeout=120)
+                if p.returncode != 0:
+                    out['errors'].append(f'{Path(str(cmd[0])).name} {cmd[1]}: exit {p.returncode}: '
+                                         f'{(p.stdout + p.stderr).strip()[-300:]}')
+            except Exception as exc:  # noqa: BLE001
+                out['errors'].append(f'{Path(str(cmd[0])).name} {cmd[1]}: {exc}')
+            # A service marked for deletion disappears once its last handle closes.
+            services.wait_state(sid, 'NOT_INSTALLED', timeout=60)
+        out['final_state'] = services.query(sid)
+        return out
+
+    def cleanup(self):
+        """Remove this run's three GTradeST-* services (all three ids, registered or not), each one
+        independently. The self-test folder is deleted ONLY when every one of them reports
+        NOT_INSTALLED; otherwise it is kept (their binaries and logs live there), the exact service
+        and error are reported, and cleaned_up is false (=> results.ok false => exit code 1)."""
+        report = {}
+        for role in ('web', 'app', 'db'):
+            try:
+                report[role] = self._remove_service(role)
+            except Exception as exc:  # noqa: BLE001
+                report[role] = {'service': self.ids[role], 'errors': [f'cleanup: {exc}'],
+                                'final_state': services.query(self.ids[role])}
+        self.results['cleanup'] = report
+        left = {r['service']: {'state': r['final_state'], 'errors': r['errors']}
+                for r in report.values() if r['final_state'] != 'NOT_INSTALLED'}
+        self.check('cleanup: every temporary service reports NOT_INSTALLED', not left, left or None)
+        if left:
+            self.results['folder_preserved'] = str(self.root)
+            print(f'NOT REMOVED: {left} - folder kept: {self.root}')
+            own = False
+        else:
+            self._remove_folder(self.root)
+            own = not self.root.exists()
+            self.check('cleanup: self-test folder removed', own, str(self.root))
         # Not just this run: no self-test service or folder may exist anywhere (an aborted earlier run
-        # leaves them behind). Stale FOLDERS are removed only with --remove-stale; services never are.
-        if self.remove_stale and not leftover_services():
+        # leaves them behind). Stale FOLDERS are removed only with --remove-stale and only when no
+        # GTradeST-* service is registered at all; services are never removed here.
+        if self.remove_stale and not left and not leftover_services():
             for d in leftover_folders():
                 print(f'removing stale self-test folder {d}')
                 self._remove_folder(d)
