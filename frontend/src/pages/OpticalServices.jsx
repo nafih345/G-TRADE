@@ -1917,6 +1917,7 @@ export default function OpticalServices() {
             doctorsList={doctorsList}
             onOpenSearchModal={() => setSearchModalOpen(true)}
             onSaveDraft={handleSaveDraft}
+            savedExamId={editingExamId}
             onValidateSave={validateClinicalRecord}
             onGoToSales={(visitTestNo) => navigate('/sales/new', { state: { eyeTestNo: visitTestNo } })}
             onSavePatient={handleSavePatient}

@@ -738,7 +738,8 @@ export default function SalesInvoice() {
       progress: 20,
       frame: cart.find(item => item.product.type === 'Frame')?.product.name || 'Generic Frame',
       lens: cart.find(item => item.product.type === 'Lens')?.product.name || 'Generic Lens',
-      deliveryDate: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+      // No promised delivery date — the store tells the customer when the order arrives.
+      deliveryDate: ''
     };
     setOrders([newOrder, ...orders]);
 
@@ -1142,17 +1143,22 @@ export default function SalesInvoice() {
             try {
               localStorage.setItem('optical_sales_invoices', JSON.stringify(updated));
             } catch (e) {}
+            // Resolves to the converted row's changes (false when the server refused) so the Orders
+            // screen can offer "Send Invoice to WhatsApp" with the right document.
             if (isUuid) {
               try {
-                await axios.post(`/api/sales/invoices/${order.id}/convert/`, { document_type: targetType },
+                const { data } = await axios.post(`/api/sales/invoices/${order.id}/convert/`, { document_type: targetType },
                   { __silentError: true });
+                return { documentType: targetType, status: nextStatus, ...(data?.invoice_number ? { invoiceNumber: data.invoice_number } : {}) };
               } catch (err) {
                 // The server kept the old type: put the list back the way it really is.
                 setOrders(orders);
                 try { localStorage.setItem('optical_sales_invoices', JSON.stringify(orders)); } catch (e) {}
-                notify(`Could not convert ${order.invoiceNo || order.invoice_number || 'the document'}: ${describeApiError(err)}`, 'error');
+                notify(`Could not convert ${order.invoiceNumber || order.invoice_number || 'the document'}: ${describeApiError(err)}`, 'error');
+                return false;
               }
             }
+            return { documentType: targetType, status: nextStatus };
           }}
           onUpdateOrderStatus={async (orderId, newStatus) => {
             const updated = orders.map(o => o.id === orderId ? { ...o, status: newStatus } : o);
@@ -1995,7 +2001,7 @@ export default function SalesInvoice() {
             )}
             {orderDetailTab === 4 && (
               <Stack spacing={1}>
-                <Typography variant="body2"><strong>Expected Delivery:</strong> {selectedOrder?.deliveryDate}</Typography>
+                <Typography variant="body2"><strong>Delivery:</strong> {selectedOrder?.deliveredAt ? `Delivered on ${selectedOrder.deliveredAt}` : 'We will notify the customer when the order arrives'}</Typography>
                 <Typography variant="body2"><strong>Courier Partner:</strong> Delhivery Express</Typography>
                 <Typography variant="body2"><strong>Tracking Code:</strong> EXP-9922883</Typography>
               </Stack>

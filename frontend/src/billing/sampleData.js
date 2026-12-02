@@ -14,7 +14,7 @@ export const SAMPLE_BILL = {
   },
   document: {
     type: 'SALES_INVOICE',
-    title: 'TAX INVOICE',
+    title: 'INVOICE RECEIPT',
     number: 'INV-1001',
     orderNumber: 'ORD-5521',
     date: '2026-09-09',

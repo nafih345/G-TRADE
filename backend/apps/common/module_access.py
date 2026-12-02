@@ -57,7 +57,7 @@ MODULE_KEYS = tuple(m[0] for m in MODULES)
 # (key, label, description, write prefixes the section owns)
 SETTINGS_FEATURES = (
     ('store', 'Store & Clinic Profile', 'Store identity, contact details, logo and clinic information.',
-     ('/api/company/store-profile/', '/api/company/profile/')),
+     ('/api/company/store-profile/', '/api/company/profile/', '/api/company/whatsapp-settings/')),
     ('localization', 'Business & Localization', 'Currency, tax, numbering sequences and custom fields.',
      ('/api/company/localization/', '/api/company/tax-config/', '/api/company/custom-fields/')),
     ('security', 'System Security & Backup', 'Session policy, backups, schedule and recovery.',

@@ -28,6 +28,13 @@ import { canonicalDocType } from './billFields.js';
 import { getCurrencySymbol } from '../utils/localeFormat.js';
 import { qtyLabel, unitWord } from '../utils/lensUnits.js';
 import { purchaseGroupTotals } from '../utils/purchaseGroups.js';
+import {
+  ORDER_PLACED_NOTICE, ORDER_PLACED_STATUS, SALES_RECEIPT_TITLES, isDeliveredDoc, salesDocKind,
+} from '../utils/salesReceipt.js';
+
+// Bill Designer document types that print a retail sales receipt (New Sale / Orders). The lab
+// job slip (ORDER_BILL), wholesale bills and returns keep their own titles.
+const RETAIL_RECEIPT_TYPES = ['SALES_INVOICE', 'QUOTATION'];
 
 const num = (v) => {
   const n = parseFloat(v);
@@ -113,13 +120,13 @@ export function resolveCompany(ctx = {}) {
 
 export function autoTitle(documentType) {
   return ({
-    SALES_INVOICE: 'TAX INVOICE',
+    SALES_INVOICE: 'INVOICE RECEIPT',
     WHOLESALE_BILL: 'WHOLESALE TAX INVOICE',
     ORDER_BILL: 'ORDER / JOB SLIP',
     PURCHASE_BILL: 'PURCHASE ENTRY / GOODS RECEIPT',
     SALES_RETURN: 'SALES RETURN / CREDIT NOTE',
     PURCHASE_RETURN: 'PURCHASE RETURN / DEBIT NOTE',
-    QUOTATION: 'QUOTATION / ESTIMATE',
+    QUOTATION: 'QUOTATION RECEIPT',
     PAYMENT_RECEIPT: 'PAYMENT RECEIPT',
   })[canonicalDocType(documentType)] || 'INVOICE';
 }
@@ -243,24 +250,35 @@ function adaptSalesLike(doc, documentType) {
     email: str(doc.customerEmail, doc.customer_email),
   }, documentType);
 
+  // Retail sales receipts (New Sale / Orders) print under the document's own type — ORDER RECEIPT,
+  // INVOICE RECEIPT or QUOTATION RECEIPT, never "Tax Invoice" — whichever template prints them.
+  // An order never promises a delivery time: it prints as placed with the "we will notify you"
+  // notice, and only a real hand-over date (delivered_at) is shown as its delivery date.
+  const retail = RETAIL_RECEIPT_TYPES.includes(canonicalDocType(documentType));
+  const kind = retail ? salesDocKind(doc) : '';
+  const openOrder = kind === 'ORDER' && !isDeliveredDoc(doc);
+  const notes = str(doc.notes, doc.fulfillmentNotes, doc.fulfillment_notes, doc.diagnosis && `Diagnosis: ${doc.diagnosis}`);
+
   return {
     document: {
       type: documentType,
-      title: autoTitle(documentType),
+      title: retail ? SALES_RECEIPT_TITLES[kind] : autoTitle(documentType),
       number: str(doc.invoiceNumber, doc.invoice_number, doc.returnNo, doc.return_number, doc.number, doc.id),
       orderNumber: str(doc.orderNumber, doc.order_number, doc.order_ref),
       reference: str(doc.reference, doc.refNo),
       date: str(doc.date, doc.invoice_date, doc.return_date) || new Date().toISOString().split('T')[0],
       dueDate: str(doc.dueDate, doc.due_date, doc.validUntil),
-      deliveryDate: str(doc.deliveryDate, doc.delivery_date, doc.deliveredAt, doc.delivered_at),
-      status: str(doc.document_status, doc.docStatus),
+      deliveryDate: kind === 'ORDER'
+        ? (openOrder ? '' : str(doc.deliveredAt, doc.delivered_at))
+        : str(doc.deliveryDate, doc.delivery_date, doc.deliveredAt, doc.delivered_at),
+      status: str(doc.document_status, doc.docStatus) || (openOrder ? ORDER_PLACED_STATUS : ''),
       paymentStatus: status,
       fulfillmentStatus: str(doc.fulfillment_status, typeof doc.status === 'string' && !/^(paid|unpaid|partial|draft|cancelled)$/i.test(doc.status) ? doc.status : ''),
       salesperson: str(doc.salesman, doc.salesperson, doc.doctor, doc.optometrist),
       branch: str(doc.branch_name, typeof doc.branch === 'string' && !/^[0-9a-f-]{36}$/i.test(doc.branch) ? doc.branch : ''),
       preparedBy: str(doc.preparedBy, doc.created_by_name, doc.createdBy),
       printedAt: new Date().toISOString(),
-      notes: str(doc.notes, doc.fulfillmentNotes, doc.fulfillment_notes, doc.diagnosis && `Diagnosis: ${doc.diagnosis}`),
+      notes: openOrder ? [ORDER_PLACED_NOTICE, notes].filter(Boolean).join('\n') : notes,
       terms: str(doc.terms),
     },
     party,

@@ -28,6 +28,7 @@ import BranchLogoManager from './BranchLogoManager';
 import BrandPreviewCard from './BrandPreviewCard';
 import ProfileCompletenessCard from './ProfileCompletenessCard';
 import InvoicePreviewDialog from './InvoicePreviewDialog';
+import WhatsAppIntegrationCard from './WhatsAppIntegrationCard';
 import {
   GREEN, GREEN_SOFT, LOGO_HINT, SectionCard, greenButtonSx, prepareLogo,
 } from './storeUi';
@@ -645,6 +646,9 @@ const StoreProfileSettings = forwardRef(function StoreProfileSettings({ onStateC
                 </Grid>
               </Grid>
             </SectionCard>
+
+            {/* Saved on its own (not part of the profile form): the shop's WhatsApp sender. */}
+            <WhatsAppIntegrationCard />
           </Stack>
         </Grid>
 

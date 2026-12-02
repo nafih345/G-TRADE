@@ -38,6 +38,8 @@
     "test:desktop-print": "node --test src/utils/__tests__/desktopPrint.test.js",
     "test:vendor-licensing": "node --test src/utils/__tests__/vendorLicensing.test.js",
     "test:offer-whatsapp": "node --test src/utils/__tests__/offerWhatsApp.test.js",
+    "test:eye-test-whatsapp": "node --test src/utils/__tests__/eyeTestWhatsApp.test.js",
+    "test:sales-whatsapp": "node --test src/utils/__tests__/salesWhatsApp.test.js",
     "test:subscription-terms": "node --test src/utils/__tests__/subscriptionTerms.test.js"
   },
   "dependencies": {

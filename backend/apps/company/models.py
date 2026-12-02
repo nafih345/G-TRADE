@@ -483,3 +483,46 @@ class PricingOffer(BaseUUIDModel):
     def __str__(self):
         target = self.product_id if self.scope == 'PRODUCT' else self.category_id
         return f"{self.tag} ({self.scope} {target})"
+
+
+class WhatsAppSettings(TenantOwnedModel):
+    """Singleton per tenant: the shop's own WhatsApp Business API sender (Settings → Store & Clinic
+    Profile → WhatsApp Integration). Used by apps/sales/whatsapp_gateway.py before the server-wide
+    WHATSAPP_* environment fallback. `api_token` is write-only — the API never returns it. Use .load()."""
+    PROVIDERS = (
+        ('none', 'Not set up'),
+        ('ultramsg', 'UltraMsg'),
+        ('wati', 'Wati'),
+        ('meta', 'Meta WhatsApp Cloud API'),
+    )
+    DEFAULT_API_URL = 'https://api.ultramsg.com'
+
+    enabled = models.BooleanField(default=False)
+    provider = models.CharField(max_length=20, choices=PROVIDERS, default='none')
+    api_url = models.CharField(max_length=255, blank=True, default=DEFAULT_API_URL)
+    instance_id = models.CharField(max_length=120, blank=True, default='')
+    api_token = models.CharField(max_length=1024, blank=True, default='')
+    last_test_at = models.DateTimeField(null=True, blank=True)
+    last_test_ok = models.BooleanField(null=True, blank=True)
+    last_test_detail = models.CharField(max_length=255, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by_name = models.CharField(max_length=150, blank=True, default='')
+
+    class Meta:
+        verbose_name = 'WhatsApp Settings'
+        constraints = [models.UniqueConstraint(fields=['tenant'], name='company_whatsappsettings_one_per_tenant')]
+
+    def __str__(self):
+        return f"WhatsApp {self.provider} ({'on' if self.enabled else 'off'})"
+
+    @classmethod
+    def load(cls):
+        obj = cls.objects.first()
+        if obj is None:
+            obj, _ = cls.objects.get_or_create()
+        return obj
+
+    @classmethod
+    def current(cls):
+        """The row if one exists (never creates — safe on read paths)."""
+        return cls.objects.first()

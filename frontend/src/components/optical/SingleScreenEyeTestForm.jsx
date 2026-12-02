@@ -33,6 +33,7 @@ import {
 } from '../../utils/eyeTestBill';
 import { printEyeTestBill, printEyeTestReceipt } from '../../utils/printEyeTestBill';
 import EyeTestReportDialog from './EyeTestReportDialog';
+import EyeTestWhatsAppButton from './EyeTestWhatsAppButton';
 import PaymentModeDetails from '../common/PaymentModeDetails';
 import { currencyPrefix, formatCurrency } from '../../utils/localeFormat.js';
 import CurrencySymbol from '../common/CurrencySymbol.jsx';
@@ -65,6 +66,7 @@ export default function SingleScreenEyeTestForm({
   doctorsList = [],
   onOpenSearchModal,
   onSaveDraft,
+  savedExamId = null, // the saved visit's server id — "Send to WhatsApp" sends it via the API
   onSavePatient,
   onPrint,
   onClearAll,
@@ -1510,7 +1512,10 @@ export default function SingleScreenEyeTestForm({
               Go to Sales — collect {formatCurrency(autoCustomerBalance)} with the frame / lens
             </Button>
           )}
-          <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          {/* Clinical Record & Receipt PDF + summary caption to the patient's WhatsApp. */}
+          <EyeTestWhatsAppButton getRecord={() => billRecordFromExam(currentVisit())} examId={savedExamId} sx={{ mt: 2 }} />
+          <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ display: 'block', mt: 2 }}>PRINT</Typography>
+          <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
             <Button fullWidth variant={paymentChoice === PAY_AFTER_SALE ? 'outlined' : 'contained'} startIcon={<PrintIcon />} autoFocus={paymentChoice !== PAY_AFTER_SALE} onClick={() => printEyeTestBill(billRecordFromExam(currentVisit()), { paperSize: 'A4' })} sx={{ textTransform: 'none', fontWeight: 800 }}>
               Record &amp; Invoice A4
             </Button>

@@ -1,3 +1,4 @@
+import re
 import secrets
 import time
 import uuid
@@ -573,6 +574,50 @@ def _exam_branch_kwargs(view, serializer):
     return kwargs
 
 
+MAX_WHATSAPP_PDF_BYTES = 5 * 1024 * 1024
+MAX_WHATSAPP_CAPTION = 1000   # WhatsApp document captions are capped at 1024 characters
+
+
+def deliver_whatsapp_pdf(request, raw_phone, default_filename, no_phone_detail):
+    """Shared body of every "Send to WhatsApp" endpoint (Eye Test, Sales Order / Invoice /
+    Quotation): deliver the client-built PDF (multipart `pdf`) with its caption (`message`) through
+    the shop's WhatsApp Integration (Settings), else the server-wide fallback (whatsapp_gateway.py).
+    `raw_phone` always comes from the saved row — never from the request — so the endpoints cannot
+    be used to message arbitrary numbers. 503 {code: 'not_configured'} tells the client to fall
+    back to the manual share."""
+    from .offer_contacts import calling_code, normalise_phone
+    from .whatsapp_gateway import WhatsAppNotConfigured, WhatsAppSendError, get_config, send_document
+
+    cfg = get_config()
+    if not cfg:
+        return Response({'code': 'not_configured',
+                         'detail': 'WhatsApp auto-send is not set up (Settings → WhatsApp Integration).'}, status=503)
+    phone = normalise_phone(raw_phone, calling_code())
+    if not phone:
+        return Response({'code': 'no_phone', 'detail': no_phone_detail}, status=400)
+    upload = request.FILES.get('pdf')
+    if not upload:
+        return Response({'code': 'no_pdf', 'detail': 'The PDF is missing.'}, status=400)
+    if upload.size > MAX_WHATSAPP_PDF_BYTES:
+        return Response({'code': 'pdf_too_large', 'detail': 'The PDF is larger than 5 MB.'}, status=400)
+    pdf_bytes = upload.read()
+    if not pdf_bytes.startswith(b'%PDF-'):
+        return Response({'code': 'not_pdf', 'detail': 'The file is not a PDF.'}, status=400)
+    caption = str(request.data.get('message') or '').strip()[:MAX_WHATSAPP_CAPTION]
+    filename = re.sub(r'[^\w.\-]', '_', upload.name or '')[:80] or re.sub(r'[^\w.\-]', '_', default_filename)
+    if not filename.lower().endswith('.pdf'):
+        filename += '.pdf'
+    try:
+        sent = send_document(phone, pdf_bytes, filename, caption, config=cfg)
+    except WhatsAppNotConfigured as exc:
+        return Response({'code': 'not_configured', 'detail': str(exc)}, status=503)
+    except WhatsAppSendError as exc:
+        return Response({'code': 'send_failed', 'provider': cfg['provider'],
+                         'detail': f'WhatsApp could not deliver the PDF: {exc}'}, status=502)
+    return Response({'sent': True, 'phone': phone, 'provider': sent['provider'],
+                     'source': sent.get('source', ''), 'message_id': sent['message_id']})
+
+
 class EyeExaminationViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     # Direct Edit switch 'eye_test' (Administration → Edit Permissions): with it OFF a saved visit
     # is changed only through an approved edit request.
@@ -728,6 +773,28 @@ class EyeExaminationViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewset
         # whatever the form held at the time and can be stale.
         data['patient_code'] = exam.customer.patient_code if exam.customer_id and exam.customer else None
         return Response({'exam': data, 'billing': build_billing_reference(exam)})
+
+    @action(detail=False, methods=['get'], url_path='whatsapp-status',
+            permission_classes=[permissions.IsAuthenticated])
+    def whatsapp_status(self, request):
+        # Whether "Send to WhatsApp" can deliver directly: this shop's own WhatsApp Integration
+        # (Settings) or, if it has none, the server-wide fallback. {configured, provider, source, reason}
+        from .whatsapp_gateway import status
+        return Response(status())
+
+    @action(detail=True, methods=['post'], url_path='send-whatsapp',
+            permission_classes=[permissions.IsAuthenticated])
+    def send_whatsapp(self, request, pk=None):
+        # Eye Test → "Send to WhatsApp": deliver the Clinical Record & Receipt PDF (built by the
+        # client, multipart `pdf`) with its caption (`message`) straight to the patient's number
+        # through the shop's WhatsApp Integration (Settings), else the server-wide fallback
+        # (whatsapp_gateway.py). The number is always the
+        # one on this visit (normalised with the store's calling code) — never one from the
+        # request — so the endpoint cannot be used to message arbitrary numbers.
+        # 503 {code: 'not_configured'} tells the client to fall back to the manual share.
+        exam = self.get_object()
+        return deliver_whatsapp_pdf(request, exam.phone, f'Eye_Test_{exam.test_no or exam.pk}.pdf',
+                                    "This visit has no valid patient phone number.")
 
     @action(detail=False, methods=['get'])
     def lookup(self, request):
@@ -959,6 +1026,17 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
         # prefetches its own, with bank accounts and variant groups joined in).
         base = super().get_queryset()
         return Response({'results': build_sales_report(report_queryset(base, request.query_params))})
+
+    @action(detail=True, methods=['post'], url_path='send-whatsapp',
+            permission_classes=[permissions.IsAuthenticated])
+    def send_whatsapp(self, request, pk=None):
+        # Sales → "Send to WhatsApp" for an Order / Invoice / Quotation (New Sale's saved panel,
+        # Orders → Convert to Invoice, Mark as Delivered): the client-built receipt PDF + caption
+        # go to the customer's own number on file, same path as the Eye Test send.
+        invoice = self.get_object()
+        raw_phone = invoice.customer.phone if invoice.customer_id and invoice.customer else ''
+        return deliver_whatsapp_pdf(request, raw_phone, f'Receipt_{invoice.invoice_number or invoice.pk}.pdf',
+                                    'This bill has no customer phone number on file.')
 
     @action(detail=True, methods=['post'], url_path='convert')
     def convert(self, request, pk=None):

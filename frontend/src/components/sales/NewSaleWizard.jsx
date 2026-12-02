@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import useBarcodeScanner from '../../hooks/useBarcodeScanner';
 import { sendInvoiceWhatsApp } from '../../utils/whatsappInvoice';
+import { ORDER_PLACED_NOTICE, ORDER_PLACED_STATUS, isDeliveredDoc, salesKindLabel } from '../../utils/salesReceipt';
+import SalesWhatsAppButton from './SalesWhatsAppButton';
 import { barcodeMatchesProduct } from '../../utils/barcodeMatch';
 import { notify } from '../../utils/notify';
 import { fetchAllPages } from '../../utils/fetchAllPages';
@@ -51,7 +53,6 @@ import {
   AutoAwesome as SparkleIcon,
   MedicalServices as DoctorIcon,
   Inbox as EmptyIcon,
-  WhatsApp as WhatsAppIcon,
   Send as SendIcon,
   Speed as SpeedIcon,
   CloudDone as CloudIcon,
@@ -439,7 +440,7 @@ const generateDocNumber = (type) =>
   `${DOC_NUMBER_PREFIX[type] || 'INV'}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
 const docTypeLabel = (type) =>
-  type === 'Order' ? 'Spectacle Sales Order' : type === 'Quotation' ? 'Price Quotation / Estimate' : 'Tax Invoice';
+  type === 'Order' ? 'Spectacle Sales Order' : type === 'Quotation' ? 'Price Quotation / Estimate' : 'Invoice';
 
 // --- Editing a saved document (Sales > Orders → ✏️ Edit) ---
 const isBackendUuid = (id) =>
@@ -1948,6 +1949,15 @@ export default function NewSaleWizard({
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       if ((e.key || '').toLowerCase() !== 'w') return;
       e.preventDefault();
+      // A saved sale: the panel's "Send to WhatsApp" (receipt PDF + summary through the shop's
+      // WhatsApp Integration, else the share sheet / chat). While building a bill: the text share.
+      if (showBillOpen) return;   // the open print preview handles Alt+W itself
+      const pdfButton = lastCompletedOrder
+        ? document.querySelector('[data-ns-action="whatsapp-pdf"] button') : null;
+      if (pdfButton) {
+        if (!pdfButton.disabled) pdfButton.click();
+        return;
+      }
       const order = lastCompletedOrder || (itemsList.length > 0 ? buildInvoiceSnapshot() : null);
       if (!order) {
         alert('Nothing to share yet — complete a sale (or add items to the bill) first, then press Alt + W.');
@@ -1957,7 +1967,7 @@ export default function NewSaleWizard({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [lastCompletedOrder, itemsList]);
+  }, [lastCompletedOrder, itemsList, showBillOpen]);
 
   // "Add New Details" — unlock the form and reset it for the next customer. Everything that
   // belongs to the sale just saved goes back to the fresh-screen defaults (including document type
@@ -2990,14 +3000,14 @@ export default function NewSaleWizard({
 
     const docLabel = docTypeLabel(docType);
     const savedMsg = settle
-      ? `✔ ${settleOrder?.orderNumber || 'Order'} billed as Tax Invoice ${backendInvoiceNumber} and marked delivered — collected ${formatCurrency(settle.collected)}, balance due ${formatCurrency(paidOut.balance)}.`
+      ? `✔ ${settleOrder?.orderNumber || 'Order'} billed as Invoice ${backendInvoiceNumber} and marked delivered — collected ${formatCurrency(settle.collected)}, balance due ${formatCurrency(paidOut.balance)}.`
       : editingDoc
       ? `✔ ${docLabel} ${backendInvoiceNumber} updated${editingDoc.isBackend ? ' in the database' : ' (offline copy)'} — Net Total: ${formatCurrency(netTotal)}.`
       : backendInvoiceId
         ? `✔ ${docLabel} ${backendInvoiceNumber} saved to database successfully! Net Total: ${formatCurrency(netTotal)}.`
         : `✔ ${docLabel} ${billNo} saved successfully (offline copy) — Net Total: ${formatCurrency(netTotal)}.`;
     alert(sendWhatsapp
-      ? `${savedMsg}\n\nPress Alt + W (or use "Show Bill") to share the receipt on WhatsApp.`
+      ? `${savedMsg}\n\nPress Alt + W (or "Send to WhatsApp") to send the receipt PDF on WhatsApp.`
       : savedMsg);
 
     if (itemsList.some(i => i.pricingOfferId)) liveOffers.refresh();
@@ -4893,7 +4903,8 @@ export default function NewSaleWizard({
           >
             <DoneIcon color="success" sx={{ fontSize: 48 }} />
             <Typography id="new-sale-locked-title" variant="h6" fontWeight={900}>
-              {docTypeLabel(lastCompletedOrder.docType)} {lastCompletedOrder.isEdit ? 'updated' : 'saved'}
+              {salesKindLabel(lastCompletedOrder.docType)} {lastCompletedOrder.isEdit ? 'Updated' : 'Saved'}
+              {isDeliveredDoc(lastCompletedOrder) ? ' · Delivered' : ''}
             </Typography>
             <Typography variant="body2" fontWeight={800} color="primary.main">
               {lastCompletedOrder.invoiceNumber} · {lastCompletedOrder.customerName}
@@ -4909,6 +4920,13 @@ export default function NewSaleWizard({
                 />
               )}
             </Typography>
+            {lastCompletedOrder.docType === 'Order' && !isDeliveredDoc(lastCompletedOrder) && (
+              // Orders never promise a delivery time — placed, and the customer is told when it arrives.
+              <Box sx={{ mb: 1.5, p: 1, borderRadius: 2, bgcolor: '#e0f2fe', border: '1px solid #7dd3fc' }}>
+                <Typography variant="body2" fontWeight={800} color="#0369a1">{ORDER_PLACED_STATUS}</Typography>
+                <Typography variant="caption" component="div" color="#0c4a6e">{ORDER_PLACED_NOTICE}</Typography>
+              </Box>
+            )}
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 2 }}>
               This bill is locked so it can't be changed by accident. Start the next sale to unlock the form.
             </Typography>
@@ -4931,22 +4949,22 @@ export default function NewSaleWizard({
               </Box>
             </Button>
 
-            <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-              <Button
-                fullWidth size="small" variant="outlined" startIcon={<BillIcon />}
-                onClick={handleShowBill}
-                sx={{ fontWeight: 800, textTransform: 'none' }}
-              >
-                Show Bill
-              </Button>
-              <Button
-                fullWidth size="small" variant="outlined" color="success" startIcon={<WhatsAppIcon />}
-                onClick={() => sendInvoiceWhatsApp(lastCompletedOrder)}
-                sx={{ fontWeight: 800, textTransform: 'none' }}
-              >
-                WhatsApp (Alt+W)
-              </Button>
-            </Stack>
+            {/* Receipt PDF (ORDER / INVOICE / QUOTATION RECEIPT) + summary to the customer —
+                Alt+W clicks it. A settled order (billed on delivery) sends the Delivered message. */}
+            <Box data-ns-action="whatsapp-pdf" sx={{ mt: 1.5 }}>
+              <SalesWhatsAppButton
+                doc={lastCompletedOrder}
+                label={`Send ${salesKindLabel(lastCompletedOrder.docType)} to WhatsApp (Alt+W)`}
+              />
+            </Box>
+
+            <Button
+              fullWidth size="small" variant="outlined" startIcon={<PrintIcon />}
+              onClick={handleShowBill}
+              sx={{ mt: 1, fontWeight: 800, textTransform: 'none' }}
+            >
+              Print {salesKindLabel(lastCompletedOrder.docType)} Receipt (A4 / A5 / Thermal / PDF)
+            </Button>
 
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
               Shortcut: <b>F2</b> or <b>Alt + N</b>

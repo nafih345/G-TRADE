@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Box, Grid, Card, CardContent, Typography, Button,
   Table, TableBody, TableCell, TableContainer, TableHead,
@@ -35,7 +35,7 @@ import {
   DoneAll as MarkDeliveredIcon
 } from '@mui/icons-material';
 import { printSalesInvoiceReceipt, downloadPdfInvoice } from '../../utils/printInvoice';
-import { sendInvoiceWhatsApp } from '../../utils/whatsappInvoice';
+import SalesWhatsAppDialog from './SalesWhatsAppDialog';
 import UpdateDocumentDialog from './UpdateDocumentDialog';
 import LensOrdersQueue from './LensOrdersQueue';
 import {
@@ -128,6 +128,15 @@ export default function OrdersManagerView({
   // Bulk selection
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
+  // WhatsApp receipt dialog: { doc, event: 'saved' | 'converted' | 'delivered', autoSend }.
+  const [waDialog, setWaDialog] = useState(null);
+  // Mark Delivered with a balance due: Record Payment opens first; the delivery message follows
+  // once the row shows it settled (so the message and the PDF carry the final payment).
+  const [pendingDeliveredId, setPendingDeliveredId] = useState(null);
+  const openWhatsApp = (doc, event) => setWaDialog({
+    doc, event: event || (deliveryStatusOf(doc.status).key === 'DELIVERED' ? 'delivered' : 'saved'), autoSend: false,
+  });
+
   const openEditDialog = async (ord) => {
     setEditTarget(ord);
     setEditFullDoc(null);
@@ -146,8 +155,28 @@ export default function OrdersManagerView({
     if (selectedOrder && selectedOrder.id === ord.id) {
       setSelectedOrder({ ...selectedOrder, status: 'Delivered' });
     }
-    if (rowPayment(ord).balance > 0) onOpenRecordPayment?.(ord);
+    if (rowPayment(ord).balance > 0 && onOpenRecordPayment) {
+      setPendingDeliveredId(ord.id);
+      onOpenRecordPayment(ord);
+      return;
+    }
+    // "Send Delivery & Invoice to WhatsApp" — sent automatically when the shop's WhatsApp
+    // Integration is on, otherwise one click in the dialog.
+    setDetailModalOpen(false);
+    setWaDialog({ doc: { ...ord, ...patch }, event: 'delivered', autoSend: true });
   };
+
+  // The delivered order's balance was collected: now send the delivery message.
+  useEffect(() => {
+    if (!pendingDeliveredId) return;
+    const row = orders.find(o => o.id === pendingDeliveredId);
+    if (!row) { setPendingDeliveredId(null); return; }
+    if (rowPayment(row).balance <= 0) {
+      setPendingDeliveredId(null);
+      setDetailModalOpen(false);
+      setWaDialog({ doc: row, event: 'delivered', autoSend: true });
+    }
+  }, [orders, pendingDeliveredId]);
 
   const toggleSelect = (id) => {
     setSelectedIds(prev => {
@@ -309,7 +338,13 @@ export default function OrdersManagerView({
     }
     const targetLabel = DOC_VIEWS[targetType].label.replace(/s$/, '');
     if (!window.confirm(`Convert ${ord.invoiceNumber || ord.id} into a ${targetLabel}?`)) return;
-    onConvertDocument?.(ord, targetType);
+    Promise.resolve(onConvertDocument?.(ord, targetType)).then((res) => {
+      // Converted to an invoice: offer the Invoice Receipt on WhatsApp straight away.
+      if (targetType === 'INVOICE' && res !== false) {
+        const converted = { ...ord, documentType: 'INVOICE', ...(res && typeof res === 'object' ? res : {}) };
+        setWaDialog({ doc: converted, event: 'converted', autoSend: false });
+      }
+    });
   };
 
   return (
@@ -784,8 +819,8 @@ export default function OrdersManagerView({
                             </IconButton>
                           </Tooltip>
 
-                          <Tooltip title="Send via WhatsApp">
-                            <IconButton size="small" color="success" onClick={() => sendInvoiceWhatsApp(ord)}>
+                          <Tooltip title={isDelivered ? 'Send Delivered WhatsApp (receipt PDF + delivery message)' : `Send ${cfg.label.replace(/s$/, '')} Receipt to WhatsApp`}>
+                            <IconButton size="small" color="success" onClick={() => openWhatsApp(ord, isDelivered ? 'delivered' : 'saved')}>
                               <WhatsAppIcon fontSize="small" />
                             </IconButton>
                           </Tooltip>
@@ -893,7 +928,7 @@ export default function OrdersManagerView({
                   >
                     Convert to Invoice
                   </Button>
-                  {selectedOrder.status !== 'Delivered' && (
+                  {selectedOrder.status !== 'Delivered' ? (
                     <Button
                       variant="contained"
                       color="success"
@@ -902,6 +937,16 @@ export default function OrdersManagerView({
                       sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
                     >
                       Mark Delivered
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="contained"
+                      color="success"
+                      startIcon={<WhatsAppIcon />}
+                      onClick={() => { setDetailModalOpen(false); openWhatsApp(selectedOrder, 'delivered'); }}
+                      sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
+                    >
+                      Send Delivered WhatsApp
                     </Button>
                   )}
                   <Button
@@ -959,6 +1004,16 @@ export default function OrdersManagerView({
           </DialogActions>
         </Dialog>
       )}
+
+      {/* Receipt PDF + message on WhatsApp (row button, Convert to Invoice, Mark Delivered) */}
+      <SalesWhatsAppDialog
+        open={Boolean(waDialog)}
+        doc={waDialog?.doc || null}
+        event={waDialog?.event}
+        autoSend={Boolean(waDialog?.autoSend)}
+        onPrint={(doc) => printSalesInvoiceReceipt(doc, undefined, 'SALES_INVOICE')}
+        onClose={() => setWaDialog(null)}
+      />
 
       {/* Full-edit Update dialog */}
       {editTarget && (

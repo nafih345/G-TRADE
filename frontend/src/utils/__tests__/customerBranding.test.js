@@ -17,19 +17,19 @@ const invoice = { invoiceNumber: 'INV-7', date: '2026-11-13', customerName: 'Rav
 
 test('WhatsApp receipt is signed with the store name and phone from the profile', () => {
   const { message } = buildInvoiceWhatsAppMessage(invoice, null, { name: 'Sunrise Opticals', phone: '+91 99000 11111' });
-  assert.match(message, /SUNRISE OPTICALS - TAX INVOICE RECEIPT/);
-  assert.match(message, /Thank you for choosing Sunrise Opticals!/);
-  assert.match(message, /call \+91 99000 11111/);
-  assert.match(message, /\*Sunrise Opticals\*$/);
+  assert.match(message, /Your \*INVOICE RECEIPT\* is attached above/);
+  assert.doesNotMatch(message, /TAX/i);
+  assert.match(message, /Thank you for shopping at Sunrise Opticals!/);
+  assert.match(message, /Ph: \+91 99000 11111$/);
+  assert.match(message, /\*Sunrise Opticals\*/);
   assert.doesNotMatch(message, VENDOR_OR_SAMPLE);
 });
 
 test('without a store profile the receipt names nobody and invents no phone number', () => {
   const { message } = buildInvoiceWhatsAppMessage(invoice, null, { name: '', phone: '' });
-  assert.match(message, /^👓 \*TAX INVOICE RECEIPT\*/);
-  assert.match(message, /visit our store\.\n/);
+  assert.match(message, /^Hello Ravi,\nThank you for shopping at our store!/);
+  assert.doesNotMatch(message, /Ph: /);
   assert.doesNotMatch(message, VENDOR_OR_SAMPLE);
-  assert.doesNotMatch(message, /call /);
 });
 
 test('customer-facing screens and prints contain no vendor or sample identity', () => {

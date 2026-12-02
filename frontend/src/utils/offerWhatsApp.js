@@ -82,6 +82,19 @@ export function whatsappLink(phone, text) {
   return digits ? `https://wa.me/${digits}?${q}` : `https://wa.me/?${q}`;
 }
 
+// Store country → international calling code. Mirrors CALLING_CODES in
+// backend apps/sales/offer_contacts.py (never a hard-coded "91").
+export const CALLING_CODES = {
+  IN: '91', AE: '971', SA: '966', QA: '974', OM: '968', KW: '965', BH: '973',
+  BD: '880', NP: '977', LK: '94', BT: '975', MV: '960', PK: '92', SG: '65',
+  MY: '60', ID: '62', TH: '66', PH: '63', CN: '86', JP: '81', KR: '82',
+  HK: '852', AU: '61', NZ: '64', GB: '44', IE: '353', DE: '49', FR: '33',
+  IT: '39', ES: '34', NL: '31', CH: '41', US: '1', CA: '1', MX: '52', BR: '55',
+  ZA: '27', NG: '234', KE: '254', EG: '20', AT: '43', BE: '32', PT: '351',
+  GR: '30', FI: '358', SE: '46', DK: '45', PL: '48', CZ: '420', LU: '352',
+};
+export const callingCodeForCountry = (country) => CALLING_CODES[String(country || '').trim().toUpperCase()] || '';
+
 /** Turn a typed number into international digits using the store calling code (same rule as the server). */
 export function normaliseTypedPhone(raw, callingCode) {
   const text = String(raw || '').trim();

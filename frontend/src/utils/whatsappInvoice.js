@@ -1,4 +1,6 @@
-import { currencyPrefix, formatCurrency } from './localeFormat.js';
+import { getBusinessPrefs } from './localeFormat.js';
+import { callingCodeForCountry, normaliseTypedPhone } from './offerWhatsApp.js';
+import { buildSalesWhatsAppMessage } from './salesWhatsApp.js';
 // Builds the WhatsApp receipt text + share URL for an invoice/order snapshot. Split out from
 // sendInvoiceWhatsApp so the "Show Bill" preview can display exactly what will be sent before
 // anything opens, and so an Alt+W shortcut can share the same text on demand.
@@ -12,13 +14,11 @@ export const storeIdentityForMessages = () => {
   }
 };
 
-export const buildInvoiceWhatsAppMessage = (invoice, customPhone = null, store = storeIdentityForMessages()) => {
+export const buildInvoiceWhatsAppMessage = (invoice, customPhone = null, store = storeIdentityForMessages(), { event } = {}) => {
   if (!invoice) return null;
   const storeName = (store && store.name) || '';
   const storePhone = (store && store.phone) || '';
 
-  const invNo = invoice.invoiceNumber || invoice.id || 'INV';
-  const invDate = invoice.date || invoice.invoice_date || new Date().toISOString().split('T')[0];
   const patientName = invoice.customerName || invoice.patientName || invoice.customer_name || invoice.customer || 'Valued Customer';
 
   // Try looking up real phone from invoice or localStorage customer directory
@@ -37,46 +37,12 @@ export const buildInvoiceWhatsAppMessage = (invoice, customPhone = null, store =
     }
   }
 
-  // Clean phone number (digits only, prefix 91 for 10-digit Indian numbers)
-  let cleanPhone = (phone || '').replace(/\D/g, '');
-  if (cleanPhone.length === 10) {
-    cleanPhone = `91${cleanPhone}`;
-  }
+  // International digits with the store's own calling code (never a hard-coded "91").
+  const cleanPhone = normaliseTypedPhone(phone, callingCodeForCountry(getBusinessPrefs()?.country));
 
-  const frameName = invoice.frame || invoice.items?.[0]?.name || invoice.items?.[0]?.item || 'Prescribed Optical Frame';
-  const lensName = invoice.lens || invoice.items?.[1]?.name || invoice.items?.[1]?.item || 'Prescribed Optical Lens';
-  const grandTotal = parseFloat(invoice.netTotal || invoice.total || invoice.net_amount || 0);
-  const totalAmount = grandTotal.toLocaleString();
-
-  const amountPaidNum = invoice.totalPaidAmount !== undefined && invoice.totalPaidAmount !== null
-    ? parseFloat(invoice.totalPaidAmount) || 0
-    : (invoice.paidAmount !== undefined && invoice.paidAmount !== null
-      ? parseFloat(invoice.paidAmount) || 0
-      : grandTotal);
-  const balanceDueNum = invoice.balanceDue !== undefined && invoice.balanceDue !== null
-    ? parseFloat(invoice.balanceDue) || 0
-    : Math.max(0, grandTotal - amountPaidNum);
-  const payStatus = invoice.paymentStatusLabel
-    || (balanceDueNum <= 0.009 ? 'PAID' : (amountPaidNum > 0 ? 'PARTIALLY PAID' : 'UNPAID'));
-
-  const message =
-`👓 *${storeName ? `${storeName.toUpperCase()} - ` : ''}TAX INVOICE RECEIPT*
------------------------------------------
-Dear *${patientName}*,
-
-Thank you for choosing ${storeName || 'us'}! Here are your optical invoice details:
-
-📄 *Invoice No:* ${invNo}
-📅 *Date:* ${invDate}
-👓 *Frame:* ${frameName}
-🔍 *Lens:* ${lensName}
-💳 *Total Amount:* ${currencyPrefix()}${totalAmount}
-✅ *Amount Paid:* ${formatCurrency(amountPaidNum)}
-🧾 *Balance Due:* ${formatCurrency(balanceDueNum)} (${payStatus})
-
-We hope you enjoy your new eyewear! For frame alignment or warranty support, visit our store${storePhone ? ` or call ${storePhone}` : ''}.
------------------------------------------${storeName ? `
-*${storeName}*` : ''}`;
+  // Same caption as the PDF send (salesWhatsApp.js): ORDER / INVOICE / QUOTATION RECEIPT by the
+  // document's own type — never "Tax Invoice" — and no delivery time on an order.
+  const message = buildSalesWhatsAppMessage(invoice, { display_name: storeName, phone: storePhone }, { event });
 
   const encodedMessage = encodeURIComponent(message);
 

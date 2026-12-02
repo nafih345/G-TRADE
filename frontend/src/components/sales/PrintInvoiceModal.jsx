@@ -6,6 +6,8 @@ import {
 import { Print as PrintIcon, Close as CloseIcon, WhatsApp as WhatsAppIcon, PictureAsPdf as PdfIcon } from '@mui/icons-material';
 import { printSalesInvoiceReceipt, downloadPdfInvoice } from '../../utils/printInvoice';
 import { sendInvoiceWhatsApp, buildInvoiceWhatsAppMessage } from '../../utils/whatsappInvoice';
+import { salesKindLabel } from '../../utils/salesReceipt';
+import SalesWhatsAppButton from './SalesWhatsAppButton';
 import BillPreview from '../../billing/BillPreview';
 
 // The layout is now driven by the template assigned to SALES_INVOICE in
@@ -24,6 +26,9 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       if ((e.key || '').toLowerCase() !== 'w') return;
       e.preventDefault();
+      // The receipt PDF + summary (Send to WhatsApp below); the text share only if it is missing.
+      const pdfButton = document.querySelector('[data-print-action="whatsapp-pdf"] button');
+      if (pdfButton) { if (!pdfButton.disabled) pdfButton.click(); return; }
       sendInvoiceWhatsApp(invoice);
     };
     window.addEventListener('keydown', handleKey);
@@ -38,7 +43,7 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
       <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', bgcolor: '#0f172a', color: '#fff', py: 1.5, flexWrap: 'wrap', gap: 1 }}>
-        <Typography variant="h6" fontWeight={800}>Tax Invoice & Sales Receipt</Typography>
+        <Typography variant="h6" fontWeight={800}>{salesKindLabel(invoice)} Receipt</Typography>
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
           <ToggleButtonGroup
             size="small" exclusive value={paperSize}
@@ -52,9 +57,6 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
           </ToggleButtonGroup>
           <Button variant="contained" color="error" startIcon={<PdfIcon />} onClick={() => downloadPdfInvoice(invoice, documentType)} sx={{ fontWeight: 800 }}>
             Save PDF
-          </Button>
-          <Button variant="contained" color="success" startIcon={<WhatsAppIcon />} onClick={() => sendInvoiceWhatsApp(invoice)} sx={{ fontWeight: 800 }}>
-            WhatsApp Rx
           </Button>
           <Button variant="contained" color="primary" startIcon={<PrintIcon />} onClick={handleTriggerPrint} sx={{ fontWeight: 800 }}>
             Print{paperSize === 'AUTO' ? '' : ` ${paperSize}`}
@@ -84,13 +86,9 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
               >
                 {wa.message}
               </Typography>
-              <Button
-                variant="contained" color="success" size="small" startIcon={<WhatsAppIcon />}
-                onClick={() => sendInvoiceWhatsApp(invoice)}
-                sx={{ mt: 1.5, fontWeight: 800, textTransform: 'none' }}
-              >
-                Share on WhatsApp (Alt + W)
-              </Button>
+              <Box data-print-action="whatsapp-pdf" sx={{ mt: 1.5, maxWidth: 420 }}>
+                <SalesWhatsAppButton doc={invoice} size="medium" label="Send PDF & Summary to WhatsApp (Alt + W)" />
+              </Box>
             </Box>
           </Paper>
         )}
@@ -100,11 +98,13 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
       <DialogActions sx={{ p: 2, bgcolor: '#f8fafc', gap: 1 }}>
         <Button onClick={onClose} color="inherit">Close</Button>
         <Button variant="contained" color="error" startIcon={<PdfIcon />} onClick={() => downloadPdfInvoice(invoice, documentType)} sx={{ fontWeight: 800 }}>
-          Save PDF Invoice
+          Save PDF
         </Button>
-        <Button variant="contained" color="success" startIcon={<WhatsAppIcon />} onClick={() => sendInvoiceWhatsApp(invoice)} sx={{ fontWeight: 800 }}>
-          Send WhatsApp Receipt
-        </Button>
+        {!wa && (
+          <Box data-print-action="whatsapp-pdf" sx={{ minWidth: 220 }}>
+            <SalesWhatsAppButton doc={invoice} size="medium" />
+          </Box>
+        )}
         <Button variant="contained" color="primary" startIcon={<PrintIcon />} onClick={handleTriggerPrint} sx={{ fontWeight: 800, px: 4 }}>
           Print{paperSize === 'AUTO' ? '' : ` ${paperSize}`}
         </Button>
