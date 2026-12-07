@@ -18,6 +18,7 @@ import {
   Error as ErrorIcon,
   Info as InfoIcon,
   CheckCircle as SuccessIcon,
+  ExpandMore as ExpandMoreIcon,
   DoneAll as MarkReadIcon,
   DeleteSweep as ClearIcon,
   ChevronRight as ChevronRightIcon,
@@ -31,6 +32,7 @@ import { useBranch } from '../context/BranchContext';
 import CompanySwitcher from './CompanySwitcher';
 import useUiScale from '../hooks/useUiScale';
 import { formatScale, scaleMenuItems } from '../utils/uiScale';
+import { readCachedProfile } from '../utils/storeProfile';
 
 export default function Header({ toggleTheme, mode, onMenuClick }) {
   const { user, logout } = useAuth();
@@ -44,6 +46,19 @@ export default function Header({ toggleTheme, mode, onMenuClick }) {
   const uiScale = useUiScale();
   const [scaleAnchorEl, setScaleAnchorEl] = useState(null);
   const chooseScale = (scale) => { setScaleAnchorEl(null); uiScale.setScale(scale); };
+
+  // Phones (xs): the company / branch label that replaces the search box, with its branch menu.
+  const [mobileBranchAnchorEl, setMobileBranchAnchorEl] = useState(null);
+  const canSwitchBranch = multiBranchEnabled && branches.length > 1;
+  const companyLabel = user?.active_company?.name || readCachedProfile().name || '';
+  const branchLabel = multiBranchEnabled && noBranchAccess ? 'No branch assigned' : (activeBranch?.name || '');
+  const switchBranch = (id) => {
+    setMobileBranchAnchorEl(null);
+    if (id === activeBranch?.id) return;
+    setActiveBranch(id);
+    // Same as the desktop branch Select: reload so every page re-fetches for the new branch.
+    window.location.reload();
+  };
 
   // Notifications Menu Popover Anchor
   const [notifAnchorEl, setNotifAnchorEl] = useState(null);
@@ -140,9 +155,43 @@ export default function Header({ toggleTheme, mode, onMenuClick }) {
           <MenuIcon />
         </IconButton>
 
+        {/* Phones only: company + branch of this session (the search box below is hidden at xs).
+            Tapping it switches branch when Multi-Branch Mode offers more than one. */}
+        {(companyLabel || branchLabel) && (
+          <Box
+            data-testid="header-mobile-context"
+            onClick={canSwitchBranch ? (e) => setMobileBranchAnchorEl(e.currentTarget) : undefined}
+            sx={{ display: { xs: 'flex', sm: 'none' }, flexDirection: 'column', justifyContent: 'center', minWidth: 0, flexGrow: 1, cursor: canSwitchBranch ? 'pointer' : 'default' }}
+          >
+            {companyLabel && (
+              <Typography noWrap sx={{ fontSize: '0.85rem', fontWeight: 800, lineHeight: 1.25, color: 'text.primary' }}>
+                {companyLabel}
+              </Typography>
+            )}
+            {branchLabel && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+                <BranchIcon sx={{ fontSize: 14, color: noBranchAccess && multiBranchEnabled ? 'error.main' : 'primary.main', flexShrink: 0 }} />
+                <Typography noWrap sx={{ fontSize: '0.75rem', fontWeight: 700, lineHeight: 1.25, color: noBranchAccess && multiBranchEnabled ? 'error.main' : 'text.secondary' }}>
+                  {branchLabel}
+                </Typography>
+                {canSwitchBranch && <ExpandMoreIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />}
+              </Box>
+            )}
+          </Box>
+        )}
+        {canSwitchBranch && (
+          <Menu anchorEl={mobileBranchAnchorEl} open={Boolean(mobileBranchAnchorEl)} onClose={() => setMobileBranchAnchorEl(null)}>
+            {branches.map((b) => (
+              <MenuItem key={b.id} selected={b.id === activeBranch?.id} onClick={() => switchBranch(b.id)} sx={{ fontWeight: 700, fontSize: '0.875rem' }}>
+                {b.name}{b.is_default ? ' (Main)' : ''}
+              </MenuItem>
+            ))}
+          </Menu>
+        )}
+
         {/* Global Search Bar */}
         <Box sx={{
-          display: 'flex',
+          display: { xs: 'none', sm: 'flex' },
           alignItems: 'center',
           backgroundColor: mode === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)',
           px: 2,
@@ -160,7 +209,7 @@ export default function Header({ toggleTheme, mode, onMenuClick }) {
         </Box>
 
         {/* Right side controls */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 0.5, sm: 1.5 }, flexShrink: { xs: 0, sm: 1 } }}>
 
           {/* 🏢 COMPANY (Phase 2) — the company this session acts in; a switcher when the user
               works in several companies. Branches below belong to this company. */}
@@ -251,7 +300,8 @@ export default function Header({ toggleTheme, mode, onMenuClick }) {
 
           {/* Theme Toggle Button */}
           <Tooltip title={mode === 'dark' ? "Switch to Light Mode" : "Switch to Dark Mode"}>
-            <IconButton onClick={toggleTheme} color="inherit" aria-label={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+            <IconButton onClick={toggleTheme} color="inherit" aria-label={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
               {mode === 'dark' ? <LightModeIcon sx={{ fontSize: 22 }} /> : <DarkModeIcon sx={{ fontSize: 22 }} />}
             </IconButton>
           </Tooltip>
@@ -366,7 +416,7 @@ export default function Header({ toggleTheme, mode, onMenuClick }) {
           </Popover>
 
           {/* User Profile Avatar Button */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, ml: 1, cursor: 'pointer' }} onClick={handleProfileOpen}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, ml: { xs: 0.5, sm: 1 }, cursor: 'pointer' }} onClick={handleProfileOpen}>
             <Avatar 
               sx={{ 
                 width: 36, 
@@ -411,6 +461,11 @@ export default function Header({ toggleTheme, mode, onMenuClick }) {
             <Divider />
             <MenuItem onClick={handleProfileClose}>My Profile</MenuItem>
             <MenuItem onClick={handleProfileClose}>Security Log</MenuItem>
+            {/* Phones: the theme toggle lives here (the header icon is hidden at xs). */}
+            <MenuItem onClick={() => { handleProfileClose(); toggleTheme(); }} sx={{ display: { xs: 'flex', sm: 'none' }, gap: 1 }}>
+              {mode === 'dark' ? <LightModeIcon sx={{ fontSize: 18 }} /> : <DarkModeIcon sx={{ fontSize: 18 }} />}
+              {mode === 'dark' ? 'Light mode' : 'Dark mode'}
+            </MenuItem>
             <MenuItem onClick={handleLogout} sx={{ color: 'error.main', gap: 1 }}>
               <LogoutIcon sx={{ fontSize: 18 }} /> Logout
             </MenuItem>

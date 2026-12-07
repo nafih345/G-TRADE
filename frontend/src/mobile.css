@@ -1,0 +1,172 @@
+/* =====================================================================================
+   Mobile / tablet overrides — phones (< 768px) and, for dialogs only, tablets (< 1024px).
+
+   EVERY rule in this file sits inside a max-width media query, so the desktop / laptop
+   layout (>= 1024px wide) is byte-for-byte what it was: same sizes, same single-screen
+   tables, same keyboard flow. Nothing here touches the theme (see the 2026-11-17 revert of
+   the compact theme — desktop sizing must not change globally).
+
+   Rules target MUI's stable class names (.MuiDialog-paper, .MuiGrid-container, …), never
+   Emotion's generated css-xxxx classes, and are paired with utils/mobileFit.js, which tags
+   the few flex rows that would still overflow a phone screen (data-m-wrap) so they wrap.
+   ===================================================================================== */
+
+/* ---------- Tablets and phones: dialogs never wider than the screen ---------- */
+@media (max-width: 1023.98px) {
+  .MuiDialog-paper:not(.MuiDialog-paperFullScreen) {
+    max-width: calc(100vw - 32px) !important;
+  }
+}
+
+/* ---------- Phones ---------- */
+@media (max-width: 767.98px) {
+  html, body {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
+
+  /* The <main> work area is the page's scroller; momentum scrolling on iOS, and room for the
+     home indicator below the last button. */
+  main {
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* Page gutters: pages use p: 3–4 (24–32px) for a wide monitor; on a phone that leaves too little
+     room for the form. Page roots are <main>'s direct children. */
+  main > .MuiBox-root,
+  main > .MuiContainer-root,
+  main > .MuiStack-root,
+  main > .MuiPaper-root,
+  main > div {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+
+  /* Grid spacing of 2+ (16–40px gutters) is reduced to 12px so the Grid's negative margin never
+     reaches past the 12px page gutter (it would clip the first column's left edge). */
+  .MuiGrid-container.MuiGrid-spacing-xs-2,
+  .MuiGrid-container.MuiGrid-spacing-xs-2\.5,
+  .MuiGrid-container.MuiGrid-spacing-xs-3,
+  .MuiGrid-container.MuiGrid-spacing-xs-4,
+  .MuiGrid-container.MuiGrid-spacing-xs-5,
+  .MuiGrid-container.MuiGrid-spacing-xs-6 {
+    width: calc(100% + 12px);
+    margin-top: -12px;
+    margin-left: -12px;
+  }
+  .MuiGrid-container.MuiGrid-spacing-xs-2 > .MuiGrid-item,
+  .MuiGrid-container.MuiGrid-spacing-xs-2\.5 > .MuiGrid-item,
+  .MuiGrid-container.MuiGrid-spacing-xs-3 > .MuiGrid-item,
+  .MuiGrid-container.MuiGrid-spacing-xs-4 > .MuiGrid-item,
+  .MuiGrid-container.MuiGrid-spacing-xs-5 > .MuiGrid-item,
+  .MuiGrid-container.MuiGrid-spacing-xs-6 > .MuiGrid-item {
+    padding-top: 12px;
+    padding-left: 12px;
+  }
+
+  /* Page titles sized for a phone (h3/h4 titles otherwise wrap onto 3–4 lines). */
+  main .MuiTypography-h3 { font-size: 1.6rem; line-height: 1.2; }
+  main .MuiTypography-h4 { font-size: 1.35rem; line-height: 1.25; }
+  main .MuiTypography-h5 { font-size: 1.15rem; line-height: 1.3; }
+
+  /* Inputs: 16px text stops iOS Safari zooming the page on focus; tap targets >= 40px. */
+  input, select, textarea,
+  .MuiInputBase-input,
+  .MuiSelect-select,
+  .MuiAutocomplete-input {
+    font-size: 16px !important;
+  }
+  .MuiButton-root { min-height: 40px; }
+  .MuiButton-sizeSmall { min-height: 36px; }
+
+  /* Rows of action buttons wrap onto a second line instead of running off-screen. Rows that hold
+     an input are left to utils/mobileFit.js, which wraps only those that actually overflow (a
+     search box + its icon button must stay side by side). */
+  .MuiStack-root:has(> .MuiButton-root):not(:has(> .MuiFormControl-root, > .MuiAutocomplete-root, > .MuiInputBase-root)),
+  .MuiBox-root:has(> .MuiButton-root):not(:has(> .MuiFormControl-root, > .MuiAutocomplete-root, > .MuiInputBase-root)),
+  .MuiDialogActions-root,
+  .MuiCardActions-root,
+  [data-m-wrap] {
+    flex-wrap: wrap !important;
+    row-gap: 8px;
+  }
+  /* Page headers — [title block] [action buttons] on one line on desktop — wrap on a phone so the
+     title gets the full width and the actions sit underneath it. */
+  main .MuiBox-root:has(> * > .MuiTypography-h3, > * > .MuiTypography-h4, > * > .MuiTypography-h5, > * > * > .MuiTypography-h4, > * > * > .MuiTypography-h5):has(> .MuiButton-root, > * > .MuiButton-root),
+  main .MuiStack-root:has(> * > .MuiTypography-h3, > * > .MuiTypography-h4, > * > .MuiTypography-h5, > * > * > .MuiTypography-h4, > * > * > .MuiTypography-h5):has(> .MuiButton-root, > * > .MuiButton-root) {
+    flex-wrap: wrap !important;
+    row-gap: 12px;
+  }
+
+  /* A wrapped Stack keeps its horizontal spacing margin on the first item of each new line; drop
+     MUI's margin-based spacing and use gap instead so wrapped lines align on the left edge. */
+  .MuiStack-root:has(> .MuiButton-root):not(:has(> .MuiFormControl-root, > .MuiAutocomplete-root, > .MuiInputBase-root)),
+  [data-m-wrap].MuiStack-root {
+    column-gap: 8px;
+  }
+  .MuiStack-root:has(> .MuiButton-root):not(:has(> .MuiFormControl-root, > .MuiAutocomplete-root, > .MuiInputBase-root)) > :not(style) ~ :not(style),
+  [data-m-wrap].MuiStack-root > :not(style) ~ :not(style) {
+    margin-left: 0 !important;
+  }
+
+  /* Tables and billing grids scroll sideways inside their card — never the whole page. */
+  .MuiTableContainer-root,
+  :has(> .MuiTable-root):not(.MuiTableContainer-root),
+  :has(> table) {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+  .MuiTableCell-root { padding: 8px 10px; }
+  .MuiTableCell-sizeSmall { padding: 6px 8px; }
+
+  /* Dialogs: 95% of the screen width, never taller than the screen, content scrolls inside and
+     the action buttons (Save / Print / Submit) stay pinned at the bottom of the dialog. */
+  .MuiDialog-paper:not(.MuiDialog-paperFullScreen) {
+    margin: 8px !important;
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    min-width: 0 !important;
+    max-height: calc(100dvh - 16px) !important;
+  }
+  .MuiDialogTitle-root { padding: 12px 14px; font-size: 1.05rem; }
+  .MuiDialogContent-root {
+    padding: 12px 14px;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .MuiDialogActions-root {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    gap: 8px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background-color: inherit;
+  }
+  .MuiDialogActions-root > :not(:first-of-type) { margin-left: 0 !important; }
+
+  /* Menus, popovers, side drawers and toasts fit the screen. */
+  .MuiPopover-paper,
+  .MuiMenu-paper {
+    max-width: calc(100vw - 16px) !important;
+  }
+  .MuiDrawer-paperAnchorRight,
+  .MuiDrawer-paperAnchorLeft {
+    max-width: 100vw;
+  }
+  .MuiSnackbar-root { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+
+  /* A fixed-width block that utils/mobileFit.js found wider than its parent. */
+  [data-m-fit] {
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  /* An overflowing CSS grid (mobileFit.js): same columns, but cells may shrink to fit. */
+  [data-m-grid] > * { min-width: 0; }
+  [data-m-grid] > * .MuiInputBase-root { max-width: 100%; }
+
+  /* Images (logos, previews) never wider than their container. */
+  main img { max-width: 100%; height: auto; }
+}

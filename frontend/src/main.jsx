@@ -10,7 +10,10 @@ import { installSessionGuard } from './utils/sessionGuard'
 import { installMasterCacheInvalidation } from './utils/masterDataCache'
 import { installApiWriteGuard } from './utils/apiWriteGuard'
 import { installEditApprovalInterceptor } from './utils/editPermissions'
+import { installMobileFit } from './utils/mobileFit'
 import './index.css'
+// Phone / tablet overrides — every rule is inside a max-width media query, so desktop is unchanged.
+import './mobile.css'
 
 // Every alert(...) in the app shows as an in-page notice at the bottom of the screen
 // (rendered by <NotificationHost /> in App.jsx) instead of a blocking browser popup.
@@ -51,6 +54,9 @@ installEditApprovalInterceptor()
 // the screen itself doesn't report. Installed last so its failure notice runs after the
 // refresh / re-auth / fallback retries above have had their chance (utils/apiWriteGuard.js).
 installApiWriteGuard()
+
+// On phones only: wrap flex rows that would run off the screen (utils/mobileFit.js; UI only).
+installMobileFit()
 
 const queryClient = new QueryClient({
   defaultOptions: {
