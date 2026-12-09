@@ -70,6 +70,22 @@ export async function loadBillingContext({ force = false } = {}) {
   return inflight;
 }
 
+/**
+ * loadBillingContext(), but never waits longer than `ms` (printing must not hang on a sleeping
+ * hosted backend: a cold Render start or its proxy-429 retry can take 30-90 s). On timeout the
+ * last loaded context (or the built-in fallbacks: offline preset template, locally cached company)
+ * is used; the fetch keeps running and refreshes the cache for the next print.
+ */
+export async function loadBillingContextWithin(ms = 4000) {
+  const pending = loadBillingContext().catch(() => null);
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  const ctx = await Promise.race([pending, timeout]);
+  clearTimeout(timer);
+  if (ctx) return ctx;
+  return { ...cache, company: cache.company || readCompanyFromLocal(), user: cache.user || readCurrentUser() };
+}
+
 export function invalidateBillingContext() {
   cache.ts = 0;
 }

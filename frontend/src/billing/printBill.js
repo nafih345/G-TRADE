@@ -8,7 +8,7 @@
 import { toBillModel } from './documentAdapters';
 import { renderBillHtml, prepareBillAssets, paperDimensions } from './renderBillHtml';
 import { renderVisualBillHtml, pageGeometry } from './renderBillLayout';
-import { loadBillingContext, resolveTemplate, applyPaperOverride } from './billingContext';
+import { loadBillingContext, loadBillingContextWithin, resolveTemplate, applyPaperOverride } from './billingContext';
 
 /** HTML for one template + BillModel, whichever engine the template uses. */
 export async function renderTemplateHtml(template, model, { autoPrint = false, branding, editor = false } = {}) {
@@ -21,8 +21,8 @@ export async function renderTemplateHtml(template, model, { autoPrint = false, b
   return { html: renderBillHtml(template, model, { assets, autoPrint }), layout: null, pageCount: null, geometry: { pageW: dims.w, pageH: dims.h } };
 }
 
-export async function buildBillHtml({ doc, modelOverride, documentType = 'SALES_INVOICE', paperOverride, templateOverride, title, autoPrint = false }) {
-  const ctx = await loadBillingContext();
+export async function buildBillHtml({ doc, modelOverride, documentType = 'SALES_INVOICE', paperOverride, templateOverride, title, autoPrint = false, contextTimeoutMs = 0 }) {
+  const ctx = contextTimeoutMs ? await loadBillingContextWithin(contextTimeoutMs) : await loadBillingContext();
   let template = templateOverride || resolveTemplate(documentType, ctx);
   template = applyPaperOverride(template, paperOverride, documentType, ctx);
 
@@ -37,27 +37,63 @@ export async function buildBillHtml({ doc, modelOverride, documentType = 'SALES_
   return { ...out, template, model };
 }
 
-/** Open `html` in a print window. Resolves true once the window is open. */
-export function openPrintWindow(html, template) {
-  const narrow = template?.config?.schema === 2 ? pageGeometry(template).pageW <= 100 : paperDimensions(template).w <= 100;
-  const win = window.open('', '_blank', narrow ? 'width=420,height=740' : 'width=940,height=920');
+const isNarrow = (template) => (template?.config?.schema === 2
+  ? pageGeometry(template).pageW <= 100
+  : paperDimensions(template).w <= 100);
+const windowFeatures = (narrow) => (narrow ? 'width=420,height=740' : 'width=940,height=920');
+
+const PREPARING_HTML = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Preparing print…</title></head>'
+  + '<body style="font-family:Arial,Helvetica,sans-serif;color:#475569;display:flex;align-items:center;'
+  + 'justify-content:center;height:90vh;margin:0">Preparing document for printing…</body></html>';
+
+/**
+ * Open the print window synchronously, inside the user's click. Browsers only allow window.open()
+ * while the click's "user activation" is still live (Chrome/Edge: ~5 s; Safari: not across an
+ * await at all). Fetching templates first worked on localhost (a few ms) but on the hosted
+ * backend (Render, ~250 ms/query, 30-90 s from a cold start) the activation had expired and the
+ * pop-up was silently blocked — Print did nothing. Returns null when the browser blocked it.
+ */
+export function openPendingPrintWindow({ narrow = false } = {}) {
+  let win = null;
+  try { win = window.open('', '_blank', windowFeatures(narrow)); } catch { win = null; }
+  if (!win) return null;
+  try { win.document.open(); win.document.write(PREPARING_HTML); win.document.close(); } catch { /* filled later */ }
+  return win;
+}
+
+/** Write `html` into a print window (an already-open one, or a new one). True once written. */
+export function openPrintWindow(html, template, targetWindow = null) {
+  const narrow = isNarrow(template);
+  const win = targetWindow && !targetWindow.closed ? targetWindow : window.open('', '_blank', windowFeatures(narrow));
   if (!win) return false;
+  if (targetWindow && narrow) { try { win.resizeTo(420, 740); } catch { /* size is cosmetic */ } }
   win.document.open();
   win.document.write(html);
   win.document.close();
   return true;
 }
 
-// Resolves true once the print window is open; false if there was nothing to print, the pop-up was
-// blocked (likely when called after an await, e.g. a save) or rendering failed.
+// Resolves true once the print window is filled; false if there was nothing to print, the pop-up
+// was blocked or rendering failed.
+// `printWindow`: a window the caller already opened inside its click (openPendingPrintWindow), for
+// callers that must await something (e.g. a save) before they know what to print.
 export async function printBill(options = {}) {
-  const { doc, modelOverride } = options;
-  if (!doc && !modelOverride) return false;
+  const { doc, modelOverride, printWindow } = options;
+  if (!doc && !modelOverride) {
+    if (printWindow) { try { printWindow.close(); } catch { /* ignore */ } }
+    return false;
+  }
+  // Open before any await (see openPendingPrintWindow).
+  const win = printWindow && !printWindow.closed
+    ? printWindow
+    : openPendingPrintWindow({ narrow: String(options.paperOverride || '').toLowerCase() === 'thermal' });
   try {
-    const { html, template } = await buildBillHtml({ ...options, autoPrint: true });
-    return openPrintWindow(html, template);
+    const { html, template } = await buildBillHtml({ ...options, autoPrint: true, contextTimeoutMs: 4000 });
+    // If the pop-up was blocked up front, still try once (works where the browser allows it).
+    return openPrintWindow(html, template, win);
   } catch (e) {
     console.error('printBill failed', e);
+    if (win) { try { win.close(); } catch { /* ignore */ } }
     return false;
   }
 }

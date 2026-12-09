@@ -369,7 +369,7 @@ test('legacy header: logo capped, text fallback when no logo, store alignment ap
   assert.match(html, /class="co-logo"[^>]*height:70px/);
   assert.match(html, /\.co-logo \{[^}]*max-height: 70px; max-width: min\(160px, 100%\)/);
   assert.match(html, /print-color-adjust: exact/);
-  assert.ok(!html.includes('Vision Care Opticals</div>'), 'name hidden by the template while a logo prints');
+  assert.ok(!/class="co-name"/.test(html), 'name hidden in the header by the template while a logo prints');
   model.company.logoDataUrl = '';
   html = renderBillHtml(tpl, model);
   assert.ok(html.includes('Vision Care Opticals</div>'), 'no logo -> the store name prints');

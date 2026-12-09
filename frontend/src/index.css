@@ -163,8 +163,11 @@ textarea,
      print engine paginates based on the FULL (very tall) page height and emits extra, mostly
      blank pages after the one page that actually shows the print area. Collapsing everything
      to max-height:0 removes that reserved space; overflow:visible keeps the absolutely
-     positioned print area (below) from being clipped by its now-zero-height ancestors. */
-  body * {
+     positioned print area (below) from being clipped by its now-zero-height ancestors.
+     Only while a dedicated print area is on the page: unscoped, this blanked every other
+     on-screen print (Reports, P&L, Ledger, vouchers) because nothing on them was "visible". */
+  body:has(#prescription-print-wrap) *,
+  body:has(#sales-invoice-print-area) * {
     visibility: hidden;
     max-height: 0 !important;
     overflow: visible !important;

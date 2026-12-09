@@ -195,7 +195,7 @@ export function buildEyeTestBillHtml(r, { store = {}, paperSize = 'A4' } = {}) {
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(`Eye Test ${r.testNo || ''}`.trim())}</title>
 <style>
-  @page { size: ${a5 ? 'A5' : 'A4'}; margin: ${a5 ? '8mm' : '12mm'}; }
+  @page { size: ${a5 ? 'A5' : 'A4'} portrait; margin: ${a5 ? '8mm' : '12mm'}; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; font-size: ${a5 ? '11px' : '12.5px'}; margin: 0; }
   .head { text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }

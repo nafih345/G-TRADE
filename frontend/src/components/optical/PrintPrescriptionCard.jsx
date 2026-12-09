@@ -118,9 +118,18 @@ export default function PrintPrescriptionCard({
     // Give the browser a paint cycle to apply the freshly-injected stylesheet before print
     // captures the layout — calling window.print() in the very same tick occasionally races
     // ahead of style recalculation, printing against the pre-injection (unscaled) layout.
+    // The injected @page is global: drop it once printing ends so a later print of another
+    // screen does not inherit the prescription's paper size.
+    const cleanup = () => {
+      window.removeEventListener('afterprint', cleanup);
+      document.getElementById('dynamic-rx-print-size')?.remove();
+    };
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        window.print();
+        window.addEventListener('afterprint', cleanup);
+        const result = window.print();
+        // Desktop app: print() resolves when its preview closes. Browsers fire 'afterprint'.
+        if (result && typeof result.then === 'function') result.finally(cleanup);
       });
     });
   };
