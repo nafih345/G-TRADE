@@ -3,6 +3,7 @@
 // workflow (inventory / purchase / barcode_printing) should print with.
 import { useCallback, useEffect, useState } from 'react';
 import { fetchLabelBundle, importLegacyIfNeeded, apiError } from './labelApi.js';
+import { OPTICAL_BARCODE_TEMPLATE, normalizeTemplate } from './labelModel.js';
 
 export const WORKFLOWS = [
   { id: 'inventory', label: 'Inventory → Products', key: 'inventory_template' },
@@ -10,11 +11,18 @@ export const WORKFLOWS = [
   { id: 'barcode_printing', label: 'Barcode Settings', key: 'barcode_printing_template' },
 ];
 
+// Every workflow is pinned to the locked "Optical Barcode" system template on the server;
+// it is also preferred here so a stale settings row or cache can't pre-select another one.
+// With nothing loaded at all (offline, empty cache) the built-in copy of its spec is used.
 export function templateForWorkflow(bundle, workflow) {
   const templates = bundle?.templates || [];
   const key = WORKFLOWS.find((w) => w.id === workflow)?.key;
   const assigned = key && bundle?.settings?.[key];
-  return templates.find((t) => t.id === assigned) || templates.find((t) => t.is_default) || templates[0] || null;
+  return templates.find((t) => t.is_system_default)
+    || templates.find((t) => t.id === assigned)
+    || templates.find((t) => t.is_default)
+    || templates[0]
+    || (bundle ? normalizeTemplate(OPTICAL_BARCODE_TEMPLATE) : null);
 }
 
 export default function useLabelBundle(active = true) {

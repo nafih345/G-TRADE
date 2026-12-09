@@ -336,6 +336,7 @@ function MainLayout() {
                 <Route path="/inventory/brands" element={<Products />} />
                 <Route path="/inventory/lenses" element={<Products />} />
                 <Route path="/inventory/lens" element={<Products />} />
+                <Route path="/inventory/hsn" element={<Products />} />
                 <Route path="/inventory/stock-overview" element={<StockOverview />} />
                 <Route path="/inventory/opening-stock" element={<OpeningStock />} />
                 <Route path="/inventory/stock-transfer" element={<BranchTransfers />} />

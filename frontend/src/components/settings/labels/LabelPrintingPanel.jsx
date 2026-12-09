@@ -12,7 +12,9 @@ import { savePrintSettings, apiError } from '../../../labels/labelApi';
 import { printCalibration, feedOneLabel } from '../../../labels/printLabels';
 import { notify } from '../../../utils/notify';
 
-const EDITABLE = ['inventory_template', 'purchase_template', 'barcode_printing_template', 'thermal_printer_name', 'a4_printer_name',
+// The workflow templates are not sent: the server pins all three to the locked "Optical
+// Barcode" system template (apps/products/label_system.py).
+const EDITABLE = ['thermal_printer_name', 'a4_printer_name',
   'h_offset_mm', 'v_offset_mm', 'print_scale_percent', 'default_copies', 'printer_dpi'];
 
 export default function LabelPrintingPanel({ bundle, setBundle }) {
@@ -28,7 +30,9 @@ export default function LabelPrintingPanel({ bundle, setBundle }) {
   }, [bundle?.settings]);
 
   const defaultTpl = templates.find((t) => t.is_default) || templates[0];
-  const testTemplate = templates.find((t) => t.id === testId) || templates.find((t) => t.id === form.inventory_template) || defaultTpl;
+  const systemTpl = templates.find((t) => t.is_system_default);
+  const settingsNow = bundle?.settings || {};
+  const testTemplate = templates.find((t) => t.id === testId) || systemTpl || defaultTpl;
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const dirty = EDITABLE.some((k) => String(form[k] ?? '') !== String(bundle?.settings?.[k] ?? ''));
 
@@ -54,11 +58,13 @@ export default function LabelPrintingPanel({ bundle, setBundle }) {
           <Box>
             <Typography variant="subtitle1" fontWeight={800}>Template per workflow</Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
-              Each Print button opens with this template (it can still be switched per print). “Default label” = the ★ template.
+              {systemTpl
+                ? <>Every Print button opens with the locked system template <b>{systemTpl.name}</b> ★ ({systemTpl.width_mm} × {systemTpl.height_mm} mm). Another template can still be picked in the print screen for one print.</>
+                : 'Each Print button opens with this template (it can still be switched per print). “Default label” = the ★ template.'}
             </Typography>
             <Stack spacing={1.5}>
               {WORKFLOWS.map((w) => (
-                <TextField key={w.id} select size="small" label={w.label} value={form[w.key] || ''} onChange={(e) => set(w.key, e.target.value || null)} disabled={!canDesign}>
+                <TextField key={w.id} select size="small" label={w.label} value={(systemTpl ? systemTpl.id : settingsNow[w.key]) || ''} disabled data-testid={`workflow-template-${w.id}`}>
                   <MenuItem value="">Default label ({defaultTpl?.name || '—'})</MenuItem>
                   {templates.map((t) => <MenuItem key={t.id} value={t.id}>{t.name} — {t.width_mm} × {t.height_mm} mm</MenuItem>)}
                 </TextField>

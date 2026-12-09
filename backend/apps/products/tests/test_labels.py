@@ -160,8 +160,8 @@ class TemplateApiTests(APITestCase):
     def test_seeds_presets_with_one_default(self):
         res = self.client.get(URL)
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(len(res.data), len(PRESETS))
-        self.assertEqual(sum(1 for t in res.data if t['is_default']), 1)
+        self.assertEqual(len(res.data), len(PRESETS) + 1)  # + the locked "Optical Barcode"
+        self.assertEqual([t['name'] for t in res.data if t['is_default']], ['Optical Barcode'])
 
     def test_create_reload_update_duplicate(self):
         res = self.client.post(URL, body(), format='json')
@@ -223,12 +223,17 @@ class TemplateApiTests(APITestCase):
     def test_default_cannot_be_deleted(self):
         self.client.get(URL)
         default = LabelTemplate.objects.get(is_default=True)
-        self.assertEqual(self.client.delete(f'{URL}{default.id}/').status_code, 400)
+        self.assertEqual(self.client.delete(f'{URL}{default.id}/').status_code, 403)  # system template, locked
 
     def test_set_default_is_exclusive(self):
-        tid = self.client.post(URL, body(), format='json').data['id']
-        self.client.post(f'{URL}{tid}/set-default/')
-        self.assertEqual(list(LabelTemplate.objects.filter(is_default=True).values_list('id', flat=True)), [LabelTemplate.objects.get(pk=tid).id])
+        # No system template (e.g. a direct ORM state): the old exclusive behaviour.
+        a = LabelTemplate.objects.create(name='A', printer_type='thermal', width_mm=38, height_mm=25, is_default=True)
+        b = LabelTemplate.objects.create(name='B', printer_type='thermal', width_mm=38, height_mm=25)
+        b.is_default = True
+        b.save()
+        self.assertEqual(list(LabelTemplate.objects.filter(is_default=True).values_list('id', flat=True)), [b.id])
+        a.refresh_from_db()
+        self.assertFalse(a.is_default)
 
     def test_seed_shows_only_default_and_types_presets(self):
         data = self.client.get(URL).data
@@ -248,11 +253,8 @@ class TemplateApiTests(APITestCase):
         hidden.refresh_from_db()
         self.assertEqual(hidden.version, 1)  # not a design change
         default = LabelTemplate.objects.get(is_default=True)
-        self.assertEqual(self.client.post(f'{URL}{default.id}/visibility/', {'is_hidden': True}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(f'{URL}{default.id}/visibility/', {'is_hidden': True}, format='json').status_code, 403)
         self.assertEqual(self.client.post(f'{URL}{hidden.id}/visibility/', {'is_hidden': 'yes'}, format='json').status_code, 400)
-        # making a hidden template the default shows it
-        self.client.post(f'{URL}{hidden.id}/visibility/', {'is_hidden': True}, format='json')
-        self.assertFalse(self.client.post(f'{URL}{hidden.id}/set-default/').data['is_hidden'])
 
     def test_label_type_saved_and_validated(self):
         res = self.client.post(URL, dict(body(), label_type='jewellery'), format='json')
@@ -277,7 +279,10 @@ class TemplateApiTests(APITestCase):
                                                                  'print_scale_percent': '98'}, format='json')
         self.assertEqual(res.status_code, 200, res.content)
         s = LabelPrintSettings.load()
-        self.assertEqual(str(s.purchase_template_id), tid)
+        # workflows are pinned to the locked system template; calibration still saves
+        self.assertEqual(s.purchase_template_id, LabelTemplate.objects.get(is_system_default=True).pk)
+        self.assertNotEqual(str(s.purchase_template_id), tid)
+        self.assertEqual(float(s.h_offset_mm), 1.5)
         bad = self.client.put('/api/products/label-settings/', {'print_scale_percent': '400'}, format='json')
         self.assertEqual(bad.status_code, 400)
 
@@ -285,9 +290,92 @@ class TemplateApiTests(APITestCase):
         payload = {'templates': [dict(body('Old browser design'), make_default=True)]}
         res = self.client.post('/api/products/label-settings/import-legacy/', payload, format='json')
         self.assertEqual(res.data['imported'], 1)
-        self.assertTrue(LabelTemplate.objects.get(name='Old browser design').is_default)
+        # imported, but the locked "Optical Barcode" stays the only default
+        self.assertFalse(LabelTemplate.objects.get(name='Old browser design').is_default)
+        self.assertEqual(LabelTemplate.objects.get(is_default=True).name, 'Optical Barcode')
         res = self.client.post('/api/products/label-settings/import-legacy/', payload, format='json')
         self.assertEqual(res.data['imported'], 0)
+
+
+class SystemTemplateTests(APITestCase):
+    """The permanent, locked "Optical Barcode" template (label_system.py)."""
+
+    def setUp(self):
+        self.client.force_authenticate(user('SUPER_ADMIN', 'admin'))
+
+    def system(self):
+        self.client.get(URL)
+        return LabelTemplate.objects.get(is_system_default=True)
+
+    def test_spec(self):
+        t = self.system()
+        self.assertEqual((t.name, t.printer_type, float(t.width_mm), float(t.height_mm), t.label_type),
+                         ('Optical Barcode', 'a4', 92.0, 12.0, 'optical'))
+        self.assertTrue(t.is_default and t.is_locked and not t.is_hidden)
+        self.assertEqual(t.layout['sheet'], {'cols': 2, 'rows': 19, 'marginTopMm': 7, 'marginLeftMm': 6.5,
+                                             'colGapMm': 4, 'rowGapMm': 3})
+        self.assertEqual(t.layout['paddingMm'], 0.5)
+        self.assertEqual(t.layout['printMode'], 'sheet')
+        els = {e['id']: e for e in t.layout['elements']}
+        self.assertTrue(2 <= els['code']['x'] <= 4 and 35 <= els['code']['w'] <= 38)
+        self.assertTrue(els['code']['barcode']['showText'])
+        self.assertEqual([els[k]['field'] for k in ('shop', 'name', 'price', 'colour', 'size')],
+                         ['store_name', 'product_name', 'selling_price', 'colour', 'size'])
+        self.assertEqual((els['price']['prefix'], els['colour']['prefix'], els['size']['prefix']), ('PRICE ', 'COL ', 'SIZE '))
+        self.assertTrue(all(42 <= els[k]['x'] <= 44 for k in ('shop', 'name', 'price', 'colour')))
+        self.assertTrue(all(e['y'] + e['h'] <= 11.5 + 1e-6 for e in els.values()))
+        s = LabelPrintSettings.load()
+        self.assertEqual({s.inventory_template_id, s.purchase_template_id, s.barcode_printing_template_id}, {t.pk})
+
+    def test_locked_against_every_change(self):
+        t = self.system()
+        u = f'{URL}{t.id}/'
+        self.assertEqual(self.client.patch(u, {'name': 'Mine', 'expected_version': t.version}, format='json').status_code, 403)
+        self.assertEqual(self.client.patch(u, {'width_mm': 50, 'expected_version': t.version}, format='json').status_code, 403)
+        self.assertEqual(self.client.put(u, dict(body('Optical Barcode'), expected_version=t.version), format='json').status_code, 403)
+        self.assertEqual(self.client.delete(u).status_code, 403)
+        self.assertEqual(self.client.post(f'{u}visibility/', {'is_hidden': True}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(f'{u}restore-version/', {'version': 1}, format='json').status_code, 403)
+        other = self.client.post(URL, body(), format='json').data['id']
+        self.assertEqual(self.client.post(f'{URL}{other}/set-default/').status_code, 400)
+        t.refresh_from_db()
+        self.assertTrue(t.is_default and not t.is_deleted and t.name == 'Optical Barcode')
+        self.assertEqual(LabelTemplate.objects.filter(is_default=True).count(), 1)
+
+    def test_name_reserved_and_save_as_new_is_editable(self):
+        t = self.system()
+        self.assertEqual(self.client.post(URL, body('optical barcode'), format='json').status_code, 400)
+        dup = self.client.post(f'{URL}{t.id}/duplicate/', {}, format='json').data
+        self.assertEqual(dup['name'], 'Optical Barcode (Copy)')
+        self.assertFalse(dup['is_locked'] or dup['is_system_default'] or dup['is_default'])
+        res = self.client.patch(f'{URL}{dup["id"]}/', {'width_mm': 90, 'expected_version': 1}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        res = self.client.post(f'{URL}from-preset/', {'preset_key': 'optical_barcode_92x12'}, format='json')
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertFalse(res.data['is_locked'])
+
+    def test_drift_is_healed(self):
+        t = self.system()
+        LabelTemplate.all_objects.filter(pk=t.pk).update(width_mm=50, name='x', is_default=False, is_deleted=True, layout={})
+        LabelTemplate.objects.filter(preset_key='standard_50x25').update(is_default=True)
+        self.client.get(URL)
+        t.refresh_from_db()
+        self.assertEqual((t.name, float(t.width_mm), t.is_default, t.is_deleted), ('Optical Barcode', 92.0, True, False))
+        self.assertEqual(LabelTemplate.objects.filter(is_default=True).count(), 1)
+        self.assertEqual(LabelTemplate.all_objects.filter(is_system_default=True).count(), 1)
+
+    def test_adopts_existing_optical_barcode_and_keeps_its_design(self):
+        old = LabelTemplate.objects.create(name='Optical barcode', printer_type='a4', width_mm=92, height_mm=12,
+                                           layout={'elements': [], 'sheet': {'cols': 2, 'rows': 19}}, is_default=True, version=25)
+        LabelPrintSettings.load()
+        t = self.system()
+        self.assertEqual(t.pk, old.pk)  # same row: print history / assignments keep pointing at it
+        self.assertEqual(t.name, 'Optical Barcode')
+        self.assertEqual(t.version, 26)
+        self.assertTrue(t.versions.filter(version=25).exists())
+        backup = LabelTemplate.objects.get(name='Optical barcode (previous design)')
+        self.assertTrue(backup.is_hidden and not backup.is_locked)
+        self.assertEqual(backup.layout['elements'], [])
 
 
 class TemplatePermissionTests(APITestCase):
@@ -323,7 +411,8 @@ class ConcurrentSeedTests(APITestCase):
         ensure_seeded()
         LabelTemplate.objects.all().update()  # no-op; table now non-empty
         ensure_seeded()
-        self.assertEqual(LabelTemplate.all_objects.count(), len(PRESETS))
+        self.assertEqual(LabelTemplate.all_objects.count(), len(PRESETS) + 1)  # + "Optical Barcode"
+        self.assertEqual(LabelTemplate.all_objects.filter(is_system_default=True).count(), 1)
         self.assertEqual(LabelPrintSettings.objects.count(), 1)
         self.assertEqual(LabelPrintSettings.load().pk, LabelPrintSettings.SINGLETON_ID)
 

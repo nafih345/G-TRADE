@@ -411,3 +411,25 @@ test('start row / column: any custom value, auto Part Used / Fresh, skip formula
   assert.equal(count(pages[1], 'gl-cell'), 9);
   assert.ok(pages[1].startsWith('<div class="gl-grid"><div class="gl-cell"><i>L1</i>'));
 });
+
+// ---- locked "Optical Barcode" system template (mirror of backend label_system.py) ----
+test('Optical Barcode fallback matches the locked spec and renders cleanly', async () => {
+  const { OPTICAL_BARCODE_TEMPLATE: T, isLockedTemplate, normalizeTemplate, sheetUsage } = await import('../labelModel.js');
+  assert.equal(T.name, 'Optical Barcode');
+  assert.deepEqual([T.printer_type, T.width_mm, T.height_mm, T.layout.paddingMm, T.layout.printMode], ['a4', 92, 12, 0.5, 'sheet']);
+  assert.deepEqual(T.layout.sheet, { cols: 2, rows: 19, marginTopMm: 7, marginLeftMm: 6.5, colGapMm: 4, rowGapMm: 3 });
+  const t = normalizeTemplate(T);
+  const u = sheetUsage(t);
+  assert.equal(u.perSheet, 38);
+  assert.ok(u.usedW <= 210 && u.usedH <= 297);
+  assert.ok(isLockedTemplate(t) && !isLockedTemplate({ is_default: true }) && !isLockedTemplate(null));
+  const code = t.layout.elements.find((e) => e.type === 'barcode');
+  assert.ok(code.x >= 2 && code.x <= 4 && code.w >= 35 && code.w <= 38 && code.barcode.showText);
+  const { html, warnings } = renderLabelHtml(t, {
+    fields: { barcode: '8901234567890', store_name: 'MAIN COMPANY', product_name: 'Ray-Ban Aviator Classic', selling_price: '4590', colour: 'Gold', size: '58' },
+  }, { dpi: 0 });
+  assert.match(html, /PRICE /);
+  assert.match(html, /COL Gold/);
+  assert.match(html, /SIZE 58/);
+  assert.deepEqual(warnings.filter((w) => w.level === 'error'), []);
+});

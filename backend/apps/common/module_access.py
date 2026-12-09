@@ -244,6 +244,9 @@ WRITE_RULES = sorted((
     ('/api/products/', ('inventory', 'purchase', 'admin', 'settings')),
     ('/api/import/', ('admin', 'inventory', 'settings')),
     ('/api/masters/', ('inventory', 'purchase', 'settings')),
+    ('/api/brands/', ('inventory', 'purchase', 'settings')),  # alias of /api/masters/brands/ actions
+    ('/api/hsn-master/', ('inventory', 'purchase', 'settings')),  # alias of /api/masters/hsn/
+    ('/api/brand-hsn-mappings/', ('inventory', 'purchase', 'settings')),  # alias of /api/masters/brand-hsn-mappings/
     ('/api/inventory/', ('inventory', 'purchase', 'wholesale', 'settings')),
     ('/api/purchase/', ('purchase',)),
     ('/api/financial/banks/', BOOKS + ('settings',)),

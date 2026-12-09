@@ -76,7 +76,7 @@ export function buildOrderLine(product, dealer, qty = 1, { specialPrices = {}, p
   const line = {
     itemType: 'PRODUCT',
     id: String(product.id),
-    barcode: product.barcode || product.code || '',
+    barcode: dash(product.barcode),
     code: product.code || product.sku || '',
     sku: product.sku || product.code || '',
     name: product.name,

@@ -12,6 +12,8 @@
     "test:billing": "node --test src/billing/__tests__/billing.test.js",
     "test:security": "node --test src/utils/__tests__/securityFormat.test.js",
     "test:lens": "node --test src/utils/__tests__/lensUnits.test.js",
+    "test:field-layout": "node --test src/utils/__tests__/fieldLayout.test.js",
+    "test:brand-hsn": "node --test src/utils/__tests__/brandHsn.test.js",
     "test:lens-po": "node --test src/utils/__tests__/lensPurchaseOrders.test.js",
     "test:eye-test": "node --test src/utils/__tests__/eyeTestBill.test.js",
     "test:eye-report": "node --test src/utils/__tests__/eyeTestReport.test.js",

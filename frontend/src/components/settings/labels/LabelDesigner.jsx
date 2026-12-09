@@ -12,7 +12,7 @@ import {
   Undo, Redo, ZoomIn, ZoomOut, FitScreen, GridOn, Straighten, ContentCopy, DeleteOutline,
   FlipToFront, FlipToBack, KeyboardArrowUp, KeyboardArrowDown, Save, SaveAs, MoreVert, Add,
   DriveFileRenameOutline, Star, RestartAlt, History, RestoreFromTrash, Visibility, Print,
-  CenterFocusStrong, Replay, ErrorOutline, WarningAmber, InfoOutlined, Science, VisibilityOff, StarBorder,
+  CenterFocusStrong, Replay, ErrorOutline, WarningAmber, InfoOutlined, Science, VisibilityOff, StarBorder, Lock,
 } from '@mui/icons-material';
 import DesignerCanvas, { PX_PER_MM } from './DesignerCanvas';
 import ElementPalette from './ElementPalette';
@@ -22,7 +22,7 @@ import ManualBarcodeField from './ManualBarcodeField';
 import { NamePrompt, NewTemplateDialog, VersionsDialog, DeletedDialog } from './TemplateDialogs';
 import {
   createElement, alignElements, scaleElements, fitElementsToLabel, autoLayout, blankTemplate,
-  newElementId, r2, visibleTemplates, hiddenCount, labelTypeOf, LABEL_TYPES, sheetGrid,
+  newElementId, r2, visibleTemplates, hiddenCount, labelTypeOf, LABEL_TYPES, sheetGrid, isLockedTemplate,
 } from '../../../labels/labelModel';
 import { LABEL_FIELDS, SAMPLE_JOB, SAMPLE_SCENARIOS, SAMPLE_STORE } from '../../../labels/labelFields';
 import { renderLabelHtml, labelCss, hasUsableLogo, summarizeWarnings } from '../../../labels/renderLabel';
@@ -78,6 +78,9 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
 
   const setDraft = (next) => { draftRef.current = next; setDraftState(next); };
   const dirty = !!draft && JSON.stringify(draft) !== savedJson;
+  // The "Optical Barcode" system template: the server refuses every change, so edits on it
+  // are a scratch draft that can only be kept with "Save as New".
+  const locked = isLockedTemplate(draft);
 
   // ---- loading -------------------------------------------------------------
   const loadTemplate = useCallback((t) => {
@@ -198,7 +201,7 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
   };
   const align = (m) => setElements((els) => alignElements(els, selection, m, draftRef.current.width_mm, draftRef.current.height_mm));
   const fitToLabel = () => setElements((els) => fitElementsToLabel(els, draftRef.current.width_mm, draftRef.current.height_mm, draftRef.current.layout.paddingMm));
-  const resizeLabel = (w, h, scale) => commit((t) => ({
+  const resizeLabel = (w, h, scale) => !isLockedTemplate(draftRef.current) && commit((t) => ({
     ...t, width_mm: w, height_mm: h,
     layout: { ...t.layout, elements: scale ? scaleElements(t.layout.elements, t.width_mm, t.height_mm, w, h) : t.layout.elements },
   }), 'label-size');
@@ -313,6 +316,11 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
     const t = draftRef.current;
     if (!t || !canDesign) return;
     if (!t.id) { setDialog('saveas'); return; }
+    if (isLockedTemplate(t)) {
+      notify(`“${t.name}” is the locked system template — use “Save as New” to keep your changes as your own template.`, 'info');
+      setDialog('saveas');
+      return;
+    }
     if (!dirty) { notify('No changes to save.', 'info'); return; }
     if (!validateBeforeSave()) return;
     const saved = await guard(() => updateTemplate(t), `“${t.name}” saved (v${t.version + 1}).`);
@@ -479,12 +487,13 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
   const listed = visibleTemplates(templates, { showAll, keepIds: [draft.id] });
   const hiddenTotal = hiddenCount(templates);
   const defaultTpl = templates.find((t) => t.is_default);
+  const systemTpl = templates.find((t) => t.is_system_default);
   const thermalTemplates = listed.filter((t) => t.printer_type !== 'a4');
   const a4Templates = listed.filter((t) => t.printer_type === 'a4');
   const typeName = (t) => LABEL_TYPES.find((x) => x.id === labelTypeOf(t))?.label;
   const templateOption = (t) => (
     <MenuItem key={t.id} value={t.id}>
-      {t.is_default ? '★ ' : ''}{t.name} <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>{t.width_mm} × {t.height_mm} mm · {typeName(t)} · v{t.version}{t.is_hidden ? ' · hidden' : ''}</Typography>
+      {t.is_default ? '★ ' : ''}{t.name}{isLockedTemplate(t) ? ' 🔒' : ''} <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>{t.width_mm} × {t.height_mm} mm · {typeName(t)} · v{t.version}{t.is_hidden ? ' · hidden' : ''}{isLockedTemplate(t) ? ' · locked system template' : ''}</Typography>
     </MenuItem>
   );
 
@@ -502,7 +511,7 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
             {defaultTpl && draft.id !== defaultTpl.id && <Button size="small" onClick={() => switchTemplate(defaultTpl.id)}>Open</Button>}
           </Stack>
           <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>
-            Pre-selected in every Print Label screen. {hiddenTotal ? `${hiddenTotal} template${hiddenTotal === 1 ? ' is' : 's are'} hidden from the template lists.` : 'All templates are shown.'}
+            Pre-selected in every Print Label screen{systemTpl ? ' — permanent and locked' : ''}. {hiddenTotal ? `${hiddenTotal} template${hiddenTotal === 1 ? ' is' : 's are'} hidden from the template lists.` : 'All templates are shown.'}
           </Typography>
           <FormControlLabel
             sx={{ mr: 0 }}
@@ -524,15 +533,15 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
                     </IconButton>
                   </span>
                 </Tooltip>
-                <Tooltip title={t.is_default ? 'Default template' : 'Set as default'}>
+                <Tooltip title={t.is_default ? (isLockedTemplate(t) ? 'Permanent default (locked system template)' : 'Default template') : systemTpl ? `“${systemTpl.name}” is the permanent default` : 'Set as default'}>
                   <span>
-                    <IconButton size="small" disabled={t.is_default || !canDesign || busy} onClick={() => setDefaultFor(t)} data-testid="template-set-default" aria-label={`Set ${t.name} as default`}>
+                    <IconButton size="small" disabled={t.is_default || !!systemTpl || !canDesign || busy} onClick={() => setDefaultFor(t)} data-testid="template-set-default" aria-label={`Set ${t.name} as default`}>
                       {t.is_default ? <Star fontSize="small" sx={{ color: 'warning.main' }} /> : <StarBorder fontSize="small" />}
                     </IconButton>
                   </span>
                 </Tooltip>
                 <Box sx={{ minWidth: 0, flex: 1, cursor: 'pointer' }} onClick={() => switchTemplate(t.id)}>
-                  <Typography variant="body2" fontWeight={t.id === draft.id ? 700 : 500} noWrap>{t.name}</Typography>
+                  <Typography variant="body2" fontWeight={t.id === draft.id ? 700 : 500} noWrap>{t.name}{isLockedTemplate(t) ? ' 🔒' : ''}</Typography>
                   <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
                     {t.width_mm} × {t.height_mm} mm{t.printer_type === 'a4' ? ' (A4)' : ''} · {typeName(t)}{t.is_hidden ? ' · hidden' : ''}
                   </Typography>
@@ -556,16 +565,21 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
           {a4Templates.map(templateOption)}
         </TextField>
         <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap alignItems="center">
-          {dirty && <Chip size="small" color="warning" label="Unsaved changes" />}
+          {locked && <Chip size="small" color="primary" variant="outlined" icon={<Lock fontSize="small" />} label="Locked system template" data-testid="locked-template-chip" />}
+          {dirty && <Chip size="small" color="warning" label={locked ? 'Unsaved — use Save as New' : 'Unsaved changes'} />}
           {usedBy.map((w) => <Chip key={w.id} size="small" variant="outlined" label={w.label.split(' → ').pop()} />)}
           {draft.uses_restricted_fields && <Chip size="small" color="secondary" variant="outlined" label="Restricted pricing" />}
         </Stack>
         <Box sx={{ flex: 1 }} />
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           <Button size="small" startIcon={<Add />} onClick={() => setDialog('new')} disabled={!canDesign}>New</Button>
-          <Button size="small" variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <Save />} onClick={handleSave} disabled={!canDesign || busy || (!!draft.id && !dirty)} data-testid="save-template">
-            {draft.id ? 'Update Template' : 'Save Template'}
-          </Button>
+          <Tooltip title={locked ? 'Locked system template — it can’t be updated. Use “Save as New” for your own copy.' : ''}>
+            <span>
+              <Button size="small" variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : locked ? <Lock /> : <Save />} onClick={handleSave} disabled={!canDesign || busy || locked || (!!draft.id && !dirty)} data-testid="save-template">
+                {draft.id ? 'Update Template' : 'Save Template'}
+              </Button>
+            </span>
+          </Tooltip>
           <Button size="small" variant="outlined" startIcon={<SaveAs />} onClick={() => setDialog('saveas')} disabled={!canDesign || busy}>Save as New</Button>
           <Button size="small" variant="outlined" startIcon={<Visibility />} onClick={openPreviewGallery}>Preview</Button>
           <Button size="small" variant="outlined" startIcon={<Science />} onClick={(e) => setTestAnchor(e.currentTarget)}>Test Print</Button>
@@ -574,6 +588,12 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
         </Stack>
       </Stack>
 
+      {locked && (
+        <Alert severity="info" icon={<Lock fontSize="inherit" />} sx={{ mb: 1.5 }} data-testid="locked-template-banner">
+          <b>{draft.name}</b> is the permanent system default ({draft.width_mm} × {draft.height_mm} mm, A4 grid {sheetGrid(draft)?.cols ?? 2} × {sheetGrid(draft)?.rows ?? 19}).
+          It can’t be renamed, resized, updated, hidden, un-starred or deleted. For a different size or design use <b>Save as New</b> — your copy is fully editable.
+        </Alert>
+      )}
       {!canDesign && (
         <Alert severity="info" sx={{ mb: 1.5 }}>
           View only — sign in as an administrator, manager, inventory or purchase user to save label templates. You can still preview and print.
@@ -679,6 +699,7 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
             onTemplate={commit}
             onElement={updateElement}
             onResize={resizeLabel}
+            locked={locked}
             onAlign={align}
             onDelete={deleteSelected}
             allowedFields={allowedFields}
@@ -692,13 +713,13 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
       {/* More actions */}
       <Menu anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)}>
         <MenuItem onClick={handleDuplicate} disabled={!draft.id || !canDesign}><ListItemIcon><ContentCopy fontSize="small" /></ListItemIcon><ListItemText>Duplicate</ListItemText></MenuItem>
-        <MenuItem onClick={() => { setMenuAnchor(null); setDialog('rename'); }} disabled={!canDesign}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>Rename</ListItemText></MenuItem>
-        <MenuItem onClick={handleSetDefault} disabled={!draft.id || draft.is_default || !canDesign}><ListItemIcon><Star fontSize="small" /></ListItemIcon><ListItemText>Make default label</ListItemText></MenuItem>
-        <MenuItem onClick={handleRestoreDefault} disabled={!draft.preset_key || !canDesign}><ListItemIcon><RestartAlt fontSize="small" /></ListItemIcon><ListItemText>Restore Default (starter layout)</ListItemText></MenuItem>
-        <MenuItem onClick={() => { setMenuAnchor(null); setDialog('versions'); }} disabled={!draft.id}><ListItemIcon><History fontSize="small" /></ListItemIcon><ListItemText>Version history</ListItemText></MenuItem>
+        <MenuItem onClick={() => { setMenuAnchor(null); setDialog('rename'); }} disabled={!canDesign || locked}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>Rename</ListItemText></MenuItem>
+        <MenuItem onClick={handleSetDefault} disabled={!draft.id || draft.is_default || !!systemTpl || !canDesign}><ListItemIcon><Star fontSize="small" /></ListItemIcon><ListItemText>Make default label</ListItemText></MenuItem>
+        <MenuItem onClick={handleRestoreDefault} disabled={!draft.preset_key || locked || !canDesign}><ListItemIcon><RestartAlt fontSize="small" /></ListItemIcon><ListItemText>Restore Default (starter layout)</ListItemText></MenuItem>
+        <MenuItem onClick={() => { setMenuAnchor(null); setDialog('versions'); }} disabled={!draft.id || locked}><ListItemIcon><History fontSize="small" /></ListItemIcon><ListItemText>Version history</ListItemText></MenuItem>
         <MenuItem onClick={() => { setMenuAnchor(null); setDialog('deleted'); }}><ListItemIcon><RestoreFromTrash fontSize="small" /></ListItemIcon><ListItemText>Deleted templates…</ListItemText></MenuItem>
         <Divider />
-        <MenuItem onClick={handleDelete} disabled={!draft.id || draft.is_default || !canDesign} sx={{ color: 'error.main' }}><ListItemIcon><DeleteOutline fontSize="small" color="error" /></ListItemIcon><ListItemText>Delete template</ListItemText></MenuItem>
+        <MenuItem onClick={handleDelete} disabled={!draft.id || draft.is_default || locked || !canDesign} sx={{ color: 'error.main' }}><ListItemIcon><DeleteOutline fontSize="small" color="error" /></ListItemIcon><ListItemText>Delete template</ListItemText></MenuItem>
       </Menu>
       <Menu anchorEl={testAnchor} open={!!testAnchor} onClose={() => setTestAnchor(null)}>
         <MenuItem onClick={testPrintLabel}><ListItemText primary="Print one test label" secondary="Current preview data, with printer calibration" /></MenuItem>

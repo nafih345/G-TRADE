@@ -77,6 +77,49 @@ class Tax(BaseUUIDModel):
         return f"{self.name} ({self.rate}%)"
 
 
+class HSNMaster(BaseUUIDModel):
+    """An HSN / SAC (India) or HS (GCC customs) code with the tax rate that goes with it, per tenant.
+    The code is stored as digits only (see apps/masters/hsn_mapping.normalize_hsn_code), so
+    "9004.10.00" and "90041000" are the same entry. Products keep their own hsn_code text and
+    rate: picking a code fills them in, and later edits here never rewrite a saved product."""
+    hsn_code = models.CharField(max_length=15)
+    description = models.CharField(max_length=255, blank=True, default='')
+    tax_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['hsn_code']
+        constraints = [
+            # Soft-deleted rows don't hold the code, so a deleted code can be added again.
+            models.UniqueConstraint(fields=['tenant', 'hsn_code'], condition=models.Q(is_deleted=False),
+                                    name='masters_hsnmaster_code_tenant'),
+        ]
+
+    def __str__(self):
+        return f"{self.hsn_code} ({self.tax_percentage}%)"
+
+
+class BrandHSNMapping(BaseUUIDModel):
+    """Which HSN codes a brand's products use ("Sunglasses Pattern", "Optical Frames", …).
+    At most one mapping per brand is the default: picking the brand fills that code in."""
+    brand = models.ForeignKey(Brand, on_delete=models.CASCADE, related_name='hsn_mappings')
+    hsn = models.ForeignKey(HSNMaster, on_delete=models.CASCADE, related_name='brand_mappings')
+    pattern_label = models.CharField(max_length=100, blank=True, default='')
+    is_default = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-is_default', 'pattern_label', 'hsn__hsn_code']
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'brand', 'hsn'], condition=models.Q(is_deleted=False),
+                                    name='masters_brandhsn_brand_hsn_tenant'),
+            models.UniqueConstraint(fields=['tenant', 'brand'], condition=models.Q(is_default=True, is_deleted=False),
+                                    name='masters_brandhsn_one_default_tenant'),
+        ]
+
+    def __str__(self):
+        return f"{self.brand_id} → {self.hsn_id} ({self.pattern_label})"
+
+
 class StorageRack(BaseUUIDModel):
     warehouse = models.ForeignKey('company.Warehouse', on_delete=models.CASCADE, related_name='racks')
     name = models.CharField(max_length=100)  # e.g., Rack A, Shelf 1

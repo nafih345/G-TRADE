@@ -450,6 +450,23 @@ export const NEW_DEALER_DEFAULTS = {
   priceList: 'WHOLESALE', dealerDiscountPercent: 0, creditLimit: 100000, creditDays: 30, salesExec: 'Default Exec',
 };
 
+// Excel-imported products keep the sheet row verbatim in extra_data, keyed by the file's own
+// headers ("Model Number", "MODEL NO", "model_no" …), so match keys loosely. Mirrors the
+// importer's model_no aliases (backend/apps/products/import_engine.py).
+const MODEL_NO_KEYS = ['modelno', 'modelnumber', 'model'];
+export function productModelNo(p) {
+  const own = p?.model_no || p?.model_number || p?.modelNo;
+  if (own && String(own).trim()) return String(own).trim();
+  const extra = p?.extra_data && typeof p.extra_data === 'object' ? p.extra_data : {};
+  const byKey = {};
+  Object.entries(extra).forEach(([k, v]) => {
+    const key = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (v != null && String(v).trim() && !(key in byKey)) byKey[key] = String(v).trim();
+  });
+  for (const k of MODEL_NO_KEYS) if (byKey[k]) return byKey[k];
+  return '';
+}
+
 // Backend Product row -> the catalogue item shape the Wholesale POS / Orders / Quotations use.
 // `availableStock` is the on-hand count; screens subtract open-order reservations themselves.
 export function mapWholesaleProduct(p) {
@@ -466,7 +483,7 @@ export function mapWholesaleProduct(p) {
     name: p.name || 'Unnamed',
     brand: p.brand || 'Generic',
     category: p.category || 'General',
-    modelNo: p.model_no || extra.model_no || extra.model || '—',
+    modelNo: productModelNo(p) || '—',
     color: p.colour || p.color || extra.color || '—',
     size: p.size || extra.size || '—',
     power: p.power || extra.power || '—',
@@ -488,7 +505,8 @@ export function mapWholesaleProduct(p) {
     taxInclusive: p.tax_treatment === 'INCLUSIVE',
     taxCategory: p.tax_category || '',
     unit: p.unit || 'Pcs',
-    barcode: p.barcode || '',
+    // Strictly the product's own barcode — never the SKU / model number when it has none.
+    barcode: String(p.barcode || '').trim(),
     hsn: p.hsn_code || extra.hsn_code || '',
     image: p.image || extra.image || '',
   };

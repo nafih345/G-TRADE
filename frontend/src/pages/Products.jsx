@@ -24,6 +24,7 @@ import axios from 'axios';
 import { getMasterSnapshot, loadMaster } from '../utils/masterDataCache';
 import CategoryManagementView from '../components/inventory/CategoryManagementView';
 import BrandManagementView from '../components/inventory/BrandManagementView';
+import HSNMasterManager from '../components/inventory/hsn/HSNMasterManager';
 import LensManagementView from '../components/inventory/LensManagementView';
 import ConfirmActionDialog from '../components/common/ConfirmActionDialog';
 import BarcodePrintDialog from '../components/inventory/BarcodePrintDialog';
@@ -68,6 +69,8 @@ export default function Products() {
       setCurrentTab(2);
     } else if (path.includes('lenses') || path.includes('lens')) {
       setCurrentTab(3);
+    } else if (path.includes('hsn')) {
+      setCurrentTab(4);
     } else {
       setCurrentTab(0);
     }
@@ -78,6 +81,7 @@ export default function Products() {
     if (newValue === 1) navigate('/inventory/categories');
     else if (newValue === 2) navigate('/inventory/brands');
     else if (newValue === 3) navigate('/inventory/lenses');
+    else if (newValue === 4) navigate('/inventory/hsn');
     else navigate('/inventory/products');
   };
   const [open, setOpen] = useState(false);
@@ -489,11 +493,12 @@ export default function Products() {
       </Box>
 
       {/* Tabs */}
-      <Tabs value={currentTab} onChange={handleTabChange} sx={{ mb: 3 }}>
+      <Tabs value={currentTab} onChange={handleTabChange} variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile sx={{ mb: 3 }}>
         <Tab label="Products List" sx={{ fontWeight: 600 }} />
         <Tab label="Categories" sx={{ fontWeight: 600 }} />
         <Tab label="Brands Management" sx={{ fontWeight: 600 }} />
         <Tab label="🔬 Lens Options & Catalog Matrix" sx={{ fontWeight: 800, color: '#2563eb' }} />
+        <Tab label="HSN Master" sx={{ fontWeight: 600 }} data-testid="products-hsn-tab" />
       </Tabs>
 
       {currentTab === 0 && (
@@ -688,6 +693,15 @@ export default function Products() {
 
       {currentTab === 3 && (
         <LensManagementView onProductAdded={() => window.dispatchEvent(new Event('optical_stock_updated'))} />
+      )}
+
+      {currentTab === 4 && (
+        <Card variant="outlined" sx={{ borderRadius: 3 }}>
+          <CardContent>
+            <Typography variant="h6" fontWeight={800} sx={{ mb: 1.5 }}>HSN Master &amp; Brand Patterns</Typography>
+            <HSNMasterManager />
+          </CardContent>
+        </Card>
       )}
 
       {/* Add New Product / Lens Dialog — shared Product Master form */}

@@ -115,6 +115,42 @@ export function blankTemplate(printerType = 'thermal') {
   };
 }
 
+// ---- the locked system template "Optical Barcode" -----------------------------------
+// Mirror of backend apps/products/label_system.py SYSTEM_SPEC (keep the two in step). The
+// server creates / heals it per tenant and refuses every change; this copy is only the
+// fallback when no template could be loaded (offline with an empty cache).
+export const OPTICAL_BARCODE_NAME = 'Optical Barcode';
+export const OPTICAL_BARCODE_PRESET_KEY = 'optical_barcode_92x12';
+export const OPTICAL_BARCODE_SHEET = { cols: 2, rows: 19, marginTopMm: 7, marginLeftMm: 6.5, colGapMm: 4, rowGapMm: 3 };
+const sysStyle = (size, weight = 400, upper = false) => ({
+  fontFamily: 'Arial', fontSizePt: size, fontWeight: weight, italic: false, uppercase: upper, align: 'left',
+  vAlign: 'middle', overflow: 'ellipsis', maxLines: 1, letterSpacingMm: 0, color: '#000000', invert: false,
+});
+const sysField = (id, field, x, y, w, h, size, weight = 400, prefix = '', upper = false) => ({
+  id, type: 'field', name: '', field, x, y, w, h, rotation: 0, hidden: false, locked: false, prefix, suffix: '',
+  priceFormat: 'currency', required: false, fallback: { mode: 'hide' }, style: sysStyle(size, weight, upper),
+});
+export const OPTICAL_BARCODE_TEMPLATE = Object.freeze({
+  id: null, name: OPTICAL_BARCODE_NAME, description: 'Barcode panel + price/details panel + colour & size',
+  printer_type: 'a4', width_mm: 92, height_mm: 12, version: 1, label_type: 'optical',
+  is_default: true, is_hidden: false, is_system_default: true, is_locked: true, preset_key: OPTICAL_BARCODE_PRESET_KEY,
+  layout: {
+    schema: 1, paddingMm: 0.5, gapMm: 0, defaultBarcodeFormat: 'CODE128', printMode: 'sheet', sheet: { ...OPTICAL_BARCODE_SHEET },
+    elements: [
+      { id: 'code', type: 'barcode', name: '', field: 'barcode', x: 3, y: 0.6, w: 37, h: 10.8, rotation: 0, hidden: false, locked: false,
+        barcode: { format: 'inherit', showText: true, textSizePt: 5.5, quietZoneMm: 1, moduleMm: 0, align: 'left' } },
+      sysField('shop', 'store_name', 43, 0.5, 48, 2.4, 5.5, 800, '', true),
+      sysField('name', 'product_name', 43, 2.9, 48, 2.8, 6.5, 800),
+      sysField('price', 'selling_price', 43, 5.7, 48, 2.9, 7, 800, 'PRICE '),
+      sysField('colour', 'colour', 43, 8.6, 22, 2.8, 6.5, 400, 'COL '),
+      sysField('size', 'size', 66, 8.6, 25, 2.8, 6.5, 400, 'SIZE '),
+    ],
+  },
+});
+
+/** The locked system template: no edit, rename, delete, hide or un-star — "Save as New" instead. */
+export const isLockedTemplate = (t) => !!(t && (t.is_locked || t.is_system_default));
+
 // Templates come back from the API with decimal strings; normalise once at load.
 export function normalizeTemplate(t) {
   if (!t) return t;

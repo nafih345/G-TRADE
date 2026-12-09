@@ -94,10 +94,21 @@ class BulkSaveTests(APITestCase):
         self.assertIn('cost_price', res.data['row_errors']['1'])
         self.assertIn('tax_percent', res.data['row_errors']['2'])
 
-    def test_variants_without_parent_name_are_rejected(self):
-        res = self.save({'group': {}, 'variants': frame_rows()[:2]}, 400)
-        self.assertIn('name', res.data['row_errors']['0'])
-        self.assertFalse(Product.objects.exists())
+    def test_variants_without_parent_name_get_a_fallback_name(self):
+        # Product Name is optional: rows are named from brand / model / attributes, never "Black / S".
+        rows = frame_rows(brand='Rayban', model_number='RB1')[:1] + frame_rows()[1:2]
+        self.save({'group': {}, 'variants': rows}, 201)
+        names = sorted(Product.objects.values_list('name', flat=True))
+        self.assertEqual(len(names), 2)
+        self.assertTrue(any(n.startswith('Rayban RB1 ') for n in names), names)
+        self.assertTrue(all(n.split(' ')[0] in ('Rayban', 'Item') for n in names), names)
+
+    def test_product_post_without_name_gets_fallback(self):
+        res = self.client.post('/api/products/items/', {
+            'name': '', 'sku': 'NONAME-1', 'brand_name': 'Rayban', 'color': 'Black', 'size': '52',
+            'extra_data': {'model_no': 'RB3025'}}, format='json')
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(res.data['name'], 'Rayban RB3025 Black / 52')
 
     def test_dry_run_writes_nothing(self):
         res = self.save({'dry_run': True, 'group': {'name': 'Preview', 'base_sku': 'PRV'}, 'variants': frame_rows()}, 200)

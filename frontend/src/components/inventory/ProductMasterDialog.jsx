@@ -18,9 +18,15 @@ import {
   DeleteOutline as DeleteIcon,
   EditOutlined as EditIcon,
   Check as SaveIcon,
-  Close as CloseIcon
+  Close as CloseIcon,
+  ViewColumn as ColumnsIcon
 } from '@mui/icons-material';
 import BarcodeSection from './BarcodeSection';
+import FieldLayoutMenu from './FieldLayoutMenu';
+import {
+  DIALOG_CATALOG, DIALOG_TO_GRID, GRID_SYNC_CATALOG, SCREEN_KEYS, savedResolved, syncFromOther, useFieldLayout
+} from './fieldLayout';
+import { fallbackProductName } from '../../utils/productFallbackName';
 import { notify } from '../../utils/notify';
 import { describeApiError } from '../../utils/apiWriteGuard';
 import { getBusinessPrefs } from '../../utils/localeFormat';
@@ -37,6 +43,8 @@ import { useCanViewCost } from '../../utils/costVisibility';
 import { formatCurrency, getCurrencySymbol } from '../../utils/localeFormat.js';
 import { useTaxSettings } from '../../context/SettingsContext';
 import { taxRateChoices } from '../../utils/taxRates';
+import BrandHSNSelector from './hsn/BrandHSNSelector';
+import { taxPercentText } from './hsn/brandHsnLogic';
 
 const blankProduct = (overrides = {}) => ({
   name: '', code: '', modelNo: '', hsnCode: '',
@@ -72,7 +80,10 @@ const defaultFilter = createFilterOptions();
 // first match and Enter picks it and moves to the next field in one press; Enter on a closed
 // list just moves on. Ctrl + "+" or Alt+N opens the "+" master; Enter in its "New …" box
 // adds the entry, selects it, closes and moves on.
-export function AttributeField({ label, value, onChange, options, onPersist, onRename, onRemove, disabled }) {
+//
+// onCommit(value), optional: the user settled on a value — picked from the list (Enter or click),
+// pressed Enter on typed text, or added one in the "+" master. Not called per keystroke.
+export function AttributeField({ label, value, onChange, options, onPersist, onRename, onRemove, disabled, onCommit }) {
   const [addOpen, setAddOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -81,6 +92,8 @@ export function AttributeField({ label, value, onChange, options, onPersist, onR
   const fieldRef = useRef(null);
   const draftRef = useRef(null);
   const advanceOnCloseRef = useRef(false);
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   const canManage = Boolean(onRename || onRemove);
 
@@ -95,9 +108,16 @@ export function AttributeField({ label, value, onChange, options, onPersist, onR
     }
     // List open: MUI selects the highlighted option (or commits the typed text) on this
     // Enter — move on once that has rendered. A closed list is left to the keyboardNav chain.
-    if (e.key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-        && e.target.getAttribute('aria-expanded') === 'true') {
-      focusNextAfterRender(e.target);
+    if (e.key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.target.getAttribute('aria-expanded') === 'true') {
+        focusNextAfterRender(e.target);
+        // MUI skips onChange when the picked option equals the value — and `value` follows every
+        // keystroke, so a fully typed name + Enter never reaches onChange. Commit what the field
+        // holds once MUI has handled this Enter.
+        if (onCommit) setTimeout(() => onCommit(valueRef.current || ''), 0);
+      } else {
+        onCommit?.(value || ''); // closed list: the typed / current value stands
+      }
     }
   };
 
@@ -118,7 +138,10 @@ export function AttributeField({ label, value, onChange, options, onPersist, onR
       filterOptions={(opts, state) => defaultFilter(opts, typedRef.current ? { ...state, inputValue: value || '' } : state)}
       onInputChange={(e, v, reason) => { if (reason === 'input') typedRef.current = true; onChange(v || ''); }}
       onClose={() => { typedRef.current = false; }}
-      onChange={(e, v) => onChange(v || '')}
+      onChange={(e, v, reason) => {
+        onChange(v || '');
+        if (reason === 'selectOption' || reason === 'createOption') onCommit?.(v || '');
+      }}
       onKeyDown={onFieldKeyDown}
       renderInput={(params) => <TextField {...params} label={label} inputRef={fieldRef} />}
     />
@@ -149,6 +172,7 @@ export function AttributeField({ label, value, onChange, options, onPersist, onR
     try { await onPersist?.(v); } catch {}
     setBusy(false);
     onChange(v);
+    onCommit?.(v);
     setDraft('');
     if (close || !canManage) {
       advanceOnCloseRef.current = close;
@@ -246,7 +270,7 @@ export function AttributeField({ label, value, onChange, options, onPersist, onR
                     <>
                       <Typography
                         variant="body2" sx={{ flex: 1, cursor: 'pointer', fontWeight: o === value ? 800 : 500 }}
-                        onClick={() => { onChange(o); close(); }}
+                        onClick={() => { onChange(o); onCommit?.(o); close(); }}
                       >
                         {o}
                       </Typography>
@@ -412,11 +436,25 @@ export default function ProductMasterDialog({
 
   const set =(patch) => setP(prev => ({ ...prev, ...patch }));
 
+  // Brand → HSN: a committed brand (Enter / pick) is passed to the HSN selector, which fills the
+  // brand's HSN code + tax % or offers its patterns. Re-committing the same brand does nothing, so
+  // walking through an edited product's Brand never replaces its saved HSN.
+  const [brandCommit, setBrandCommit] = useState(null);
+  const committedBrandRef = useRef('');
+
+  // Customize Fields: which Product Details / Classification / Attribute fields show, and their
+  // order (= the Enter order). Saved per tenant + user, separately for Frame and Lens mode.
+  const layout = useFieldLayout(SCREEN_KEYS.dialog(mode), DIALOG_CATALOG[mode]);
+  const [layoutAnchor, setLayoutAnchor] = useState(null);
+
   useEffect(() => {
     if (!open) return;
-    setP(isEdit
+    const initial = isEdit
       ? productToForm(editProduct)
-      : blankProduct({ supplier: defaultSupplier || '', category: defaultCategory || 'Frames' }));
+      : blankProduct({ supplier: defaultSupplier || '', category: defaultCategory || 'Frames' });
+    setP(initial);
+    committedBrandRef.current = String(initial.brand || '').trim().toLowerCase();
+    setBrandCommit(null);
     setMode(isEdit ? productMode(editProduct) : inferCategoryMode(defaultCategory || 'Frames'));
     setLists({ FRAME: readModeLists('FRAME'), LENS: readModeLists('LENS') });
     setImageFile(null);
@@ -458,6 +496,21 @@ export default function ProductMasterDialog({
   const categoryMaster = modeMaster('/api/masters/categories/', LS_KEYS.hiddenCategories, categoryOptions, categoryRecords, setCategoryRecords, setCategoryOptions, categoryModeOf, setCategoryModes);
   const brandMaster = modeMaster('/api/masters/brands/', LS_KEYS.hiddenBrands, brandOptions, brandRecords, setBrandRecords, setBrandOptions, brandModeOf, setBrandModes);
 
+  const brandIdOf = (name) => {
+    const key = String(name || '').trim().toLowerCase();
+    const hit = key && Object.keys(brandRecords).find(n => n.toLowerCase() === key);
+    return hit ? brandRecords[hit] : undefined;
+  };
+  const commitBrand = (name) => {
+    const clean = String(name || '').trim();
+    const key = clean.toLowerCase();
+    if (!key || key === committedBrandRef.current) return;
+    committedBrandRef.current = key;
+    setBrandCommit(prev => ({ name: clean, id: brandIdOf(clean), seq: (prev?.seq || 0) + 1 }));
+  };
+  // A cleared brand (typed away, or a Frame / Lens mode switch) can be committed again.
+  useEffect(() => { if (!String(p.brand || '').trim()) committedBrandRef.current = ''; }, [p.brand]);
+
   // A field backed by this mode's local list (see MODE_LISTS). The refractive index and lens
   // design lists fill the older frameType / lensType form keys.
   const FORM_KEY = { refractive: 'frameType', lensDesign: 'lensType' };
@@ -477,6 +530,80 @@ export default function ProductMasterDialog({
     const def = DEFAULT_CATEGORY_FOR_MODE[next];
     setMode(next);
     setP(prev => ({ ...prev, ...CLASSIFICATION_RESET, category: cats.includes(def) ? def : (cats[0] || def) }));
+  };
+
+  // ── Customizable fields (Product Details, Classification, Frame Attributes / Lens Parameters) ──
+  const shownFields = layout.fields.filter(f => f.visible);
+  const shownKeys = new Set(shownFields.map(f => f.key));
+  const third = { xs: 12, sm: 6, md: 3 };
+  const fieldGrid = (key) => {
+    if (key === 'name' || key === 'hsnCode') return { xs: 12, sm: 6 };
+    if (key === 'code') return { xs: 12, sm: isLens && !shownKeys.has('modelNo') ? 6 : 3 };
+    if (key === 'modelNo') return { xs: 12, sm: 3 };
+    if (isLens && ['lensDesign', 'refractive', 'coating'].includes(key)) return { xs: 12, sm: 6, md: 4 };
+    if (isLens && ['material', 'powerRange'].includes(key)) return { xs: 12, sm: 6 };
+    return third;
+  };
+  // What a blank Product Name will be saved as (the server applies the same rule).
+  const autoName = (sku = p.code) => fallbackProductName({
+    brand: p.brand, modelNo: p.modelNo, category: p.category, subCategory: p.subCategory,
+    attributes: isLens ? [] : [p.color, p.size], sku
+  });
+  const renderField = (f) => {
+    switch (f.key) {
+      case 'name':
+        return (
+          <TextField
+            label={`${f.label} (optional)`} fullWidth size="small"
+            placeholder={p.name ? undefined : `Blank = "${autoName()}"`}
+            InputLabelProps={{ shrink: true }}
+            value={p.name}
+            onChange={(e) => set({ name: e.target.value })}
+            inputProps={{ style: { fontWeight: 800 } }}
+          />
+        );
+      case 'code':
+        return <TextField label={f.label} fullWidth size="small" placeholder="Auto if blank" value={p.code} onChange={(e) => set({ code: e.target.value })} />;
+      case 'modelNo':
+        return <TextField label={f.label} fullWidth size="small" placeholder="e.g. RB3025-001" value={p.modelNo} onChange={(e) => set({ modelNo: e.target.value })} />;
+      case 'hsnCode':
+        return (
+          <BrandHSNSelector
+            label={f.label} value={p.hsnCode} onChange={(v) => set({ hsnCode: v })}
+            onTaxChange={(rate) => { if (isTaxEnabled) set({ gst: taxPercentText(rate) }); }}
+            brandName={p.brand} brandId={brandIdOf(p.brand)} brandCommit={brandCommit}
+          />
+        );
+      case 'category':
+        return <AttributeField label={f.label} value={p.category} onChange={(v) => set({ category: v })} options={shownCategories} onPersist={categoryMaster.persist} onRename={categoryMaster.rename} onRemove={categoryMaster.remove} />;
+      case 'brand':
+        return <AttributeField label={f.label} value={p.brand} onChange={(v) => set({ brand: v })} onCommit={commitBrand} options={shownBrands} onPersist={brandMaster.persist} onRename={brandMaster.rename} onRemove={brandMaster.remove} />;
+      default:
+        return MODE_LISTS[mode][f.key] ? listField(f.key, f.label) : null;
+    }
+  };
+  const SECTION_META = {
+    details: { title: 'Product Details', icon: <InfoIcon fontSize="small" /> },
+    class: { title: isLens ? 'Lens Classification' : 'Frame / General Classification', icon: <CategoryIcon fontSize="small" /> },
+    attrs: { title: isLens ? 'Lens Design & Parameters' : 'Frame Attributes', icon: <SizeIcon fontSize="small" /> },
+  };
+  // Consecutive fields of one section share its card. If the custom order splits a section
+  // (e.g. Name → Color → Size → Code), all fields go into one "Product Details" card instead,
+  // in exactly that order. DOM order = Enter order.
+  const layoutCards = (() => {
+    const runs = [];
+    shownFields.forEach(f => {
+      const last = runs[runs.length - 1];
+      if (last && last.section === f.section) last.fields.push(f);
+      else runs.push({ section: f.section, fields: [f] });
+    });
+    const split = new Set(runs.map(r => r.section)).size !== runs.length;
+    return split ? [{ section: 'details', title: 'Product Details & Attributes', fields: shownFields }] : runs;
+  })();
+  const syncFromGrid = () => {
+    const grid = savedResolved(SCREEN_KEYS.grid, GRID_SYNC_CATALOG);
+    layout.setFields(syncFromOther(layout.fields, grid, DIALOG_TO_GRID));
+    notify('Field order copied from Add Multiple Items.', 'success');
   };
 
   const onPickImage = (file) => {
@@ -509,10 +636,7 @@ export default function ProductMasterDialog({
     : null;
 
   const handleSave = async () => {
-    if (!p.name.trim()) {
-      alert('Please enter a Product Name.');
-      return;
-    }
+    // Product Name is optional: a blank one is saved as the auto name (brand / model / colour…).
     // A typed (free-text) Category / Brand that belongs to the other mode.
     const otherMode = (value, names, modeOf) => {
       const hit = names.find(n => n.toLowerCase() === String(value || '').trim().toLowerCase());
@@ -527,6 +651,7 @@ export default function ProductMasterDialog({
     setSaving(true);
 
     const code = p.code.trim() || `PRD-${Math.floor(1000 + Math.random() * 9000)}`;
+    const name = p.name.trim() || autoName(code);
     const purchasePrice = parseFloat(p.purchasePrice) || 0;
     const mrp = parseFloat(p.mrp) || 0;
     const salePrice = parseFloat(p.salePrice) || mrp || 0;
@@ -566,7 +691,7 @@ export default function ProductMasterDialog({
     };
 
     const payload = {
-      name: p.name.trim(),
+      name,
       sku: code,
       barcode: p.barcode || null,
       secondary_barcode: (p.secondaryBarcode || '').trim() || null,
@@ -594,12 +719,14 @@ export default function ProductMasterDialog({
 
     let savedId = isEdit ? String(editProduct.id) : String(Date.now());
     let savedBarcode = p.barcode || '';
+    let savedName = name;
     try {
       const res = isEdit
         ? await axios.put(`/api/products/items/${editProduct.id}/`, payload)
         : await axios.post('/api/products/items/', payload);
       if (res.data?.id) savedId = String(res.data.id);
       if (res.data?.barcode) savedBarcode = res.data.barcode;
+      if (res.data?.name) savedName = res.data.name;
 
       if (imageFile) {
         try {
@@ -623,7 +750,7 @@ export default function ProductMasterDialog({
       modelNo: p.modelNo || '',
       barcode: savedBarcode,
       secondaryBarcode: (p.secondaryBarcode || '').trim(),
-      name: p.name.trim(),
+      name: savedName,
       brand: p.brand || '',
       supplier: p.supplier || '',
       category: p.category || 'Frames',
@@ -706,15 +833,35 @@ export default function ProductMasterDialog({
             </Paper>
           </Stack>
 
-          <Button
-            variant="contained"
-            size="small"
-            startIcon={<BarcodeIcon />}
-            onClick={() => setScanDialogOpen(true)}
-            sx={{ backgroundColor: '#10B981', color: 'white', fontWeight: 700 }}
-          >
-            📷 Scan Barcode
-          </Button>
+          {/* Right-aligned toolbar: compact Customize Fields, then Scan Barcode at its original size, far right. */}
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ ml: 'auto', flexShrink: 0 }}>
+            <Tooltip title="Customize Fields — choose which fields show and their order (Enter follows this order)">
+              <Button
+                variant="text"
+                size="small"
+                startIcon={<ColumnsIcon sx={{ fontSize: '15px !important' }} />}
+                onClick={(e) => setLayoutAnchor(e.currentTarget)}
+                data-testid="pm-customize-fields"
+                sx={{
+                  minWidth: 0, px: 0.75, py: 0.25, fontSize: '0.7rem', fontWeight: 700, lineHeight: 1.4,
+                  whiteSpace: 'nowrap', textTransform: 'none',
+                  '& .MuiButton-startIcon': { mr: 0.4 },
+                  color: isLens ? '#facc15' : 'text.secondary'
+                }}
+              >
+                Customize Fields
+              </Button>
+            </Tooltip>
+            <Button
+              variant="contained"
+              size="small"
+              startIcon={<BarcodeIcon />}
+              onClick={() => setScanDialogOpen(true)}
+              sx={{ backgroundColor: '#10B981', color: 'white', fontWeight: 700, flexShrink: 0 }}
+            >
+              📷 Scan Barcode
+            </Button>
+          </Stack>
         </DialogTitle>
 
         <DialogContent dividers sx={{ bgcolor: '#f8fafc' }}>
@@ -745,85 +892,17 @@ export default function ProductMasterDialog({
 
           <Stack spacing={2}>
 
-            {/* ── Product Details ─────────────────────────── */}
-            <Section title="Product Details" icon={<InfoIcon fontSize="small" />}>
-              <Grid container spacing={2}>
-                <Grid item xs={12} sm={6}>
-                  <TextField
-                    label={isLens ? 'Lens Product Name & Specification *' : 'Product Name *'}
-                    fullWidth size="small" required
-                    placeholder={isLens ? 'e.g. Essilor Crizal Sapphire HR 1.67 Blue Cut' : 'e.g. Aviator Classic Rimless'}
-                    value={p.name}
-                    onChange={(e) => set({ name: e.target.value })}
-                    inputProps={{ style: { fontWeight: 800 } }}
-                  />
+            {/* ── Product Details / Classification / Attributes: fields, order and cards follow
+                 the user's Customize Fields layout (remounted on a mode switch). ── */}
+            {layoutCards.map((card, ci) => (
+              <Section key={`${mode}-${card.section}-${ci}`} title={card.title || SECTION_META[card.section].title} icon={SECTION_META[card.section].icon}>
+                <Grid container spacing={2} key={mode}>
+                  {card.fields.map(f => (
+                    <Grid item key={f.key} {...fieldGrid(f.key)}>{renderField(f)}</Grid>
+                  ))}
                 </Grid>
-                <Grid item xs={12} sm={isLens ? 6 : 3}>
-                  <TextField
-                    label="Product Code / SKU" fullWidth size="small"
-                    placeholder="Auto if blank"
-                    value={p.code}
-                    onChange={(e) => set({ code: e.target.value })}
-                  />
-                </Grid>
-                {!isLens && (
-                  <Grid item xs={12} sm={3}>
-                    <TextField
-                      label="Model Number" fullWidth size="small"
-                      placeholder="e.g. RB3025-001"
-                      value={p.modelNo}
-                      onChange={(e) => set({ modelNo: e.target.value })}
-                    />
-                  </Grid>
-                )}
-                <Grid item xs={12} sm={6}>
-                  <TextField
-                    label="HSN / SAC Code" fullWidth size="small"
-                    value={p.hsnCode}
-                    onChange={(e) => set({ hsnCode: e.target.value })}
-                  />
-                </Grid>
-              </Grid>
-            </Section>
-
-            {/* ── Classification (this mode's lists only; remounted on a mode switch) ── */}
-            <Section title={isLens ? 'Lens Classification' : 'Frame / General Classification'} icon={<CategoryIcon fontSize="small" />}>
-              <Grid container spacing={2} key={mode}>
-                <Grid item xs={12} sm={6} md={3}>
-                  <AttributeField label={isLens ? 'Lens Category' : 'Category'} value={p.category} onChange={(v) => set({ category: v })} options={shownCategories} onPersist={categoryMaster.persist} onRename={categoryMaster.rename} onRemove={categoryMaster.remove} />
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  {listField('subCategory', isLens ? 'Lens Type' : 'Sub-Category')}
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  {listField('group', isLens ? 'Lens Group' : 'Group')}
-                </Grid>
-                <Grid item xs={12} sm={6} md={3}>
-                  <AttributeField label={isLens ? 'Lens Brand' : 'Brand / Manufacturer'} value={p.brand} onChange={(v) => set({ brand: v })} options={shownBrands} onPersist={brandMaster.persist} onRename={brandMaster.rename} onRemove={brandMaster.remove} />
-                </Grid>
-              </Grid>
-            </Section>
-
-            {/* ── Frame attributes / Lens design & parameters ── */}
-            <Section title={isLens ? 'Lens Design & Parameters' : 'Frame Attributes'} icon={<SizeIcon fontSize="small" />}>
-              {isLens ? (
-                <Grid container spacing={2} key="LENS">
-                  <Grid item xs={12} sm={6} md={4}>{listField('lensDesign', 'Lens Design Type')}</Grid>
-                  <Grid item xs={12} sm={6} md={4}>{listField('refractive', 'Refractive Index')}</Grid>
-                  <Grid item xs={12} sm={6} md={4}>{listField('coating', 'Coating Technology')}</Grid>
-                  <Grid item xs={12} sm={6}>{listField('material', 'Lens Material')}</Grid>
-                  <Grid item xs={12} sm={6}>{listField('powerRange', 'Power Range')}</Grid>
-                </Grid>
-              ) : (
-                <Grid container spacing={2} key="FRAME">
-                  <Grid item xs={12} sm={6} md={3}>{listField('frameShape', 'Frame Shape')}</Grid>
-                  <Grid item xs={12} sm={6} md={3}>{listField('material', 'Material')}</Grid>
-                  <Grid item xs={12} sm={6} md={3}>{listField('color', 'Color')}</Grid>
-                  <Grid item xs={12} sm={6} md={3}>{listField('size', 'Size')}</Grid>
-                </Grid>
-              )}
-            </Section>
-
+              </Section>
+            ))}
             {/* ── Pricing (MRP & Sale price as their own part) ── */}
             <Section title="Pricing — Cost, MRP, Sale & Wholesale Price" icon={<PriceIcon fontSize="small" />}>
               <Grid container spacing={2}>
@@ -939,7 +1018,7 @@ export default function ProductMasterDialog({
                 secondaryValue={p.secondaryBarcode}
                 onSecondaryChange={(val) => set({ secondaryBarcode: val })}
                 onSecondarySaved={(val) => set({ secondaryBarcode: val || '' })}
-                productName={p.name}
+                productName={p.name.trim() || autoName()}
                 productCode={p.code}
                 productPrice={saleNum || mrpNum || 0}
                 productColour={p.color}
@@ -1016,6 +1095,20 @@ export default function ProductMasterDialog({
           </Button>
         </DialogActions>
       </Dialog>
+
+      <FieldLayoutMenu
+        open={Boolean(layoutAnchor)} anchorEl={layoutAnchor} onClose={() => setLayoutAnchor(null)}
+        title={`Customize Fields — ${isLens ? 'Lens Mode' : 'Frame / General'}`}
+        hint="Product Details, Classification and Attributes. Tick to show, drag or ↑ ↓ to reorder; Enter moves through fields in this order. Pricing, Barcode and Stock stay as they are."
+        fields={layout.fields}
+        onChange={layout.setFields}
+        onReset={layout.reset}
+        syncActions={[{
+          label: 'Copy from Add Multiple Items',
+          tooltip: 'Use the column order and ticks of Add Multiple Items for the fields both screens have',
+          onClick: syncFromGrid
+        }]}
+      />
 
       <Dialog open={scanDialogOpen} onClose={() => setScanDialogOpen(false)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 4 } }}>
         <DialogTitle sx={{ fontWeight: 800, textAlign: 'center' }}>📷 Scan Arriving Stock Barcode</DialogTitle>

@@ -220,6 +220,16 @@ def _vendor_licensing_urls():
     return [*console, path('api/licence-authority/', include('apps.vendor_licensing.authority_urls'))]
 
 
+def _masters_alias_urls():
+    from apps.masters.urls import alias_urlpatterns
+    return alias_urlpatterns
+
+
+def _brand_view(actions):
+    from apps.masters.views import BrandViewSet
+    return BrandViewSet.as_view(actions)
+
+
 urlpatterns = [
     path('', home_api_status),
     path('favicon.ico', favicon_silent_view),
@@ -233,6 +243,10 @@ urlpatterns = [
     path('api/company/', include('apps.company.urls')),
     path('api/billing/', include('apps.billing.urls')),
     path('api/masters/', include('apps.masters.urls')),
+    # Brand → HSN pattern lookups under the short paths too (same views as /api/masters/brands/…).
+    path('api/brands/<uuid:pk>/hsn-mappings/', _brand_view({'get': 'hsn_mappings'})),
+    path('api/brands/quick-map-hsn/', _brand_view({'post': 'quick_map_hsn'})),
+    path('api/', include(_masters_alias_urls())),
     path('api/products/', include('apps.products.urls')),
     path('api/import/', include('apps.products.import_urls')),
     path('api/inventory/', include('apps.inventory.urls')),

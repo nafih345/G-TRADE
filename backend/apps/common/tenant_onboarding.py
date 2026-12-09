@@ -30,8 +30,8 @@ from apps.common.models import Tenant, TenantAuditLog
 logger = logging.getLogger('django')
 
 # Bump when ensure_tenant_defaults learns a new default, so existing clients receive it at their
-# next sign-in.
-DEFAULTS_VERSION = 1
+# next sign-in. 2 = the locked "Optical Barcode" system label template (2026-12-09).
+DEFAULTS_VERSION = 2
 HEAD_OFFICE = 'Head Office'
 
 

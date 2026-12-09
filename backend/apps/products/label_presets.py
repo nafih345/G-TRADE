@@ -62,8 +62,8 @@ PRESETS = [
     {
         'preset_key': 'jewel_card_38x25',
         'name': 'Jewel Card 38 × 25 mm',
-        'description': 'Shop name, product, price, colour / size over a full-width barcode. The default.',
-        'printer_type': 'thermal', 'width_mm': 38, 'height_mm': 25, 'is_default': True,
+        'description': 'Shop name, product, price, colour / size over a full-width barcode.',
+        'printer_type': 'thermal', 'width_mm': 38, 'height_mm': 25,
         'layout': _layout([
             rect('frame', 0.3, 0.3, 37.4, 24.4, 0.2),
             field('shop', 'store_name', 1.4, 0.9, 35.2, 2.4, 5, 800, upper=True),

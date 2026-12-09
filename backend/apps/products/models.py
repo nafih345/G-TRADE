@@ -446,9 +446,14 @@ class LabelTemplate(BaseUUIDModel):
     # Starter preset this template was seeded from — "Restore Default" resets to it.
     preset_key = models.CharField(max_length=60, blank=True, default='')
     updated_by_name = models.CharField(max_length=150, blank=True, default='')
+    # The permanent "Optical Barcode" system template (apps/products/label_system.py):
+    # always the default, pinned to every print workflow, and locked — no edit, rename,
+    # hide, delete or un-star. Changes are made on a "Save as New" copy.
+    is_system_default = models.BooleanField(default=False)
+    is_locked = models.BooleanField(default=False)
 
     class Meta:
-        ordering = ['-is_default', 'name']
+        ordering = ['-is_system_default', '-is_default', 'name']
 
     def __str__(self):
         return f"{self.name} ({self.width_mm}x{self.height_mm}mm {self.printer_type})"
@@ -456,6 +461,9 @@ class LabelTemplate(BaseUUIDModel):
     def save(self, *args, **kwargs):
         from django.db import transaction
         with transaction.atomic():
+            if self.is_default and not self.is_system_default and LabelTemplate.all_objects.filter(
+                    is_system_default=True, is_deleted=False).exclude(pk=self.pk).exists():
+                self.is_default = False  # the locked system template stays the only default
             if self.is_default:
                 self.is_hidden = False
             if self.is_default and not self.is_deleted:

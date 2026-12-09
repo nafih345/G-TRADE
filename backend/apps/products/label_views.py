@@ -36,6 +36,9 @@ from .label_fields import (
     resolve_product_fields, resolve_store_fields, validate_template,
 )
 from .label_presets import PRESETS, preset_spec
+from .label_system import (
+    LOCKED_MESSAGE, SYSTEM_PRESET_KEY, ensure_system_template, is_locked, system_spec,
+)
 from .models import LabelPrintSettings, LabelTemplate, LabelTemplateVersion, Product
 
 UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)
@@ -71,21 +74,27 @@ def _lock_settings_row(pk):
 
 
 def ensure_seeded():
-    """Seed the starter presets the first time the table is empty (mirrors billing)."""
+    """Seed the starter presets the first time the table is empty (mirrors billing), then
+    make sure the locked "Optical Barcode" system template exists and is the default."""
     try:
-        if LabelTemplate.all_objects.exists():
-            return
-        pk = LabelPrintSettings.load().pk
-        with transaction.atomic():
-            _lock_settings_row(pk)
-            if LabelTemplate.all_objects.exists():
-                return  # another request seeded while we waited for the lock
-            for spec in PRESETS:
-                # Only the default starter is shown at first; the rest are a click away
-                # behind "Show all barcode templates".
-                _create_from_spec(spec, is_hidden=not spec.get('is_default', False))
+        _seed_presets()
+        ensure_system_template()
     except (ProgrammingError, OperationalError):
         pass  # not migrated yet — /api/health/ reports pending migrations
+
+
+def _seed_presets():
+    if LabelTemplate.all_objects.exists():
+        return
+    pk = LabelPrintSettings.load().pk
+    with transaction.atomic():
+        _lock_settings_row(pk)
+        if LabelTemplate.all_objects.exists():
+            return  # another request seeded while we waited for the lock
+        for spec in PRESETS:
+            # Only the default starter is shown at first; the rest are a click away
+            # behind "Show all barcode templates".
+            _create_from_spec(spec, is_hidden=not spec.get('is_default', False))
 
 
 def _create_from_spec(spec, name=None, is_default=None, is_hidden=False):
@@ -109,9 +118,10 @@ class LabelTemplateSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'name', 'description', 'printer_type', 'width_mm', 'height_mm', 'layout',
             'version', 'is_default', 'label_type', 'is_hidden', 'preset_key', 'updated_by_name', 'created_at', 'updated_at',
-            'expected_version', 'uses_restricted_fields',
+            'is_system_default', 'is_locked', 'expected_version', 'uses_restricted_fields',
         )
-        read_only_fields = ('version', 'is_default', 'is_hidden', 'preset_key', 'updated_by_name', 'created_at', 'updated_at')
+        read_only_fields = ('version', 'is_default', 'is_hidden', 'preset_key', 'updated_by_name', 'created_at', 'updated_at',
+                            'is_system_default', 'is_locked')
 
     def get_uses_restricted_fields(self, obj):
         return layout_uses_restricted(obj.layout)
@@ -120,6 +130,9 @@ class LabelTemplateSerializer(serializers.ModelSerializer):
         value = (value or '').strip()
         if not value:
             raise serializers.ValidationError('Template name is required.')
+        from .label_system import SYSTEM_NAME
+        if value.lower() == SYSTEM_NAME.lower() and not (self.instance and self.instance.is_system_default):
+            raise serializers.ValidationError(f'“{SYSTEM_NAME}” is reserved for the locked system template. Choose another name.')
         qs = LabelTemplate.objects.filter(name__iexact=value)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
@@ -186,8 +199,14 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(version=1, updated_by_name=_actor(self.request), preset_key='')
 
+    @staticmethod
+    def _locked_response():
+        return Response({'detail': LOCKED_MESSAGE, 'locked': True}, status=status.HTTP_403_FORBIDDEN)
+
     def update(self, request, *args, **kwargs):
         tpl = self.get_object()
+        if is_locked(tpl):
+            return self._locked_response()
         expected = request.data.get('expected_version')
         if expected is not None and str(expected) != str(tpl.version):
             return Response({
@@ -208,6 +227,8 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
 
     def destroy(self, request, *args, **kwargs):
         tpl = self.get_object()
+        if is_locked(tpl):
+            return self._locked_response()
         if tpl.is_default:
             return Response({'detail': 'Make another template the default before deleting this one.'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -228,12 +249,17 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
             name=name, description=src.description, printer_type=src.printer_type,
             width_mm=src.width_mm, height_mm=src.height_mm, layout=copy.deepcopy(src.layout),
             preset_key=src.preset_key, label_type=src.label_type, updated_by_name=_actor(request),
-        )
+        )  # an ordinary, editable copy: never system / locked / default
         return Response(self.get_serializer(clone).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'], url_path='set-default')
     def set_default(self, request, pk=None):
         tpl = self.get_object()
+        system = LabelTemplate.objects.filter(is_system_default=True).first()
+        if system and system.pk != tpl.pk:
+            return Response({'detail': f'“{system.name}” is the permanent default label and can’t be un-starred. '
+                                       'Pick another template in the print screen when you need it.', 'locked': True},
+                            status=status.HTTP_400_BAD_REQUEST)
         tpl.is_default = True
         tpl.save()  # also un-hides it (LabelTemplate.save)
         return Response(self.get_serializer(tpl).data)
@@ -246,6 +272,8 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
         raw = request.data.get('is_hidden')
         if not isinstance(raw, bool):
             return Response({'detail': 'is_hidden must be true or false.'}, status=status.HTTP_400_BAD_REQUEST)
+        if raw and is_locked(tpl):
+            return self._locked_response()
         if raw and tpl.is_default:
             return Response({'detail': 'The default template is always shown. Make another template the default first.'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -256,6 +284,8 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='restore-default')
     def restore_default(self, request, pk=None):
         tpl = self.get_object()
+        if is_locked(tpl):
+            return Response(self.get_serializer(ensure_system_template()).data)  # already the spec; heals drift
         spec = preset_spec(tpl.preset_key)
         if not spec:
             return Response({'detail': 'This template was not created from a starter preset, so it has no default to restore. Use Versions to roll back instead.'},
@@ -282,6 +312,8 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='restore-version')
     def restore_version(self, request, pk=None):
         tpl = self.get_object()
+        if is_locked(tpl):
+            return self._locked_response()
         v = tpl.versions.filter(version=request.data.get('version')).first()
         if not v:
             return Response({'detail': 'That version no longer exists.'}, status=status.HTTP_404_NOT_FOUND)
@@ -316,11 +348,12 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def presets(self, request):
         return Response([{k: p[k] for k in ('preset_key', 'name', 'description', 'printer_type', 'width_mm', 'height_mm', 'label_type')}
-                         for p in PRESETS])
+                         for p in [system_spec(), *PRESETS]])
 
     @action(detail=False, methods=['post'], url_path='from-preset')
     def from_preset(self, request):
-        spec = preset_spec(request.data.get('preset_key'))
+        key = request.data.get('preset_key')
+        spec = system_spec() if key == SYSTEM_PRESET_KEY else preset_spec(key)
         if not spec:
             return Response({'detail': 'Unknown preset.'}, status=status.HTTP_400_BAD_REQUEST)
         base = (request.data.get('name') or spec['name']).strip()[:120]
@@ -340,7 +373,10 @@ class LabelPrintSettingsSerializer(serializers.ModelSerializer):
             'thermal_printer_name', 'a4_printer_name', 'h_offset_mm', 'v_offset_mm',
             'print_scale_percent', 'default_copies', 'printer_dpi', 'unique_label_series', 'legacy_migrated', 'updated_at',
         )
-        read_only_fields = ('legacy_migrated', 'updated_at')
+        # The workflows are pinned to the locked "Optical Barcode" system template
+        # (label_system.ensure_system_template); another template is picked per print.
+        read_only_fields = ('legacy_migrated', 'updated_at',
+                            'inventory_template', 'purchase_template', 'barcode_printing_template')
 
     def _range(self, v, lo, hi, label):
         if v is not None and not (lo <= float(v) <= hi):
@@ -373,6 +409,7 @@ class LabelPrintSettingsView(APIView):
         return Response(LabelPrintSettingsSerializer(LabelPrintSettings.load()).data)
 
     def put(self, request):
+        ensure_seeded()
         obj = LabelPrintSettings.load()
         ser = LabelPrintSettingsSerializer(obj, data=request.data, partial=True)
         ser.is_valid(raise_exception=True)

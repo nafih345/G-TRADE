@@ -15,6 +15,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
+from .naming import fallback_product_name
 from .barcode_utils import BarcodeConfigError, peek_product_barcodes, reserve_product_barcodes
 from .models import (
     BarcodeHistory, BulkSaveReceipt, Product, ProductBarcode, ProductVariantGroup,
@@ -257,8 +258,11 @@ def _validate(payload):
             suffix = ' / '.join(attrs.values())
             row['name'] = f"{group['name'] or existing_group.name} {suffix}".strip()[:255]
         if not row['name']:
-            # Variants need their parent's name; never save "Black / S" as a product of its own.
-            err['name'] = 'Enter the Product Name (above) or a name for this row.' if attrs else 'Product name is required.'
+            # Product Name is optional: name the row from what was entered ("Ray-Ban RB3025
+            # Black / M", "Frames Black / M") — never a bare "Black / S".
+            row['name'] = fallback_product_name(
+                brand=row['brand_name'], model_no=row['model_number'], category=row['category_name'],
+                sub_category=row['sub_category'], attributes=list(attrs.values()), sku=row['sku'])
         if row['mrp'] and row['sales_price'] and row['sales_price'] > row['mrp']:
             err['sales_price'] = 'Sales price cannot be more than MRP.'
         if row['id'] and context == CONTEXT_INVENTORY and row['opening_stock']:

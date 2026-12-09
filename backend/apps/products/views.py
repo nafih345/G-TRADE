@@ -92,6 +92,8 @@ class ProductSerializer(ModelSerializer):
         extra_kwargs = {
             'variant_group': {'required': False},
             'variant_key': {'required': False},
+            # Product Name is optional on the forms; validate() fills a blank one (naming.py).
+            'name': {'required': False, 'allow_blank': True},
         }
 
     def _extra_value(self, obj, *keys):
@@ -227,6 +229,20 @@ class ProductSerializer(ModelSerializer):
         # primary / secondary / printed label codes.
         attrs = super().validate(attrs)
         inst = self.instance
+        # Blank Product Name (a new product without one, or an edit that clears it): the column
+        # stays required, so name it from brand / model / category / colour / size.
+        if (inst is None or 'name' in attrs) and not str(attrs.get('name') or '').strip():
+            from .naming import fallback_name_from_payload
+            src = getattr(self, 'initial_data', None) or {}
+            raw = src.dict() if hasattr(src, 'dict') else dict(src)  # QueryDict from a multipart form
+            if inst is not None:
+                raw.setdefault('brand_name', inst.brand_name)
+                raw.setdefault('category_name', inst.category_name)
+                raw.setdefault('sku', inst.sku)
+            attrs['name'] = fallback_name_from_payload(raw)
+        else:
+            if 'name' in attrs:
+                attrs['name'] = str(attrs['name']).strip()
         primary = attrs['barcode'] if 'barcode' in attrs else getattr(inst, 'barcode', None)
         secondary = attrs['secondary_barcode'] if 'secondary_barcode' in attrs else getattr(inst, 'secondary_barcode', None)
         errors = {}

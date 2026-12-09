@@ -120,7 +120,7 @@ function FieldSelect({ label, value, onChange, allowedFields, includeNone }) {
   );
 }
 
-function LabelSettings({ template, onTemplate, onResize }) {
+function LabelSettings({ template, onTemplate, onResize, locked = false }) {
   const isA4 = template.printer_type === 'a4';
   const L = template.layout;
   const sheetMode = printsAsSheet(template); // Multi-Label Sheet (A4 Grid)
@@ -134,10 +134,15 @@ function LabelSettings({ template, onTemplate, onResize }) {
   return (
     <Stack spacing={1.5}>
       <H>Label</H>
-      <TextField size="small" label="Template name" value={template.name} onChange={(e) => onTemplate((t) => ({ ...t, name: e.target.value }), 'name')} />
-      <TextField size="small" label="Description (optional)" value={template.description || ''} onChange={(e) => onTemplate((t) => ({ ...t, description: e.target.value }), 'desc')} />
+      {locked && (
+        <Typography variant="caption" color="text.secondary" data-testid="locked-label-settings">
+          🔒 Locked system template — name, size and sheet layout are fixed. Use “Save as New” to change them on your own copy.
+        </Typography>
+      )}
+      <TextField size="small" label="Template name" value={template.name} disabled={locked} InputProps={{ readOnly: locked }} onChange={(e) => onTemplate((t) => ({ ...t, name: e.target.value }), 'name')} />
+      <TextField size="small" label="Description (optional)" value={template.description || ''} disabled={locked} onChange={(e) => onTemplate((t) => ({ ...t, description: e.target.value }), 'desc')} />
       <TextField
-        select size="small" label="Barcode type" value={template.label_type || 'standard'}
+        select size="small" label="Barcode type" value={template.label_type || 'standard'} disabled={locked}
         onChange={(e) => onTemplate((t) => ({ ...t, label_type: e.target.value }))}
         inputProps={{ 'data-testid': 'label-type-select' }}
         helperText={template.label_type === 'jewellery' ? 'Print dialogs offer “Past Used Sheet” (start row & side) for this label.' : undefined}
@@ -145,7 +150,7 @@ function LabelSettings({ template, onTemplate, onResize }) {
         {LABEL_TYPES.map((x) => <MenuItem key={x.id} value={x.id}>{x.label}</MenuItem>)}
       </TextField>
       <ToggleButtonGroup
-        exclusive size="small" fullWidth value={template.printer_type}
+        exclusive size="small" fullWidth value={template.printer_type} disabled={locked}
         onChange={(e, v) => {
           if (!v) return;
           onTemplate((t) => ({
@@ -160,7 +165,7 @@ function LabelSettings({ template, onTemplate, onResize }) {
 
       {!isA4 ? (
         <TextField
-          select size="small" label="Common sizes" value={THERMAL_PRESET_SIZES.some((p) => `${p.w}x${p.h}` === sizeKey) ? sizeKey : 'custom'}
+          select size="small" label="Common sizes" disabled={locked} value={THERMAL_PRESET_SIZES.some((p) => `${p.w}x${p.h}` === sizeKey) ? sizeKey : 'custom'}
           onChange={(e) => { const p = THERMAL_PRESET_SIZES.find((x) => `${x.w}x${x.h}` === e.target.value); if (p) onResize(p.w, p.h, scaleWithSize); }}
         >
           {THERMAL_PRESET_SIZES.map((p) => <MenuItem key={`${p.w}x${p.h}`} value={`${p.w}x${p.h}`}>{p.w} × {p.h} mm</MenuItem>)}
@@ -168,7 +173,7 @@ function LabelSettings({ template, onTemplate, onResize }) {
         </TextField>
       ) : (
         <TextField
-          select size="small" label="Sheet presets" value={A4_SHEET_PRESETS.find((p) => p.w === template.width_mm && p.h === template.height_mm && p.sheet.cols === sheet.cols && p.sheet.rows === sheet.rows)?.id || 'custom'}
+          select size="small" label="Sheet presets" disabled={locked} value={A4_SHEET_PRESETS.find((p) => p.w === template.width_mm && p.h === template.height_mm && p.sheet.cols === sheet.cols && p.sheet.rows === sheet.rows)?.id || 'custom'}
           onChange={(e) => {
             const p = A4_SHEET_PRESETS.find((x) => x.id === e.target.value);
             if (!p) return;
@@ -181,16 +186,16 @@ function LabelSettings({ template, onTemplate, onResize }) {
         </TextField>
       )}
       <Row>
-        <NumField label="Width" unit="mm" value={template.width_mm} min={10} max={200} onChange={(v) => onResize(v, template.height_mm, scaleWithSize)} />
-        <NumField label="Height" unit="mm" value={template.height_mm} min={5} max={300} onChange={(v) => onResize(template.width_mm, v, scaleWithSize)} />
+        <NumField label="Width" unit="mm" value={template.width_mm} min={10} max={200} disabled={locked} onChange={(v) => onResize(v, template.height_mm, scaleWithSize)} />
+        <NumField label="Height" unit="mm" value={template.height_mm} min={5} max={300} disabled={locked} onChange={(v) => onResize(template.width_mm, v, scaleWithSize)} />
       </Row>
-      <FormControlLabel control={<Checkbox size="small" checked={scaleWithSize} onChange={(e) => setScaleWithSize(e.target.checked)} />} label={<Typography variant="body2">Scale elements when the size changes</Typography>} />
+      <FormControlLabel disabled={locked} control={<Checkbox size="small" checked={scaleWithSize} onChange={(e) => setScaleWithSize(e.target.checked)} />} label={<Typography variant="body2">Scale elements when the size changes</Typography>} />
       <Row>
-        <NumField label="Safe margin" unit="mm" value={L.paddingMm} min={0} max={10} onChange={(v) => setLayout({ paddingMm: v })} helperText="Red dashed guide" />
+        <NumField label="Safe margin" unit="mm" value={L.paddingMm} min={0} max={10} disabled={locked} onChange={(v) => setLayout({ paddingMm: v })} helperText="Red dashed guide" />
         {!isA4 && <NumField label="Gap between labels" unit="mm" value={L.gapMm} min={0} max={30} onChange={(v) => setLayout({ gapMm: v })} helperText="Die-cut liner gap" />}
       </Row>
       <H>Print layout</H>
-      <TextField select size="small" label="Print Layout Mode" value={printMode(template)}
+      <TextField select size="small" label="Print Layout Mode" value={printMode(template)} disabled={locked}
         onChange={(e) => onTemplate((t) => {
           const { mode, ...pageGrid } = t.layout.pageGrid || {};
           return { ...t, layout: { ...t.layout, printMode: e.target.value, ...(t.layout.pageGrid ? { pageGrid } : {}) } };
@@ -206,16 +211,16 @@ function LabelSettings({ template, onTemplate, onResize }) {
         <>
           <H>A4 sheet layout</H>
           <Row>
-            <NumField label="Columns" value={sheet.cols} min={1} max={20} step={1} onChange={(v) => setSheet({ cols: Math.round(v) })} />
-            <NumField label="Rows" value={sheet.rows} min={1} max={60} step={1} onChange={(v) => setSheet({ rows: Math.round(v) })} />
+            <NumField disabled={locked} label="Columns" value={sheet.cols} min={1} max={20} step={1} onChange={(v) => setSheet({ cols: Math.round(v) })} />
+            <NumField disabled={locked} label="Rows" value={sheet.rows} min={1} max={60} step={1} onChange={(v) => setSheet({ rows: Math.round(v) })} />
           </Row>
           <Row>
-            <NumField label="Top margin" unit="mm" value={sheet.marginTopMm} min={0} max={290} onChange={(v) => setSheet({ marginTopMm: v })} />
-            <NumField label="Left margin" unit="mm" value={sheet.marginLeftMm} min={0} max={200} onChange={(v) => setSheet({ marginLeftMm: v })} />
+            <NumField disabled={locked} label="Top margin" unit="mm" value={sheet.marginTopMm} min={0} max={290} onChange={(v) => setSheet({ marginTopMm: v })} />
+            <NumField disabled={locked} label="Left margin" unit="mm" value={sheet.marginLeftMm} min={0} max={200} onChange={(v) => setSheet({ marginLeftMm: v })} />
           </Row>
           <Row>
-            <NumField label="Column gap" unit="mm" value={sheet.colGapMm} min={0} max={40} onChange={(v) => setSheet({ colGapMm: v })} />
-            <NumField label="Row gap" unit="mm" value={sheet.rowGapMm} min={0} max={40} onChange={(v) => setSheet({ rowGapMm: v })} />
+            <NumField disabled={locked} label="Column gap" unit="mm" value={sheet.colGapMm} min={0} max={40} onChange={(v) => setSheet({ colGapMm: v })} />
+            <NumField disabled={locked} label="Row gap" unit="mm" value={sheet.rowGapMm} min={0} max={40} onChange={(v) => setSheet({ rowGapMm: v })} />
           </Row>
           <Typography variant="caption" color={usage.usedW > 210.5 || usage.usedH > 297.5 ? 'error' : 'text.secondary'}>
             {usage.perSheet} labels per sheet · uses {r2(usage.usedW)} × {r2(usage.usedH)} mm of 210 × 297 mm
@@ -294,10 +299,10 @@ function BarcodeSizing({ el, template, setBarcode, dpi, previewData }) {
   );
 }
 
-export default function PropertiesPanel({ template, selection, onTemplate, onElement, onResize, onAlign, onDelete, allowedFields, dpi = 0, previewData }) {
+export default function PropertiesPanel({ template, selection, onTemplate, onElement, onResize, onAlign, onDelete, allowedFields, dpi = 0, previewData, locked = false }) {
   if (!template) return null;
   const selected = (template.layout.elements || []).filter((e) => selection.includes(e.id));
-  if (selected.length === 0) return <LabelSettings template={template} onTemplate={onTemplate} onResize={onResize} />;
+  if (selected.length === 0) return <LabelSettings template={template} onTemplate={onTemplate} onResize={onResize} locked={locked} />;
 
   const alignBar = (
     <Stack direction="row" spacing={0.25} flexWrap="wrap">

@@ -376,7 +376,7 @@ export function BulkAddDialog({ open, products, onClose, onAdd, priceFor, canEdi
             <TableHead>
               <TableRow>
                 <TableCell padding="checkbox" sx={BULK_HEAD_SX} />
-                <TableCell sx={BULK_HEAD_SX}>Tag / Code</TableCell>
+                <TableCell sx={BULK_HEAD_SX}>Barcode</TableCell>
                 <TableCell sx={BULK_HEAD_SX}>Product</TableCell>
                 <TableCell sx={BULK_HEAD_SX}>Brand</TableCell>
                 <TableCell sx={BULK_HEAD_SX}>Model No</TableCell>
@@ -409,10 +409,10 @@ export function BulkAddDialog({ open, products, onClose, onAdd, priceFor, canEdi
                     <TableCell padding="checkbox">
                       <Checkbox size="small" checked={isSel} onChange={() => toggle(p)} disabled={out && !isSel} inputProps={{ 'data-nav-stop': '', 'aria-label': `Select ${p.name}` }} />
                     </TableCell>
-                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700 }}>{dash(p.barcode) || dash(p.code)}</TableCell>
+                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700 }}>{dash(p.barcode) || '-'}</TableCell>
                     <TableCell onClick={() => !out && toggle(p)} sx={{ cursor: out ? 'default' : 'pointer', minWidth: 180 }}>
                       <Typography variant="body2" fontWeight={700} sx={{ fontSize: '0.8rem' }}>{p.name}</Typography>
-                      {dash(p.code) && dash(p.barcode) && <Typography variant="caption" color="text.secondary">{p.code}</Typography>}
+                      {dash(p.code) && <Typography variant="caption" color="text.secondary">{p.code}</Typography>}
                     </TableCell>
                     <TableCell>{dash(p.brand)}</TableCell>
                     <TableCell>{dash(p.modelNo)}</TableCell>

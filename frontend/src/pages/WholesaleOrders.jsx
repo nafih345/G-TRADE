@@ -502,7 +502,7 @@ export default function WholesaleOrders({ kind = 'order' }) {
                 <Table size="small" stickyHeader>
                   <TableHead>
                     <TableRow>
-                      {['Tag Code', 'Description', 'Brand', 'Model', 'Color', 'Size', 'Available', 'Qty', ''].map(h => (
+                      {['Barcode', 'Description', 'Brand', 'Model', 'Color', 'Size', 'Available', 'Qty', ''].map(h => (
                         <TableCell key={h} sx={HEAD_SX} align={['Available', 'Qty'].includes(h) ? 'right' : 'left'}>{h}</TableCell>
                       ))}
                     </TableRow>
@@ -518,7 +518,7 @@ export default function WholesaleOrders({ kind = 'order' }) {
                       const free = avail(p) - (inOrder[p.id] || 0);
                       return (
                         <TableRow key={p.id} hover>
-                          <TableCell sx={{ ...CELL_SX, fontFamily: 'monospace' }}>{p.barcode || p.code || '—'}</TableCell>
+                          <TableCell sx={{ ...CELL_SX, fontFamily: 'monospace' }}>{dash(p.barcode)}</TableCell>
                           <TableCell sx={{ ...CELL_SX, fontWeight: 700, maxWidth: 200 }}>{p.name}</TableCell>
                           <TableCell sx={CELL_SX}>{dash(p.brand)}</TableCell>
                           <TableCell sx={CELL_SX}>{dash(p.modelNo)}</TableCell>
@@ -581,7 +581,7 @@ export default function WholesaleOrders({ kind = 'order' }) {
                           <TableCell sx={{ ...CELL_SX, maxWidth: 220 }}>
                             <Typography variant="body2" fontWeight={800} sx={{ lineHeight: 1.2 }}>{l.name}</Typography>
                             <Typography variant="caption" color="text.secondary">
-                              {[l.barcode || l.code, l.brand, l.modelNo, l.color, l.size].filter(v => v && v !== '—').join(' · ')}
+                              {[l.barcode, l.brand, l.modelNo, l.color, l.size].filter(v => v && v !== '—').join(' · ')}
                             </Typography>
                           </TableCell>
                           <TableCell sx={{ ...CELL_SX, fontWeight: 800, color: short ? '#b45309' : 'text.secondary' }} align="right" title={short ? 'More than is free to sell right now' : ''}>{free ?? '—'}</TableCell>

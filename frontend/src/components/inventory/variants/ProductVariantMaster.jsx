@@ -44,6 +44,12 @@ import {
 } from '../productAttributeOptions';
 import { loadBackendMaster, backendMaster, localMaster } from '../optionMasters';
 import { AttributeField } from '../ProductMasterDialog';
+import BrandHSNSelector from '../hsn/BrandHSNSelector';
+import FieldLayoutMenu from '../FieldLayoutMenu';
+import {
+  DIALOG_CATALOG, GRID_BASE_CATALOG, GRID_TO_DIALOG, SCREEN_KEYS, VARIANT_HEADER_CATALOG, gridCatalog, savedResolved, syncFromOther, useFieldLayout
+} from '../fieldLayout';
+import { fallbackProductName } from '../../../utils/productFallbackName';
 import BarcodePrintDialog from '../BarcodePrintDialog';
 import ConfirmActionDialog from '../../common/ConfirmActionDialog';
 import { notify } from '../../../utils/notify';
@@ -63,17 +69,22 @@ const BRAND_API = '/api/masters/brands/';
 const UNIT_API = '/api/masters/units/';
 const COLVIS_KEY = 'variantMaster_colVis';
 const DRAFT_KEY = (ctx) => `variantMaster_draft_${ctx}`;
+// Compact Customize Fields / Columns buttons (small text + icon, outlined so they're easy to spot).
+const COMPACT_BTN = {
+  minWidth: 0, px: 0.75, py: 0.15, fontSize: '0.7rem', fontWeight: 700, lineHeight: 1.4,
+  whiteSpace: 'nowrap', textTransform: 'none', '& .MuiButton-startIcon': { mr: 0.4 },
+};
 const DRY_RUN_MAX_ROWS = 2000;
 const TAX_DEFAULTS = [0, 5, 12, 18, 28];
 
-const OPTIONAL_COLUMNS = [
-  ['long_name', 'Long Name'], ['category', 'Category'], ['sub_category', 'Subcategory'], ['group', 'Group'],
-  ['brand', 'Brand'], ['model_number', 'Model No.'], ['hsn_code', 'HSN'], ['cost_price', 'Cost Price'],
-  ['mrp', 'MRP'], ['tax_percent', 'Tax %'], ['barcode', 'Barcode'], ['stock', 'Stock'],
-];
-const DEFAULT_COLVIS = {
-  long_name: false, category: true, sub_category: true, group: true, brand: true, model_number: true,
-  hsn_code: false, cost_price: true, mrp: true, tax_percent: true, barcode: true, stock: true,
+// Before the Columns panel could reorder, only visibility was saved (variantMaster_colVis). The
+// first time a user opens the grid with the new layout, their old ticks carry over.
+const legacyGridLayout = () => {
+  const saved = readJson(COLVIS_KEY, null);
+  if (!saved || typeof saved !== 'object') return null;
+  const vis = { ...saved, ...(saved._v >= 2 ? {} : { sub_category: true, group: true }) };
+  const keys = GRID_BASE_CATALOG.map(f => f.key);
+  return { order: keys, hidden: keys.filter(k => vis[k] === false), shown: keys.filter(k => vis[k] === true) };
 };
 
 const blankParent = () => ({
@@ -127,12 +138,6 @@ export default function ProductVariantMaster({
   const [selected, setSelected] = useState(() => new Set());
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState(null);
-  const [colVis, setColVis] = useState(() => {
-    const saved = readJson(COLVIS_KEY, {});
-    // v2: Subcategory / Group became default columns (cascading row dropdowns); turn them on once.
-    const migrated = saved._v >= 2 ? saved : { ...saved, sub_category: true, group: true };
-    return { ...DEFAULT_COLVIS, ...migrated, _v: 2 };
-  });
   const [serverErrors, setServerErrors] = useState({});
   const [groupErrors, setGroupErrors] = useState({});
   const [skuPreview, setSkuPreview] = useState({});
@@ -370,31 +375,55 @@ export default function ProductVariantMaster({
     return linked.length ? Array.from(new Set([...linked, ...all])) : all;
   }, [linkedFor, parent.category, hierarchy]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Columns panel: which grid columns show and in what order (= Enter / arrow-key order).
+  // Saved per tenant + user; attribute columns (Colour, Size, …) take part too.
+  const gridFieldCatalog = useMemo(() => gridCatalog(attrKeys.map(k => ({ key: `attr:${k}`, label: attributeMeta(k).label || titleCase(k) })))
+    .map(f => (f.key === 'qty' ? { ...f, label: isPurchase ? 'Purchase Qty' : 'Opening Qty' } : f)), [attrKeys, isPurchase]);
+  const gridLayout = useFieldLayout(SCREEN_KEYS.grid, gridFieldCatalog, { initial: legacyGridLayout });
+  const colVis = useMemo(() => Object.fromEntries(gridLayout.fields.map(f => [f.key, f.visible])), [gridLayout.fields]);
+  // Product information fields: which show and in what order (Purchase Details stay fixed).
+  const headerLayout = useFieldLayout(SCREEN_KEYS.variantHeader, VARIANT_HEADER_CATALOG);
+  const [headerMenu, setHeaderMenu] = useState(null);
+
+  // Product Name is optional: a row without one (and no Product Name above) is saved as
+  // "Brand Model Colour / Size" — the same rule the server applies.
+  const rowAutoName = useCallback((r) => {
+    const { parent: p, attrKeys: order } = cascadeRef.current;
+    return fallbackProductName({
+      brand: r.brand || p.brand, modelNo: r.model_number || p.model_number, category: r.category || p.category,
+      subCategory: r.sub_category || p.sub_category, attributes: order.map(k => r.attributes?.[k]), sku: r.sku,
+    });
+  }, []);
+
   const columns = useMemo(() => {
     const parentName = parent.name.trim();
     const cols = [
-      { key: 'name', label: 'Product Name', width: 210, readOnly: purchaseLocked, placeholder: (r) => (parentName ? `${parentName} ${variantLabel(r.attributes, attrKeys)}`.trim() : '') },
-      colVis.long_name && { key: 'long_name', label: 'Long Name', width: 170, readOnly: purchaseLocked },
-      colVis.category && { key: 'category', label: 'Category', width: 120, readOnly: purchaseLocked, placeholder: () => parent.category, options: () => [{ items: categoryOptions }] },
-      colVis.sub_category && { key: 'sub_category', label: 'Subcategory', width: 120, readOnly: purchaseLocked, placeholder: () => parent.sub_category, options: cascadeOptions('sub_category', subCategoryOptions) },
-      colVis.group && { key: 'group', label: 'Group', width: 120, readOnly: purchaseLocked, placeholder: () => parent.group, options: cascadeOptions('group', groupOptions) },
-      colVis.brand && { key: 'brand', label: 'Brand', width: 110, readOnly: purchaseLocked, placeholder: () => parent.brand, options: cascadeOptions('brand', brandOptions) },
-      colVis.model_number && { key: 'model_number', label: 'Model No.', width: 110, readOnly: purchaseLocked, placeholder: () => parent.model_number, options: cascadeOptions('model_number', modelNumberOptions) },
-      ...attrKeys.map(k => ({ key: `attr:${k}`, attr: k, label: attributeMeta(k).label || titleCase(k), width: 100, readOnly: purchaseLocked, options: attrColumnOptions(k) })),
+      { key: 'name', label: 'Product Name', width: 210, readOnly: purchaseLocked, placeholder: (r) => (parentName ? `${parentName} ${variantLabel(r.attributes, attrKeys)}`.trim() : (r.id ? '' : rowAutoName(r))) },
+      { key: 'long_name', label: 'Long Name', width: 170, readOnly: purchaseLocked },
+      { key: 'category', label: 'Category', width: 120, readOnly: purchaseLocked, placeholder: () => parent.category, options: () => [{ items: categoryOptions }] },
+      { key: 'sub_category', label: 'Subcategory', width: 120, readOnly: purchaseLocked, placeholder: () => parent.sub_category, options: cascadeOptions('sub_category', subCategoryOptions) },
+      { key: 'group', label: 'Group', width: 120, readOnly: purchaseLocked, placeholder: () => parent.group, options: cascadeOptions('group', groupOptions) },
+      { key: 'brand', label: 'Brand', width: 110, readOnly: purchaseLocked, placeholder: () => parent.brand, options: cascadeOptions('brand', brandOptions) },
+      { key: 'model_number', label: 'Model No.', width: 110, readOnly: purchaseLocked, placeholder: () => parent.model_number, options: cascadeOptions('model_number', modelNumberOptions) },
+      // Every attribute column on offer (the product's axes + Colour / Size / Material / Shape /
+      // Gender); the layout below decides which show. Typing in one sets that row attribute.
+      ...gridFieldCatalog.filter(f => f.key.startsWith('attr:')).map(f => f.key.slice(5)).map(k => ({ key: `attr:${k}`, attr: k, label: attributeMeta(k).label || titleCase(k), width: 100, readOnly: purchaseLocked, options: attrColumnOptions(k) })),
       isPurchase
-        ? { key: 'quantity', label: 'Purchase Qty', width: 90, numeric: true, align: 'right' }
-        : { key: 'opening_stock', label: 'Opening Qty', width: 90, numeric: true, align: 'right', readOnly: (r) => Boolean(r.id) },
-      colVis.cost_price && { key: 'cost_price', label: isPurchase ? 'Cost Price' : 'Cost Price', width: 90, numeric: true, align: 'right' },
-      colVis.mrp && { key: 'mrp', label: 'MRP', width: 90, numeric: true, align: 'right' },
+        ? { key: 'quantity', layoutKey: 'qty', label: 'Purchase Qty', width: 90, numeric: true, align: 'right' }
+        : { key: 'opening_stock', layoutKey: 'qty', label: 'Opening Qty', width: 90, numeric: true, align: 'right', readOnly: (r) => Boolean(r.id) },
+      { key: 'cost_price', label: isPurchase ? 'Cost Price' : 'Cost Price', width: 90, numeric: true, align: 'right' },
+      { key: 'mrp', label: 'MRP', width: 90, numeric: true, align: 'right' },
       { key: 'sales_price', label: 'Sales Price', width: 95, numeric: true, align: 'right' },
-      colVis.tax_percent && { key: 'tax_percent', label: 'Tax %', width: 70, numeric: true, align: 'right', readOnly: purchaseLocked, placeholder: () => (parent.tax_percent === '' ? '' : String(parent.tax_percent)), options: () => [{ items: taxOptions.map(String) }] },
-      colVis.hsn_code && { key: 'hsn_code', label: 'HSN', width: 95, readOnly: purchaseLocked, placeholder: () => parent.hsn_code },
+      { key: 'tax_percent', label: 'Tax %', width: 70, numeric: true, align: 'right', readOnly: purchaseLocked, placeholder: () => (parent.tax_percent === '' ? '' : String(parent.tax_percent)), options: () => [{ items: taxOptions.map(String) }] },
+      { key: 'hsn_code', label: 'HSN', width: 95, readOnly: purchaseLocked, placeholder: () => parent.hsn_code },
       { key: 'sku', label: 'SKU', width: 160, readOnly: purchaseLocked, placeholder: (r) => skuPreview[r._rid] || (baseSku ? buildVariantSku(baseSku, r.attributes, attrKeys) : 'auto') },
-      colVis.barcode && { key: 'barcode', label: 'Barcode', width: 140, readOnly: purchaseLocked, placeholder: (r) => (autoBarcode ? (barcodePreview[r._rid] ? `${barcodePreview[r._rid]} (on save)` : 'auto') : '') },
-      colVis.stock && { key: 'stock', label: 'Stock', width: 70, align: 'right', display: (r) => (r.id ? (r.stock ?? 0) : '—') },
+      { key: 'barcode', label: 'Barcode', width: 140, readOnly: purchaseLocked, placeholder: (r) => (autoBarcode ? (barcodePreview[r._rid] ? `${barcodePreview[r._rid]} (on save)` : 'auto') : '') },
+      { key: 'stock', label: 'Stock', width: 70, align: 'right', display: (r) => (r.id ? (r.stock ?? 0) : '—') },
     ];
-    return cols.filter(Boolean);
-  }, [parent, attrKeys, colVis, isPurchase, purchaseLocked, skuPreview, barcodePreview, baseSku, autoBarcode,
+    // Show only ticked columns, in the user's order.
+    const byKey = new Map(cols.map(c => [c.layoutKey || c.key, c]));
+    return gridLayout.fields.filter(f => f.visible && byKey.has(f.key)).map(f => byKey.get(f.key));
+  }, [parent, attrKeys, gridFieldCatalog, gridLayout.fields, rowAutoName, isPurchase, purchaseLocked, skuPreview, barcodePreview, baseSku, autoBarcode,
     categoryOptions, subCategoryOptions, groupOptions, brandOptions, modelNumberOptions, cascadeOptions, attrColumnOptions, taxOptions]);
 
   // ------------------------------------------------------------------ row editing
@@ -520,7 +549,6 @@ export default function ProductVariantMaster({
     let combos = cartesian(axes);
     if (!combos.length) {
       // No attribute values: "Add multiple times" still repeats the product itself.
-      if (!parent.name.trim()) { notify('Enter the Product Name or pick at least one attribute value first.', 'warning'); return; }
       combos = [{}];
     }
     const extra = isPurchase ? {} : { opening_stock: defaults.opening_stock };
@@ -575,6 +603,38 @@ export default function ProductVariantMaster({
   };
 
   const setParentField = (field) => (value) => { followParent(field, value); setParent(p => ({ ...p, [field]: value })); setGroupErrors(g => ({ ...g, [field]: undefined })); setDirty(true); };
+
+  // Brand → HSN (see hsn/BrandHSNSelector): a committed brand fills the brand's HSN code + Tax %
+  // or offers its patterns. A brand set by loading a group / draft / template counts as already
+  // committed, so walking through it doesn't replace the loaded HSN; only a typed or picked
+  // brand that differs triggers the lookup.
+  const [brandCommit, setBrandCommit] = useState(null);
+  const committedBrandRef = useRef('');
+  const brandTypedRef = useRef(false);
+  useEffect(() => {
+    const key = String(parent.brand || '').trim().toLowerCase();
+    if (!brandTypedRef.current || !key) committedBrandRef.current = key;
+    brandTypedRef.current = false;
+  }, [parent.brand]);
+  const setBrandTyped = (value) => { brandTypedRef.current = true; setParentField('brand')(value); };
+  const brandIdOf = (name) => {
+    const key = String(name || '').trim().toLowerCase();
+    const hit = key && Object.keys(brandRecords).find(n => n.toLowerCase() === key);
+    return hit ? brandRecords[hit] : undefined;
+  };
+  const commitBrand = (name) => {
+    const clean = String(name || '').trim();
+    const key = clean.toLowerCase();
+    if (!key || key === committedBrandRef.current) return;
+    committedBrandRef.current = key;
+    setBrandCommit(prev => ({ name: clean, id: brandIdOf(clean), seq: (prev?.seq || 0) + 1 }));
+  };
+  const setTaxFromHsn = (rate) => {
+    const r = Number(rate);
+    if (!Number.isFinite(r)) return;
+    setTaxOptions(prev => (prev.includes(r) ? prev : [...prev, r].sort((a, b) => a - b)));
+    setParentField('tax_percent')(r);
+  };
   const setDefault = (field) => (value) => setDefaults(d => ({ ...d, [field]: value }));
 
   // ------------------------------------------------------------------ payload / save
@@ -583,6 +643,8 @@ export default function ProductVariantMaster({
 
   const payloadRow = (r) => {
     const p = rowToPayload(r);
+    // Blank name with no Product Name above: send the auto name (the server would make the same one).
+    if (!p.name && !parent.name.trim() && !groupId) p.name = rowAutoName(r);
     const t = taxOf(r);
     if (!isPurchase && defaults.cost_includes_tax && p.cost_price !== '' && p.cost_price != null) p.cost_price = round2(Number(p.cost_price) / (1 + t / 100));
     if (!defaults.mrp_includes_tax && p.mrp !== '' && p.mrp != null) p.mrp = round2(Number(p.mrp) * (1 + t / 100));
@@ -809,6 +871,7 @@ export default function ProductVariantMaster({
     axes: axes.map(a => ({ key: a.key, label: a.label, values: a.values })),
     sku_rule: { base_sku: parent.base_sku },
     columns: colVis,
+    column_order: gridLayout.fields.map(f => f.key),
     defaults: { cost_includes_tax: defaults.cost_includes_tax, mrp_includes_tax: defaults.mrp_includes_tax, auto_barcode: autoBarcode },
   });
 
@@ -821,7 +884,14 @@ export default function ProductVariantMaster({
       tax_percent: c.tax_percent ?? p.tax_percent, base_sku: p.base_sku || c.sku_rule?.base_sku || '',
     }));
     if (Array.isArray(c.axes)) setAxes(c.axes.map(a => ({ key: a.key, label: a.label, values: a.values || [] })));
-    if (c.columns) setColVis(v => ({ ...v, ...c.columns }));
+    if (c.columns || Array.isArray(c.column_order)) {
+      const vis = c.columns || {};
+      const order = Array.isArray(c.column_order) ? c.column_order : [];
+      const pos = (k) => { const i = order.indexOf(k); return i < 0 ? Infinity : i; };
+      const next = gridLayout.fields.map((f, i) => ({ ...f, visible: f.locked || (typeof vis[f.key] === 'boolean' ? vis[f.key] : f.visible), _i: i }));
+      if (order.length) next.sort((a, b) => (pos(a.key) - pos(b.key)) || (a._i - b._i));
+      gridLayout.setFields(next.map(({ _i, ...f }) => f));
+    }
     if (c.defaults) {
       setDefaults(d => ({ ...d, cost_includes_tax: Boolean(c.defaults.cost_includes_tax), mrp_includes_tax: Boolean(c.defaults.mrp_includes_tax) }));
       if (typeof c.defaults.auto_barcode === 'boolean') setAutoBarcode(c.defaults.auto_barcode);
@@ -975,7 +1045,6 @@ export default function ProductVariantMaster({
     }
   };
 
-  useEffect(() => { writeJson(COLVIS_KEY, colVis); }, [colVis]);
 
   // Opened from an Excel preview's "Load into grid" (state setters are functional, so this
   // lands on top of the reset done by the open effect above).
@@ -1009,6 +1078,83 @@ export default function ProductVariantMaster({
   const hasGenerated = rows.some(r => r._generated && !r.id);
   const savedCount = rows.filter(r => r.id).length;
   const qtyRows = isPurchase ? rows.filter(r => Number(r.quantity) > 0).length : 0;
+  // Product information fields, keyed for the Customize Fields layout (order + visibility).
+  const headerFieldEls = () => ({
+    name: { grid: { xs: 12, md: 5 }, el: (
+      <><TextField
+                        inputRef={nameRef} fullWidth size="small" label="Product Name (optional) (F2)" value={parent.name}
+                        onChange={(e) => setParentField('name')(e.target.value)}
+                        error={Boolean(groupErrors.name)} helperText={groupErrors.name}
+                        inputProps={{ style: { fontWeight: 800 } }}
+                      /></>
+    ) },
+    find: { grid: { xs: 12, md: 4 }, el: (
+      <><Autocomplete
+                        size="small" options={findOptions} loading={findLoading} filterOptions={(x) => x}
+                        getOptionLabel={(o) => o?.label || ''} isOptionEqualToValue={(a, b) => a.id === b.id}
+                        inputValue={findInput} onInputChange={(e, v, reason) => reason !== 'reset' && setFindInput(v)}
+                        value={null} onChange={(e, v) => pickExisting(v)}
+                        noOptionsText={findInput.trim().length < 2 ? 'Type 2+ letters, a SKU or a barcode' : 'No matching product'}
+                        renderOption={(props, o) => (
+                          <li {...props} key={`${o.type}-${o.id}`}>
+                            <Box>
+                              <Typography variant="body2" component="div" fontWeight={700}>{o.label} {o.type === 'group' && <Chip size="small" label="variants" sx={{ ml: 0.5, height: 18 }} />}</Typography>
+                              <Typography variant="caption" color="text.secondary">{o.sub}</Typography>
+                            </Box>
+                          </li>
+                        )}
+                        renderInput={(params) => (
+                          <TextField {...params} inputRef={findRef} label="Find existing product (Shift+F2)"
+                            InputProps={{ ...params.InputProps, startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
+                        )}
+                      /></>
+    ) },
+    base_sku: { grid: { xs: 6, md: 3 }, el: (
+      <><TextField fullWidth size="small" label="Base SKU" value={parent.base_sku} placeholder={baseSku || 'auto'}
+                        onChange={(e) => setParentField('base_sku')(e.target.value.toUpperCase())}
+                        error={Boolean(groupErrors.base_sku)} helperText={groupErrors.base_sku || 'Variant SKUs = Base-Attribute codes'} /></>
+    ) },
+    category: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><AttributeField label="Category" value={parent.category} onChange={setCategory} options={categoryOptions} {...masterProps(categoryMaster)} /></>
+    ) },
+    sub_category: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><AttributeField label="Subcategory" value={parent.sub_category} onChange={setParentField('sub_category')} options={headerOptions('sub_category', subCategoryOptions)} {...masterProps(subCategoryMaster)} /></>
+    ) },
+    group: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><AttributeField label="Group" value={parent.group} onChange={setParentField('group')} options={headerOptions('group', groupOptions)} {...masterProps(groupMaster)} /></>
+    ) },
+    brand: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><AttributeField label="Brand" value={parent.brand} onChange={setBrandTyped} onCommit={commitBrand} options={headerOptions('brand', brandOptions)} {...masterProps(brandMaster)} /></>
+    ) },
+    model_number: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><AttributeField label="Model Number" value={parent.model_number} onChange={setParentField('model_number')} options={headerOptions('model_number', modelNumberOptions)} {...masterProps(modelNumberMaster)} /></>
+    ) },
+    unit: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><AttributeField label="Unit" value={parent.unit} onChange={setParentField('unit')} options={unitOptions} {...masterProps(unitMaster)} /></>
+    ) },
+    hsn_code: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><BrandHSNSelector label="HSN / Tax Code" value={parent.hsn_code} onChange={setParentField('hsn_code')} onTaxChange={setTaxFromHsn}
+                        brandName={parent.brand} brandId={brandIdOf(parent.brand)}
+                        brandCommit={brandCommit} testId="pvm-hsn-input" /></>
+    ) },
+    tax_percent: { grid: { xs: 6, sm: 4, md: 2 }, el: (
+      <><TextField select fullWidth size="small" label="Tax %" value={parent.tax_percent === '' || parent.tax_percent == null ? '' : Number(parent.tax_percent)}
+                        onChange={(e) => setParentField('tax_percent')(e.target.value)} error={Boolean(groupErrors.tax_percent)}>
+                        <MenuItem value=""><em>Not set</em></MenuItem>
+                        {taxOptions.map(t => <MenuItem key={t} value={t}>{t}%</MenuItem>)}
+                      </TextField></>
+    ) },
+    description: { grid: { xs: 12, sm: 8, md: 6 }, el: (
+      <><TextField fullWidth size="small" label="Product Description" value={parent.description} onChange={(e) => setParentField('description')(e.target.value)} /></>
+    ) },
+    long_description: { grid: { xs: 8, md: 3 }, el: (
+      <><TextField fullWidth size="small" label="Long Description" value={parent.long_description} onChange={(e) => setParentField('long_description')(e.target.value)} /></>
+    ) },
+    is_active: { grid: { xs: 4, md: 1 }, el: (
+      <><FormControlLabel sx={{ m: 0 }} control={<Switch size="small" checked={parent.is_active} onChange={(e) => setParentField('is_active')(e.target.checked)} />} label={parent.is_active ? 'Active' : 'Inactive'} /></>
+    ) },
+  });
+
   const title = groupId ? `Manage Variants — ${parent.name || 'Product'}` : 'Add Multiple Items';
 
   return (
@@ -1061,63 +1207,23 @@ export default function ProductVariantMaster({
 
               <Section
                 title="Product information"
-                action={<IconButton size="small" onClick={() => setDetailsOpen(o => !o)} aria-label="Toggle product information">{detailsOpen ? <CollapseIcon /> : <ExpandIcon />}</IconButton>}
+                action={
+                  <Stack direction="row" spacing={0.5} alignItems="center">
+                    <Tooltip title="Customize Fields — show / hide Product information fields and set their order (Enter follows it)">
+                      <Button size="small" variant="outlined" startIcon={<ColumnsIcon sx={{ fontSize: '15px !important' }} />} onClick={(e) => setHeaderMenu(e.currentTarget)} data-testid="pvm-customize-header" sx={COMPACT_BTN}>Customize Fields</Button>
+                    </Tooltip>
+                    <IconButton size="small" onClick={() => setDetailsOpen(o => !o)} aria-label="Toggle product information">{detailsOpen ? <CollapseIcon /> : <ExpandIcon />}</IconButton>
+                  </Stack>
+                }
               >
                 <Collapse in={detailsOpen}>
                   <Grid container spacing={1.25}>
-                    <Grid item xs={12} md={5}>
-                      <TextField
-                        inputRef={nameRef} fullWidth size="small" label="Product Name * (F2)" value={parent.name}
-                        onChange={(e) => setParentField('name')(e.target.value)}
-                        error={Boolean(groupErrors.name)} helperText={groupErrors.name}
-                        inputProps={{ style: { fontWeight: 800 } }}
-                      />
-                    </Grid>
-                    <Grid item xs={12} md={4}>
-                      <Autocomplete
-                        size="small" options={findOptions} loading={findLoading} filterOptions={(x) => x}
-                        getOptionLabel={(o) => o?.label || ''} isOptionEqualToValue={(a, b) => a.id === b.id}
-                        inputValue={findInput} onInputChange={(e, v, reason) => reason !== 'reset' && setFindInput(v)}
-                        value={null} onChange={(e, v) => pickExisting(v)}
-                        noOptionsText={findInput.trim().length < 2 ? 'Type 2+ letters, a SKU or a barcode' : 'No matching product'}
-                        renderOption={(props, o) => (
-                          <li {...props} key={`${o.type}-${o.id}`}>
-                            <Box>
-                              <Typography variant="body2" component="div" fontWeight={700}>{o.label} {o.type === 'group' && <Chip size="small" label="variants" sx={{ ml: 0.5, height: 18 }} />}</Typography>
-                              <Typography variant="caption" color="text.secondary">{o.sub}</Typography>
-                            </Box>
-                          </li>
-                        )}
-                        renderInput={(params) => (
-                          <TextField {...params} inputRef={findRef} label="Find existing product (Shift+F2)"
-                            InputProps={{ ...params.InputProps, startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
-                        )}
-                      />
-                    </Grid>
-                    <Grid item xs={6} md={3}>
-                      <TextField fullWidth size="small" label="Base SKU" value={parent.base_sku} placeholder={baseSku || 'auto'}
-                        onChange={(e) => setParentField('base_sku')(e.target.value.toUpperCase())}
-                        error={Boolean(groupErrors.base_sku)} helperText={groupErrors.base_sku || 'Variant SKUs = Base-Attribute codes'} />
-                    </Grid>
-                    <Grid item xs={6} sm={4} md={2}><AttributeField label="Category" value={parent.category} onChange={setCategory} options={categoryOptions} {...masterProps(categoryMaster)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}><AttributeField label="Subcategory" value={parent.sub_category} onChange={setParentField('sub_category')} options={headerOptions('sub_category', subCategoryOptions)} {...masterProps(subCategoryMaster)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}><AttributeField label="Group" value={parent.group} onChange={setParentField('group')} options={headerOptions('group', groupOptions)} {...masterProps(groupMaster)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}><AttributeField label="Brand" value={parent.brand} onChange={setParentField('brand')} options={headerOptions('brand', brandOptions)} {...masterProps(brandMaster)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}><AttributeField label="Model Number" value={parent.model_number} onChange={setParentField('model_number')} options={headerOptions('model_number', modelNumberOptions)} {...masterProps(modelNumberMaster)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}><AttributeField label="Unit" value={parent.unit} onChange={setParentField('unit')} options={unitOptions} {...masterProps(unitMaster)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}><TextField fullWidth size="small" label="HSN / Tax Code" value={parent.hsn_code} onChange={(e) => setParentField('hsn_code')(e.target.value)} /></Grid>
-                    <Grid item xs={6} sm={4} md={2}>
-                      <TextField select fullWidth size="small" label="Tax %" value={parent.tax_percent === '' || parent.tax_percent == null ? '' : Number(parent.tax_percent)}
-                        onChange={(e) => setParentField('tax_percent')(e.target.value)} error={Boolean(groupErrors.tax_percent)}>
-                        <MenuItem value=""><em>Not set</em></MenuItem>
-                        {taxOptions.map(t => <MenuItem key={t} value={t}>{t}%</MenuItem>)}
-                      </TextField>
-                    </Grid>
-                    <Grid item xs={12} sm={8} md={6}><TextField fullWidth size="small" label="Product Description" value={parent.description} onChange={(e) => setParentField('description')(e.target.value)} /></Grid>
-                    <Grid item xs={8} md={3}><TextField fullWidth size="small" label="Long Description" value={parent.long_description} onChange={(e) => setParentField('long_description')(e.target.value)} /></Grid>
-                    <Grid item xs={4} md={1}>
-                      <FormControlLabel sx={{ m: 0 }} control={<Switch size="small" checked={parent.is_active} onChange={(e) => setParentField('is_active')(e.target.checked)} />} label={parent.is_active ? 'Active' : 'Inactive'} />
-                    </Grid>
+                    {(() => {
+                      const els = headerFieldEls();
+                      return headerLayout.fields.filter(f => f.visible && els[f.key]).map(f => (
+                        <Grid item key={f.key} {...els[f.key].grid}>{els[f.key].el}</Grid>
+                      ));
+                    })()}
                   </Grid>
 
                   <Divider sx={{ my: 1.25 }} />
@@ -1175,6 +1281,7 @@ export default function ProductVariantMaster({
                 sx={{ pb: 1 }}
                 action={
                   <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                    <Tooltip title="Customize Fields — show / hide grid columns and set their left-to-right order"><Button size="small" variant="outlined" startIcon={<ColumnsIcon sx={{ fontSize: '15px !important' }} />} onClick={(e) => setColMenu(e.currentTarget)} data-testid="pvm-customize-fields" sx={COMPACT_BTN}>Customize Columns</Button></Tooltip>
                     <TextField
                       inputRef={filterRef} size="small" placeholder="Search rows (Ctrl+F)" value={filter} onChange={(e) => setFilter(e.target.value)}
                       InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
@@ -1188,7 +1295,6 @@ export default function ProductVariantMaster({
                     <Tooltip title="Remove selected rows (Delete)">
                       <span><Button size="small" color="error" startIcon={<DeleteSelectedIcon />} disabled={!selected.size} onClick={() => removeRows(Array.from(selected))}>Remove</Button></span>
                     </Tooltip>
-                    <Tooltip title="Show / hide columns"><IconButton size="small" onClick={(e) => setColMenu(e.currentTarget)}><ColumnsIcon fontSize="small" /></IconButton></Tooltip>
                   </Stack>
                 }
               >
@@ -1249,13 +1355,32 @@ export default function ProductVariantMaster({
         </DialogActions>
       </Dialog>
 
-      <Menu anchorEl={colMenu} open={Boolean(colMenu)} onClose={() => setColMenu(null)}>
-        {OPTIONAL_COLUMNS.map(([k, label]) => (
-          <MenuItem key={k} dense onClick={() => setColVis(v => ({ ...v, [k]: !v[k] }))}>
-            <Checkbox size="small" checked={Boolean(colVis[k])} sx={{ p: 0.25, mr: 1 }} />{label}
-          </MenuItem>
-        ))}
-      </Menu>
+      <FieldLayoutMenu
+        open={Boolean(headerMenu)} anchorEl={headerMenu} onClose={() => setHeaderMenu(null)}
+        title="Customize Fields — Product information"
+        hint="Tick to show a field; drag or ↑ ↓ to set its order. Enter moves through the shown fields in this order. Purchase Details stay as they are."
+        fields={headerLayout.fields}
+        onChange={headerLayout.setFields}
+        onReset={headerLayout.reset}
+      />
+
+      <FieldLayoutMenu
+        open={Boolean(colMenu)} anchorEl={colMenu} onClose={() => setColMenu(null)}
+        title="Customize Fields — Item Grid"
+        hint="Tick to show a column; drag or ↑ ↓ to set the left-to-right order. Enter / arrow keys move through the shown columns in this order."
+        fields={gridLayout.fields}
+        onChange={gridLayout.setFields}
+        onReset={gridLayout.reset}
+        syncActions={[{
+          label: 'Copy from Add New Product',
+          tooltip: 'Use the Add New Product (Frame / General) field order and ticks for the columns both screens have',
+          onClick: () => {
+            const dlg = savedResolved(SCREEN_KEYS.dialog('FRAME'), DIALOG_CATALOG.FRAME);
+            gridLayout.setFields(syncFromOther(gridLayout.fields, dlg, GRID_TO_DIALOG));
+            notify('Column order copied from Add New Product.', 'success');
+          }
+        }]}
+      />
 
       <Menu anchorEl={moreMenu} open={Boolean(moreMenu)} onClose={() => setMoreMenu(null)}>
         <MenuItem onClick={exportXlsx}><ListItemIcon><ExportIcon fontSize="small" /></ListItemIcon><ListItemText primary={groupId ? 'Export this product to Excel' : 'Export all variants to Excel'} /></MenuItem>

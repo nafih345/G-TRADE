@@ -5,7 +5,7 @@
 
 import {
   LS_KEYS, readList, DEFAULT_COLORS, DEFAULT_SIZES, DEFAULT_MATERIALS,
-  DEFAULT_REFRACTIVE, DEFAULT_COATINGS, DEFAULT_LENS_DESIGNS
+  DEFAULT_REFRACTIVE, DEFAULT_COATINGS, DEFAULT_LENS_DESIGNS, DEFAULT_FRAME_SHAPES
 } from '../productAttributeOptions';
 
 // Every attribute a variant can vary on. `listKey`/`defaults` point at the same option lists
@@ -23,6 +23,8 @@ export const ATTRIBUTE_CATALOG = [
   { key: 'lens_design', label: 'Lens Design', listKey: LS_KEYS.lensDesign, defaults: DEFAULT_LENS_DESIGNS },
   { key: 'coating', label: 'Coating', listKey: LS_KEYS.coating, defaults: DEFAULT_COATINGS },
   { key: 'pack', label: 'Pack Size', defaults: [] },
+  { key: 'shape', label: 'Shape', listKey: 'optical_attr_frame_shapes', defaults: DEFAULT_FRAME_SHAPES },
+  { key: 'gender', label: 'Gender', defaults: ['Men', 'Women', 'Unisex', 'Kids'] },
 ];
 
 export const attributeMeta = (key) =>
@@ -260,14 +262,13 @@ export const mergeGenerated = (rows, combos, defaults, { copies = 1, extraFor = 
 const num = (v) => (v === '' || v == null ? null : Number(String(v).replace(/[,%]/g, '')));
 
 // Returns { [_rid]: { field: message } }. Same rules the server enforces.
-export const validateRows = (rows, { grouped = true, context = 'inventory', parentName = '' } = {}) => {
+export const validateRows = (rows, { context = 'inventory' } = {}) => {
   const errors = {};
   const add = (r, f, m) => { (errors[r._rid] = errors[r._rid] || {})[f] = m; };
   const seen = { sku: new Map(), barcode: new Map() };
   rows.forEach((r, i) => {
-    // A variant row takes its name from the parent; without either it can't be saved.
-    const hasName = String(r.name || '').trim() || (parentName && grouped);
-    if (!hasName) add(r, 'name', Object.keys(r.attributes || {}).length ? 'Enter the Product Name (above) or a name for this row.' : 'Product name is required.');
+    // Product Name is optional: a row without one takes the parent's, else an auto name
+    // ("Brand Model Colour / Size" — productFallbackName.js / server naming.py).
     ['cost_price', 'mrp', 'sales_price', 'tax_percent', 'quantity', 'opening_stock'].forEach(f => {
       const v = num(r[f]);
       if (v === null) return;

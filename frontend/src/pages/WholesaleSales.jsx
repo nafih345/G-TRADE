@@ -82,7 +82,7 @@ import {
   uid, readLS, writeLS, resolvePriceForDealer, computeLineTotals, buildDealerLedger,
   fmtINR, canOverridePrice, isUuid, fetchAllPages, mapDealerFromApi, mapDealerToApi,
   saveInvoiceToBackend, cacheInvoice, syncWholesaleInvoices, newInvoiceNo, invoiceFromApi,
-  mapWholesaleProduct, NEW_DEALER_DEFAULTS,
+  mapWholesaleProduct, productModelNo, NEW_DEALER_DEFAULTS,
 } from './wholesale/wholesaleConstants';
 import {
   NewDealerDialog, LedgerDialog, RecordPaymentDialog, DealerProfileDialog, PreviousOrdersDialog, BulkAddDialog,
@@ -760,13 +760,14 @@ export default function WholesaleSales() {
     const line = {
       itemType: 'PRODUCT',
       id: prod.id || prod.code,
-      barcode: prod.barcode || prod.code,
+      // Strict bindings: an un-barcoded product leaves Barcode blank (never its SKU / model no).
+      barcode: cellText(prod.barcode) || '',
       code: prod.code || prod.sku,
       sku: prod.sku || prod.code,
       name: prod.name,
       brand: prod.brand || 'Generic',
       category: prod.category || 'Optical',
-      modelNo: prod.modelNo || prod.model_no || prod.model || '',
+      modelNo: cellText(prod.modelNo) || productModelNo(prod),
       color: prod.color || prod.colour || '',
       size: prod.size || '',
       power: prod.power || '',
@@ -850,6 +851,14 @@ export default function WholesaleSales() {
   // Matches show inside the billing grid itself (in place of the cart lines while typing);
   // ↑/↓ moves the highlight and Enter adds the highlighted item to the bill (qty 1, list
   // price, master tax). Qty / price / disc / tax are then edited in the grid cells.
+  // A line's barcode as the live Product holds it. Bills saved before the strict mapping put the
+  // SKU (often the imported model number) into `barcode` when the product had none.
+  const productsById = useMemo(() => new Map(products.map(p => [String(p.id), p])), [products]);
+  const lineBarcode = (item) => {
+    const live = item ? productsById.get(String(item.id)) : null;
+    return cellText(live ? live.barcode : item?.barcode) || '';
+  };
+
   const modeProducts = useMemo(() => {
     if (itemMode === 'service') return services;
     // No separate Lens tab on wholesale: the Product search covers every product, lenses included.
@@ -2603,7 +2612,7 @@ export default function WholesaleSales() {
           sx={{ mt: 1, border: '1px solid #e2e8f0', bgcolor: '#ffffff', display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: '1.1fr 2.2fr 1fr 1fr 1fr 1fr 1.1fr' } }}
         >
           {[
-            ['Tag Code', detailItem ? (cellText(detailItem.barcode) || cellText(detailItem.code)) : '', { fontFamily: 'monospace' }],
+            [detailIsService ? 'Service Code' : 'Barcode', detailItem ? (detailIsService ? cellText(detailItem.code) : (lineBarcode(detailItem) || '-')) : '', { fontFamily: 'monospace' }],
             ['Item Description', detailItem ? detailItem.name : ''],
             ['Brand', detailItem ? cellText(detailItem.brand) : ''],
             ['Model Number', detailItem ? cellText(detailItem.modelNo) : ''],
@@ -2658,7 +2667,7 @@ export default function WholesaleSales() {
             <TableHead>
               <TableRow>
                 <TableCell sx={{ ...HEAD_CELL_SX, width: 30 }}>#</TableCell>
-                <TableCell sx={HEAD_CELL_SX}>Barcode / Tag</TableCell>
+                <TableCell sx={HEAD_CELL_SX}>Barcode</TableCell>
                 <TableCell sx={{ ...HEAD_CELL_SX, width: 38 }}>Img</TableCell>
                 <TableCell sx={HEAD_CELL_SX}>Item Description</TableCell>
                 <TableCell sx={HEAD_CELL_SX}>Model No</TableCell>
@@ -2713,7 +2722,7 @@ export default function WholesaleSales() {
                     }}
                   >
                     <TableCell sx={{ color: active ? NAVY : '#64748b', fontWeight: 900 }}>{active ? '▶' : i + 1}</TableCell>
-                    <TableCell sx={{ fontWeight: 800, color: svc ? '#b45309' : 'primary.main', fontFamily: 'monospace' }}>{cellText(p.barcode) || cellText(p.code)}</TableCell>
+                    <TableCell sx={{ fontWeight: 800, color: svc ? '#b45309' : 'primary.main', fontFamily: 'monospace' }}>{svc ? cellText(p.code) : (cellText(p.barcode) || '-')}</TableCell>
                     <TableCell>
                       <Avatar variant="rounded" src={p.image || undefined} alt="" sx={{ width: 28, height: 28, bgcolor: '#f1f5f9', color: '#94a3b8' }}>
                         <NoImageIcon sx={{ fontSize: 16 }} />
@@ -2800,7 +2809,7 @@ export default function WholesaleSales() {
                       }}
                     >
                       <TableCell sx={{ color: '#64748b', fontWeight: 800 }}>{idx + 1}</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: svc ? '#b45309' : 'primary.main', fontFamily: 'monospace' }}>{cellText(item.barcode) || cellText(item.code)}</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: svc ? '#b45309' : 'primary.main', fontFamily: 'monospace' }}>{svc ? cellText(item.code) : (lineBarcode(item) || '-')}</TableCell>
                       <TableCell>
                         <Avatar variant="rounded" src={item.image || undefined} alt="" sx={{ width: 28, height: 28, bgcolor: '#f1f5f9', color: '#94a3b8' }}>
                           <NoImageIcon sx={{ fontSize: 16 }} />

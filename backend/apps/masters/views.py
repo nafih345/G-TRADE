@@ -1,6 +1,12 @@
-from rest_framework import viewsets, permissions
+from django.db import transaction
+from django.db.models import Count, Prefetch, Q
+from rest_framework import viewsets, permissions, serializers, status
+from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.response import Response
 from rest_framework.serializers import ModelSerializer, SerializerMethodField
-from .models import ProductCategory, Brand, Unit, Tax, StorageRack
+from .models import ProductCategory, Brand, Unit, Tax, StorageRack, HSNMaster, BrandHSNMapping
+from . import hsn_mapping
 from .product_modes import category_mode, brand_mode, brand_usage
 
 class ProductCategorySerializer(ModelSerializer):
@@ -97,6 +103,114 @@ class StorageRackSerializer(ModelSerializer):
         model = StorageRack
         fields = '__all__'
 
+class HSNMasterSerializer(ModelSerializer):
+    # Declared, so DRF adds no unique validator of its own: the uniqueness rule (per tenant,
+    # live rows only) is checked on the normalised code in validate_hsn_code.
+    hsn_code = serializers.CharField(max_length=40)
+    mapped_brands = serializers.IntegerField(read_only=True, required=False)
+    brands = SerializerMethodField()
+    linked_products = SerializerMethodField()
+    # Write-only: [{brand | brand_name, pattern_label, is_default}] — when sent, the code's brand
+    # mappings become exactly this list (see hsn_mapping.sync_brand_links).
+    brand_links = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
+
+    class Meta:
+        model = HSNMaster
+        fields = ['id', 'hsn_code', 'description', 'tax_percentage', 'is_active', 'mapped_brands',
+                  'brands', 'linked_products', 'brand_links', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_hsn_code(self, value):
+        code = hsn_mapping.normalize_hsn_code(value)
+        clash = HSNMaster.objects.filter(hsn_code=code)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError(f'HSN code {code} already exists.')
+        return code
+
+    def validate_tax_percentage(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError('Tax % must be between 0 and 100.')
+        return value
+
+    def get_brands(self, obj):
+        # Prefetched as `live_mappings` by the viewset; a lone instance (create/update) reads them.
+        mappings = getattr(obj, 'live_mappings', None)
+        if mappings is None:
+            return hsn_mapping.brand_links(obj)
+        return [{'mapping_id': str(m.pk), 'brand': str(m.brand_id), 'brand_name': m.brand.name,
+                 'pattern_label': m.pattern_label, 'is_default': m.is_default} for m in mappings]
+
+    def get_linked_products(self, obj):
+        counts = self.context.get('_linked_product_counts')
+        if counts is None:
+            counts = hsn_mapping.linked_product_counts()
+            self.context['_linked_product_counts'] = counts
+        return counts.get(obj.hsn_code, 0)
+
+    def create(self, validated_data):
+        links = validated_data.pop('brand_links', None)
+        with transaction.atomic():
+            hsn = super().create(validated_data)
+            if links is not None:
+                hsn_mapping.sync_brand_links(hsn, links)
+        return hsn
+
+    def update(self, instance, validated_data):
+        links = validated_data.pop('brand_links', None)
+        with transaction.atomic():
+            hsn = super().update(instance, validated_data)
+            if links is not None:
+                hsn_mapping.sync_brand_links(hsn, links)
+                hsn.__dict__.pop('live_mappings', None)  # stale prefetch → get_brands re-reads
+        return hsn
+
+
+class BrandHSNMappingSerializer(ModelSerializer):
+    brand_name = serializers.CharField(source='brand.name', read_only=True)
+    hsn_code = serializers.CharField(source='hsn.hsn_code', read_only=True)
+    description = serializers.CharField(source='hsn.description', read_only=True)
+    tax_percentage = serializers.DecimalField(source='hsn.tax_percentage', max_digits=5, decimal_places=2,
+                                              read_only=True, coerce_to_string=False)
+
+    class Meta:
+        model = BrandHSNMapping
+        fields = ['id', 'brand', 'brand_name', 'hsn', 'hsn_code', 'description', 'tax_percentage',
+                  'pattern_label', 'is_default', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']
+        validators = []  # conditional uniques are checked in validate()
+
+    def validate(self, attrs):
+        brand = attrs.get('brand', getattr(self.instance, 'brand', None))
+        hsn = attrs.get('hsn', getattr(self.instance, 'hsn', None))
+        if brand is not None and hsn is not None:
+            clash = BrandHSNMapping.objects.filter(brand=brand, hsn=hsn)
+            if self.instance is not None:
+                clash = clash.exclude(pk=self.instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError({'hsn': f'{brand.name} is already mapped to HSN {hsn.hsn_code}.'})
+        if 'pattern_label' in attrs:
+            attrs['pattern_label'] = (attrs['pattern_label'] or '').strip()
+        return attrs
+
+    def _save_default(self, mapping, is_default):
+        if is_default:
+            hsn_mapping.make_default(mapping)
+        elif is_default is False and mapping.is_default:
+            mapping.is_default = False
+            mapping.save(update_fields=['is_default', 'updated_at'])
+        return mapping
+
+    def create(self, validated_data):
+        is_default = validated_data.pop('is_default', False)
+        return self._save_default(super().create(validated_data), is_default)
+
+    def update(self, instance, validated_data):
+        is_default = validated_data.pop('is_default', None)
+        return self._save_default(super().update(instance, validated_data), is_default)
+
+
 DEFAULT_CATEGORIES = [
     {'name': 'Frames', 'code': 'FRA', 'description': 'Spectacle frames (Full Rim, Supra / Semi-Rimless, Rimless, Titanium & Acetate)', 'hsn_code': '90031100', 'gst_percentage': '18%'},
     {'name': 'Sunglasses', 'code': 'SUN', 'description': 'Sunglasses & UV Protection Eyewear (Polarized, Aviator, Wayfarer, Sports)', 'hsn_code': '90041000', 'gst_percentage': '18%'},
@@ -142,6 +256,34 @@ class BrandViewSet(viewsets.ModelViewSet):
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
 
+    @action(detail=True, methods=['get'], url_path='hsn-mappings')
+    def hsn_mappings(self, request, pk=None):
+        """The brand's HSN patterns (code, label, tax %, default) — the product screens'
+        lookup when a brand is picked."""
+        return Response(hsn_mapping.mapping_rows(self.get_object()))
+
+    @action(detail=False, methods=['get'], url_path='hsn-mappings-by-name')
+    def hsn_mappings_by_name(self, request):
+        """Same, by brand name: the product screens accept typed brand names. An unknown name
+        is an empty list, not an error."""
+        brand = hsn_mapping.resolve_brand(brand_name=request.query_params.get('name', ''))
+        return Response(hsn_mapping.mapping_rows(brand) if brand else [])
+
+    @action(detail=False, methods=['post'], url_path='quick-map-hsn')
+    def quick_map_hsn(self, request):
+        """Create the HSN code (if new) and map it to the brand in one transaction.
+        Body: brand (id) or brand_name, hsn_code, pattern_label, description, tax_percentage,
+        is_default."""
+        d = request.data
+        result = hsn_mapping.quick_map(
+            brand_id=d.get('brand') or None, brand_name=d.get('brand_name'),
+            hsn_code=d.get('hsn_code'), pattern_label=d.get('pattern_label', ''),
+            description=d.get('description', ''), tax_percentage=d.get('tax_percentage'),
+            is_default=str(d.get('is_default', '')).lower() in ('1', 'true', 'yes', 'on'),
+        )
+        created = result['hsn_created'] or result['mapping_created']
+        return Response(result, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
 class UnitViewSet(viewsets.ModelViewSet):
     queryset = Unit.objects.all()
     serializer_class = UnitSerializer
@@ -159,3 +301,108 @@ class StorageRackViewSet(viewsets.ModelViewSet):
     serializer_class = StorageRackSerializer
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+
+
+class HSNMasterViewSet(viewsets.ModelViewSet):
+    """HSN / HS code master. ?search= matches code or description; ?active=1 hides inactive;
+    ?brand=<id> / ?brand_name= keeps codes mapped to that brand. Each row carries its mapped
+    brands and the number of products whose HSN code is this one."""
+    serializer_class = HSNMasterSerializer
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    pagination_class = None
+    parser_classes = [JSONParser, FormParser, MultiPartParser]
+
+    def get_queryset(self):
+        live = (BrandHSNMapping.objects.filter(brand__is_deleted=False)
+                .select_related('brand').order_by('-is_default', 'brand__name'))
+        qs = HSNMaster.objects.annotate(
+            mapped_brands=Count('brand_mappings', filter=Q(brand_mappings__is_deleted=False,
+                                                           brand_mappings__brand__is_deleted=False))
+        ).prefetch_related(Prefetch('brand_mappings', queryset=live, to_attr='live_mappings')).order_by('hsn_code')
+        params = self.request.query_params
+        if params.get('active') in ('1', 'true'):
+            qs = qs.filter(is_active=True)
+        term = (params.get('search') or '').strip()
+        if term:
+            qs = qs.filter(Q(hsn_code__icontains=hsn_mapping.code_key(term) or term)
+                           | Q(description__icontains=term)
+                           | Q(brand_mappings__pattern_label__icontains=term, brand_mappings__is_deleted=False)
+                           | Q(brand_mappings__brand__name__icontains=term, brand_mappings__is_deleted=False)
+                           ).distinct()
+        if params.get('brand'):
+            qs = qs.filter(brand_mappings__brand_id=params['brand'], brand_mappings__is_deleted=False).distinct()
+        elif (params.get('brand_name') or '').strip():
+            qs = qs.filter(brand_mappings__brand__name__iexact=params['brand_name'].strip(),
+                           brand_mappings__is_deleted=False).distinct()
+        return qs
+
+    @action(detail=True, methods=['get'])
+    def details(self, request, pk=None):
+        """Reverse lookup: the brands mapped to this code and the products that carry it."""
+        return Response(hsn_mapping.hsn_details(self.get_object()))
+
+    def destroy(self, request, *args, **kwargs):
+        """Delete refuses (409) while products or purchase lines still carry the code — the
+        caller is offered Deactivate instead. ?force=1 deletes anyway (products keep their own
+        code text; only the master row and its brand mappings go)."""
+        instance = self.get_object()
+        usage = hsn_mapping.linked_usage(instance)
+        force = request.query_params.get('force') in ('1', 'true')
+        if (usage['products'] or usage['purchase_lines']) and not force:
+            parts = []
+            if usage['products']:
+                parts.append(f"{usage['products']} product{'s' if usage['products'] != 1 else ''}")
+            if usage['purchase_lines']:
+                parts.append(f"{usage['purchase_lines']} purchase line{'s' if usage['purchase_lines'] != 1 else ''}")
+            return Response({
+                'detail': f"HSN {instance.hsn_code} is used by {' and '.join(parts)}. Deactivate it instead, "
+                          'so it stops being offered but existing records keep it.',
+                'code': 'hsn_in_use', 'usage': usage, 'can_deactivate': True,
+            }, status=status.HTTP_409_CONFLICT)
+        with transaction.atomic():
+            BrandHSNMapping.objects.filter(hsn=instance).delete()
+            instance.delete()  # soft delete
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['post'], url_path='bulk-import')
+    def bulk_import(self, request):
+        """Body: {rows: [{hsn_code, brand_name, pattern_label, description, tax_percentage,
+        is_default, row?}], dry_run?}. One transaction; bad rows are reported, not fatal."""
+        rows = request.data.get('rows')
+        dry_run = str(request.data.get('dry_run', '')).lower() in ('1', 'true', 'yes')
+        return Response(hsn_mapping.bulk_import(rows, dry_run=dry_run))
+
+    @action(detail=False, methods=['post'], url_path='bulk-import/parse-file')
+    def parse_import_file(self, request):
+        """multipart `file` (.xlsx / .csv) → {rows} for the import preview. Saves nothing."""
+        upload = request.FILES.get('file')
+        if upload is None:
+            return Response({'file': 'Choose a file to upload.'}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > 5 * 1024 * 1024:
+            return Response({'file': 'The file is larger than 5 MB.'}, status=status.HTTP_400_BAD_REQUEST)
+        rows = hsn_mapping.parse_import_file(upload)
+        if len(rows) > hsn_mapping.IMPORT_MAX_ROWS:
+            return Response({'file': f'At most {hsn_mapping.IMPORT_MAX_ROWS} rows per import.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response({'rows': rows, 'count': len(rows)})
+
+
+class BrandHSNMappingViewSet(viewsets.ModelViewSet):
+    """Brand ↔ HSN mappings. Filters: ?brand=<id>, ?brand_name=<name>, ?hsn=<id>."""
+    serializer_class = BrandHSNMappingSerializer
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = BrandHSNMapping.objects.filter(hsn__is_deleted=False, brand__is_deleted=False) \
+            .select_related('brand', 'hsn')
+        params = self.request.query_params
+        if params.get('brand'):
+            qs = qs.filter(brand_id=params['brand'])
+        if params.get('brand_name'):
+            qs = qs.filter(brand__name__iexact=params['brand_name'].strip())
+        if params.get('hsn'):
+            qs = qs.filter(hsn_id=params['hsn'])
+        return qs
