@@ -12,7 +12,7 @@ import {
   Undo, Redo, ZoomIn, ZoomOut, FitScreen, GridOn, Straighten, ContentCopy, DeleteOutline,
   FlipToFront, FlipToBack, KeyboardArrowUp, KeyboardArrowDown, Save, SaveAs, MoreVert, Add,
   DriveFileRenameOutline, Star, RestartAlt, History, RestoreFromTrash, Visibility, Print,
-  CenterFocusStrong, Replay, ErrorOutline, WarningAmber, InfoOutlined, Science, VisibilityOff, StarBorder, Lock,
+  CenterFocusStrong, Replay, ErrorOutline, WarningAmber, InfoOutlined, Science, VisibilityOff, StarBorder, Lock, LockOpen,
 } from '@mui/icons-material';
 import DesignerCanvas, { PX_PER_MM } from './DesignerCanvas';
 import ElementPalette from './ElementPalette';
@@ -28,7 +28,7 @@ import { LABEL_FIELDS, SAMPLE_JOB, SAMPLE_SCENARIOS, SAMPLE_STORE } from '../../
 import { renderLabelHtml, labelCss, hasUsableLogo, summarizeWarnings } from '../../../labels/renderLabel';
 import { openPrintWindow, buildPrintDocument, printCalibration, resolveCalibration } from '../../../labels/printLabels';
 import {
-  createTemplate, updateTemplate, renameTemplate, duplicateTemplate, deleteTemplate, setDefaultTemplate, setTemplateVisibility,
+  createTemplate, updateTemplate, renameTemplate, duplicateTemplate, deleteTemplate, setDefaultTemplate, setTemplateVisibility, setTemplateLock,
   restoreDefaultTemplate, restoreVersion, undeleteTemplate, createFromPreset, fetchLabelData, fetchTemplate, apiError,
 } from '../../../labels/labelApi';
 import { WORKFLOWS } from '../../../labels/useLabelBundle';
@@ -400,6 +400,21 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
     if (draftRef.current?.id === saved.id) patchDraftMeta({ is_hidden: saved.is_hidden });
   };
 
+  // Super Admin / Administrator: unlock the system template to edit it in place, lock it
+  // again to freeze the design it has then. Not a design edit (no version bump).
+  const toggleLock = async () => {
+    setMenuAnchor(null);
+    const cur = draftRef.current;
+    if (!cur?.id) return;
+    const lock = !isLockedTemplate(cur);
+    if (!lock && !window.confirm(`Unlock “${cur.name}”? It can then be edited, resized and renamed by anyone who designs labels. It stays the default and can’t be deleted. Lock it again when you are done.`)) return;
+    if (lock && JSON.stringify(cur) !== savedJson && !window.confirm('You have unsaved changes. Lock anyway? The unsaved changes are kept only as a draft (use Save as New to keep them).')) return;
+    const saved = await guard(() => setTemplateLock(cur.id, lock), lock ? `“${cur.name}” is locked.` : `“${cur.name}” is unlocked — edit and Update Template, then lock it again.`);
+    if (!saved) return;
+    setBundle((b) => ({ ...b, templates: b.templates.map((t) => (t.id === saved.id ? { ...t, is_locked: saved.is_locked } : t)) }));
+    patchDraftMeta({ is_locked: saved.is_locked });
+  };
+
   const handleRestoreDefault = async () => {
     setMenuAnchor(null);
     if (!window.confirm(`Reset “${draft.name}” to its original starter layout? The current design is kept in Version history.`)) return;
@@ -488,6 +503,7 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
   const hiddenTotal = hiddenCount(templates);
   const defaultTpl = templates.find((t) => t.is_default);
   const systemTpl = templates.find((t) => t.is_system_default);
+  const canUnlock = !!bundle?.fields?.can_unlock;
   const thermalTemplates = listed.filter((t) => t.printer_type !== 'a4');
   const a4Templates = listed.filter((t) => t.printer_type === 'a4');
   const typeName = (t) => LABEL_TYPES.find((x) => x.id === labelTypeOf(t))?.label;
@@ -592,6 +608,16 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
         <Alert severity="info" icon={<Lock fontSize="inherit" />} sx={{ mb: 1.5 }} data-testid="locked-template-banner">
           <b>{draft.name}</b> is the permanent system default ({draft.width_mm} × {draft.height_mm} mm, A4 grid {sheetGrid(draft)?.cols ?? 2} × {sheetGrid(draft)?.rows ?? 19}).
           It can’t be renamed, resized, updated, hidden, un-starred or deleted. For a different size or design use <b>Save as New</b> — your copy is fully editable.
+          {canUnlock
+            ? <Button size="small" variant="outlined" startIcon={<LockOpen />} onClick={toggleLock} disabled={busy} sx={{ ml: 1 }} data-testid="unlock-template">Unlock</Button>
+            : <> A Super Admin or Administrator can unlock it.</>}
+        </Alert>
+      )}
+      {!locked && draft.is_system_default && (
+        <Alert severity="warning" icon={<LockOpen fontSize="inherit" />} sx={{ mb: 1.5 }} data-testid="unlocked-template-banner"
+          action={canUnlock && <Button size="small" color="inherit" variant="outlined" startIcon={<Lock />} onClick={toggleLock} disabled={busy} data-testid="lock-template">Lock</Button>}>
+          <b>{draft.name}</b> (system default) is <b>unlocked</b> — changes saved with Update Template apply to every print screen. Lock it again when you are done.
+          {' '}“Restore Default” in ⋮ brings back the 92 × 12 mm spec.
         </Alert>
       )}
       {!canDesign && (
@@ -715,11 +741,14 @@ export default function LabelDesigner({ bundle, setBundle, reload, onPrintLabels
         <MenuItem onClick={handleDuplicate} disabled={!draft.id || !canDesign}><ListItemIcon><ContentCopy fontSize="small" /></ListItemIcon><ListItemText>Duplicate</ListItemText></MenuItem>
         <MenuItem onClick={() => { setMenuAnchor(null); setDialog('rename'); }} disabled={!canDesign || locked}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>Rename</ListItemText></MenuItem>
         <MenuItem onClick={handleSetDefault} disabled={!draft.id || draft.is_default || !!systemTpl || !canDesign}><ListItemIcon><Star fontSize="small" /></ListItemIcon><ListItemText>Make default label</ListItemText></MenuItem>
+        {draft.is_system_default && canUnlock && (
+          <MenuItem onClick={toggleLock} disabled={busy}><ListItemIcon>{locked ? <LockOpen fontSize="small" /> : <Lock fontSize="small" />}</ListItemIcon><ListItemText>{locked ? 'Unlock template' : 'Lock template'}</ListItemText></MenuItem>
+        )}
         <MenuItem onClick={handleRestoreDefault} disabled={!draft.preset_key || locked || !canDesign}><ListItemIcon><RestartAlt fontSize="small" /></ListItemIcon><ListItemText>Restore Default (starter layout)</ListItemText></MenuItem>
         <MenuItem onClick={() => { setMenuAnchor(null); setDialog('versions'); }} disabled={!draft.id || locked}><ListItemIcon><History fontSize="small" /></ListItemIcon><ListItemText>Version history</ListItemText></MenuItem>
         <MenuItem onClick={() => { setMenuAnchor(null); setDialog('deleted'); }}><ListItemIcon><RestoreFromTrash fontSize="small" /></ListItemIcon><ListItemText>Deleted templates…</ListItemText></MenuItem>
         <Divider />
-        <MenuItem onClick={handleDelete} disabled={!draft.id || draft.is_default || locked || !canDesign} sx={{ color: 'error.main' }}><ListItemIcon><DeleteOutline fontSize="small" color="error" /></ListItemIcon><ListItemText>Delete template</ListItemText></MenuItem>
+        <MenuItem onClick={handleDelete} disabled={!draft.id || draft.is_default || draft.is_system_default || locked || !canDesign} sx={{ color: 'error.main' }}><ListItemIcon><DeleteOutline fontSize="small" color="error" /></ListItemIcon><ListItemText>Delete template</ListItemText></MenuItem>
       </Menu>
       <Menu anchorEl={testAnchor} open={!!testAnchor} onClose={() => setTestAnchor(null)}>
         <MenuItem onClick={testPrintLabel}><ListItemText primary="Print one test label" secondary="Current preview data, with printer calibration" /></MenuItem>

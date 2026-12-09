@@ -354,13 +354,14 @@ class SystemTemplateTests(APITestCase):
         self.assertEqual(res.status_code, 201, res.content)
         self.assertFalse(res.data['is_locked'])
 
-    def test_drift_is_healed(self):
+    def test_flags_are_healed_design_is_not(self):
         t = self.system()
-        LabelTemplate.all_objects.filter(pk=t.pk).update(width_mm=50, name='x', is_default=False, is_deleted=True, layout={})
+        LabelTemplate.all_objects.filter(pk=t.pk).update(width_mm=50, is_default=False, is_deleted=True, is_hidden=True)
         LabelTemplate.objects.filter(preset_key='standard_50x25').update(is_default=True)
         self.client.get(URL)
         t.refresh_from_db()
-        self.assertEqual((t.name, float(t.width_mm), t.is_default, t.is_deleted), ('Optical Barcode', 92.0, True, False))
+        self.assertEqual((t.is_default, t.is_deleted, t.is_hidden), (True, False, False))
+        self.assertEqual(float(t.width_mm), 50.0)  # a design changed while unlocked is kept
         self.assertEqual(LabelTemplate.objects.filter(is_default=True).count(), 1)
         self.assertEqual(LabelTemplate.all_objects.filter(is_system_default=True).count(), 1)
 
@@ -376,6 +377,42 @@ class SystemTemplateTests(APITestCase):
         backup = LabelTemplate.objects.get(name='Optical barcode (previous design)')
         self.assertTrue(backup.is_hidden and not backup.is_locked)
         self.assertEqual(backup.layout['elements'], [])
+
+
+class SystemTemplateUnlockTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(user('SUPER_ADMIN', 'admin'))
+        self.client.get(URL)
+        self.t = LabelTemplate.objects.get(is_system_default=True)
+        self.u = f'{URL}{self.t.id}/'
+
+    def test_unlock_edit_relock_restore(self):
+        res = self.client.post(f'{self.u}lock/', {'is_locked': False}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertFalse(res.data['is_locked'])
+        self.assertEqual(self.client.get('/api/products/label-fields/').data['can_unlock'], True)
+        res = self.client.patch(self.u, {'width_mm': 90, 'expected_version': self.t.version}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(self.client.delete(self.u).status_code, 403)  # never deletable
+        self.client.post(f'{self.u}lock/', {'is_locked': True}, format='json')
+        self.client.get(URL)  # heal must not undo the unlocked edit
+        self.t.refresh_from_db()
+        self.assertTrue(self.t.is_locked and self.t.is_default)
+        self.assertEqual(float(self.t.width_mm), 90.0)
+        self.assertEqual(self.client.patch(self.u, {'width_mm': 80, 'expected_version': self.t.version}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(f'{self.u}restore-default/').status_code, 403)  # locked
+        self.client.post(f'{self.u}lock/', {'is_locked': False}, format='json')
+        res = self.client.post(f'{self.u}restore-default/')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(float(res.data['width_mm']), 92.0)
+
+    def test_only_admins_unlock(self):
+        self.client.force_authenticate(user('MANAGER'))
+        self.assertEqual(self.client.post(f'{self.u}lock/', {'is_locked': False}, format='json').status_code, 403)
+        self.assertFalse(self.client.get('/api/products/label-fields/').data['can_unlock'])
+        self.client.force_authenticate(user('ADMINISTRATOR'))
+        self.assertEqual(self.client.post(f'{self.u}lock/', {'is_locked': 'no'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(f'{self.u}lock/', {'is_locked': False}, format='json').status_code, 200)
 
 
 class TemplatePermissionTests(APITestCase):

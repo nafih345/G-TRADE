@@ -148,8 +148,9 @@ export const OPTICAL_BARCODE_TEMPLATE = Object.freeze({
   },
 });
 
-/** The locked system template: no edit, rename, delete, hide or un-star — "Save as New" instead. */
-export const isLockedTemplate = (t) => !!(t && (t.is_locked || t.is_system_default));
+/** A locked template (the "Optical Barcode" system template unless a Super Admin /
+ *  Administrator unlocked it): no edit, rename or hide — "Save as New" instead. */
+export const isLockedTemplate = (t) => !!(t && t.is_locked);
 
 // Templates come back from the API with decimal strings; normalise once at load.
 export function normalizeTemplate(t) {

@@ -9,13 +9,17 @@ Every tenant always has exactly one live template with `is_system_default=True`:
     shop name / product name / PRICE ₹… / COL … SIZE ….
 
 It is the ★ default and every print workflow (Products, Purchase Entry, Barcode
-Settings) is pinned to it. It can't be renamed, edited, deleted, hidden or un-starred
+Settings) is pinned to it. While `is_locked` it can't be renamed, edited or hidden
 (label_views refuses with LOCKED_MESSAGE): a different size or design is made with
-"Save as New" / Duplicate, which creates an ordinary template.
+"Save as New" / Duplicate, which creates an ordinary template. A Super Admin /
+Administrator can Unlock it (POST …/lock/ {is_locked: false}) to edit it in place and
+Lock it again; locking keeps the design it has then ("Restore Default" brings the spec
+back). Locked or not it stays the default and can't be deleted or un-starred.
 
 `ensure_system_template()` runs on every template-list / settings read and from
-tenant defaults, and heals anything that drifted (a restored backup, a direct DB edit,
-an older build). The frontend keeps a mirror of this spec in
+tenant defaults. It creates / adopts the template with the spec, and afterwards heals
+only the flags (one live system row, default, shown, not deleted, workflows pinned) —
+never the design, which may have been changed while unlocked. The frontend keeps a mirror of this spec in
 frontend/src/labels/labelModel.js (OPTICAL_BARCODE_TEMPLATE) for offline fallback.
 """
 import copy
@@ -28,7 +32,14 @@ from .label_presets import barcode, field, _layout
 SYSTEM_NAME = 'Optical Barcode'
 SYSTEM_PRESET_KEY = 'optical_barcode_92x12'
 LOCKED_MESSAGE = ('“Optical Barcode” is the locked system template — it can’t be changed, renamed, '
-                  'hidden or deleted. Use “Save as New” to make your own copy with a different size or design.')
+                  'hidden or deleted. Use “Save as New” to make your own copy with a different size or design, '
+                  'or ask a Super Admin / Administrator to unlock it.')
+UNLOCK_ROLES = {'SUPER_ADMIN', 'ADMINISTRATOR'}
+
+
+def can_unlock(user):
+    from .label_fields import user_role
+    return user_role(user) in UNLOCK_ROLES
 
 SYSTEM_SHEET = {'cols': 2, 'rows': 19, 'marginTopMm': 7, 'marginLeftMm': 6.5, 'colGapMm': 4, 'rowGapMm': 3}
 
@@ -73,17 +84,12 @@ def clean_system_layout():
 
 
 def is_locked(tpl):
-    return bool(tpl and (tpl.is_locked or tpl.is_system_default))
+    return bool(tpl and tpl.is_locked)
 
 
-def _in_spec(tpl):
-    w, h, layout = clean_system_layout()
-    return (
-        not tpl.is_deleted and tpl.is_system_default and tpl.is_locked and tpl.is_default and not tpl.is_hidden
-        and tpl.name == SYSTEM_NAME and tpl.description == SYSTEM_SPEC['description']
-        and tpl.printer_type == 'a4' and tpl.label_type == 'optical' and tpl.preset_key == SYSTEM_PRESET_KEY
-        and float(tpl.width_mm) == w and float(tpl.height_mm) == h and tpl.layout == layout
-    )
+def _flags_ok(tpl):
+    return (not tpl.is_deleted and tpl.is_system_default and tpl.is_default and not tpl.is_hidden
+            and tpl.preset_key == SYSTEM_PRESET_KEY)
 
 
 def _settings_pinned(settings_obj, tpl):
@@ -107,7 +113,7 @@ def ensure_system_template():
 
     tpl = LabelTemplate.all_objects.filter(is_system_default=True).order_by('created_at').first()
     settings_obj = LabelPrintSettings.load()
-    if tpl is not None and _in_spec(tpl) and _settings_pinned(settings_obj, tpl) \
+    if tpl is not None and _flags_ok(tpl) and _settings_pinned(settings_obj, tpl) \
             and not LabelTemplate.objects.filter(is_default=True).exclude(pk=tpl.pk).exists():
         return tpl
 
@@ -118,50 +124,60 @@ def ensure_system_template():
         for extra in systems[1:]:  # never more than one system template
             LabelTemplate.all_objects.filter(pk=extra.pk).update(is_system_default=False, is_locked=False, is_default=False)
 
-        w, h, layout = clean_system_layout()
-        if tpl is None:
-            # Adopt the tenant's own "Optical Barcode" (any casing) so print history and
-            # workflow assignments keep pointing at it. Its earlier design is kept as an
-            # ordinary hidden copy (and in version history) before it is reset to the spec.
-            tpl = (LabelTemplate.objects.filter(name__iexact=SYSTEM_NAME).order_by('-is_default', 'created_at').first()
-                   or LabelTemplate.objects.filter(preset_key=SYSTEM_PRESET_KEY).order_by('created_at').first())
-            if tpl is not None and (float(tpl.width_mm) != w or float(tpl.height_mm) != h or tpl.layout != layout
-                                    or tpl.printer_type != 'a4'):
-                LabelTemplate.objects.create(
-                    name=_free_name(LabelTemplate, f'{tpl.name} (previous design)'), description=tpl.description,
-                    printer_type=tpl.printer_type, width_mm=tpl.width_mm, height_mm=tpl.height_mm,
-                    layout=copy.deepcopy(tpl.layout), label_type=tpl.label_type, is_hidden=True,
-                    updated_by_name='system',
-                )
-
-        if tpl is None:
-            # A free name first: a soft-deleted template may still be called "Optical Barcode".
-            for stale in LabelTemplate.all_objects.filter(name__iexact=SYSTEM_NAME, is_deleted=True):
-                LabelTemplate.all_objects.filter(pk=stale.pk).update(name=f'{stale.name} (deleted {str(stale.pk)[:8]})'[:120])
-            tpl = LabelTemplate(version=1)
-        elif tpl.pk and not _in_spec(tpl) and (float(tpl.width_mm) != w or float(tpl.height_mm) != h
-                                              or tpl.layout != layout or tpl.printer_type != 'a4'):
-            _snapshot(tpl, 'system')
-            tpl.version += 1
-
-        # Another live template holding the exact name would clash with the system one.
-        for clash in LabelTemplate.objects.filter(name__iexact=SYSTEM_NAME).exclude(pk=tpl.pk):
-            LabelTemplate.objects.filter(pk=clash.pk).update(name=_free_name(LabelTemplate, f'{SYSTEM_NAME} (custom)'))
-
-        tpl.name = SYSTEM_NAME
-        tpl.description = SYSTEM_SPEC['description']
-        tpl.printer_type = 'a4'
-        tpl.width_mm, tpl.height_mm, tpl.layout = w, h, layout
-        tpl.label_type = 'optical'
-        tpl.preset_key = SYSTEM_PRESET_KEY
-        tpl.is_system_default = True
-        tpl.is_locked = True
-        tpl.is_default = True
-        tpl.is_hidden = False
-        tpl.is_deleted = False
-        tpl.save()  # LabelTemplate.save clears is_default on every other row
+        if tpl is not None:
+            # Existing system template: heal the flags only; its design is left alone.
+            tpl.is_system_default = True
+            tpl.is_default = True
+            tpl.is_hidden = False
+            tpl.is_deleted = False
+            tpl.preset_key = SYSTEM_PRESET_KEY
+            tpl.save()  # LabelTemplate.save clears is_default on every other row
+        else:
+            tpl = _create_or_adopt(LabelTemplate, _snapshot)
 
         for k in ('inventory_template', 'purchase_template', 'barcode_printing_template'):
             setattr(settings_obj, f'{k}_id', tpl.pk)
         settings_obj.save(update_fields=['inventory_template', 'purchase_template', 'barcode_printing_template', 'updated_at'])
+    return tpl
+
+
+def _create_or_adopt(LabelTemplate, _snapshot):
+    """First run for a tenant: adopt its own "Optical Barcode" (any casing) so print
+    history and workflow assignments keep pointing at it — its earlier design is kept as
+    an ordinary hidden copy and in version history — or create the template. Locked."""
+    w, h, layout = clean_system_layout()
+    tpl = (LabelTemplate.objects.filter(name__iexact=SYSTEM_NAME).order_by('-is_default', 'created_at').first()
+           or LabelTemplate.objects.filter(preset_key=SYSTEM_PRESET_KEY).order_by('created_at').first())
+    if tpl is not None:
+        if float(tpl.width_mm) != w or float(tpl.height_mm) != h or tpl.layout != layout or tpl.printer_type != 'a4':
+            LabelTemplate.objects.create(
+                name=_free_name(LabelTemplate, f'{tpl.name} (previous design)'), description=tpl.description,
+                printer_type=tpl.printer_type, width_mm=tpl.width_mm, height_mm=tpl.height_mm,
+                layout=copy.deepcopy(tpl.layout), label_type=tpl.label_type, is_hidden=True,
+                updated_by_name='system',
+            )
+            _snapshot(tpl, 'system')
+            tpl.version += 1
+    else:
+        # A free name first: a soft-deleted template may still be called "Optical Barcode".
+        for stale in LabelTemplate.all_objects.filter(name__iexact=SYSTEM_NAME, is_deleted=True):
+            LabelTemplate.all_objects.filter(pk=stale.pk).update(name=f'{stale.name} (deleted {str(stale.pk)[:8]})'[:120])
+        tpl = LabelTemplate(version=1)
+
+    # Another live template holding the exact name would clash with the system one.
+    for clash in LabelTemplate.objects.filter(name__iexact=SYSTEM_NAME).exclude(pk=tpl.pk):
+        LabelTemplate.objects.filter(pk=clash.pk).update(name=_free_name(LabelTemplate, f'{SYSTEM_NAME} (custom)'))
+
+    tpl.name = SYSTEM_NAME
+    tpl.description = SYSTEM_SPEC['description']
+    tpl.printer_type = 'a4'
+    tpl.width_mm, tpl.height_mm, tpl.layout = w, h, layout
+    tpl.label_type = 'optical'
+    tpl.preset_key = SYSTEM_PRESET_KEY
+    tpl.is_system_default = True
+    tpl.is_locked = True
+    tpl.is_default = True
+    tpl.is_hidden = False
+    tpl.is_deleted = False
+    tpl.save()
     return tpl

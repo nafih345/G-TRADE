@@ -70,6 +70,7 @@ export const renameTemplate = (t, name) => axios.patch(`${BASE}/label-templates/
 export const duplicateTemplate = (id, name) => axios.post(`${BASE}/label-templates/${id}/duplicate/`, name ? { name } : {}).then((r) => normalizeTemplate(r.data));
 export const deleteTemplate = (id) => axios.delete(`${BASE}/label-templates/${id}/`);
 export const setTemplateVisibility = (id, hidden) => axios.post(`${BASE}/label-templates/${id}/visibility/`, { is_hidden: !!hidden }).then((r) => normalizeTemplate(r.data));
+export const setTemplateLock = (id, locked) => axios.post(`${BASE}/label-templates/${id}/lock/`, { is_locked: !!locked }).then((r) => normalizeTemplate(r.data));
 export const setDefaultTemplate = (id) => axios.post(`${BASE}/label-templates/${id}/set-default/`).then((r) => normalizeTemplate(r.data));
 export const restoreDefaultTemplate = (id) => axios.post(`${BASE}/label-templates/${id}/restore-default/`).then((r) => normalizeTemplate(r.data));
 export const fetchVersions = (id) => axios.get(`${BASE}/label-templates/${id}/versions/`).then((r) => r.data);

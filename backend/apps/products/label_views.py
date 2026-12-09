@@ -5,6 +5,7 @@
   /api/products/label-templates/<id>/duplicate/  copy into a new independent template
   /api/products/label-templates/<id>/set-default/
   /api/products/label-templates/<id>/visibility/      {is_hidden} — show / hide in template lists
+  /api/products/label-templates/<id>/lock/            {is_locked} — Super Admin / Administrator only
   /api/products/label-templates/<id>/restore-default/   reset to its starter preset
   /api/products/label-templates/<id>/versions/          previous saved states
   /api/products/label-templates/<id>/restore-version/   {version}
@@ -37,7 +38,7 @@ from .label_fields import (
 )
 from .label_presets import PRESETS, preset_spec
 from .label_system import (
-    LOCKED_MESSAGE, SYSTEM_PRESET_KEY, ensure_system_template, is_locked, system_spec,
+    LOCKED_MESSAGE, SYSTEM_PRESET_KEY, can_unlock, ensure_system_template, is_locked, system_spec,
 )
 from .models import LabelPrintSettings, LabelTemplate, LabelTemplateVersion, Product
 
@@ -229,6 +230,9 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
         tpl = self.get_object()
         if is_locked(tpl):
             return self._locked_response()
+        if tpl.is_system_default:
+            return Response({'detail': f'“{tpl.name}” is the permanent system default label and can’t be deleted '
+                                       '(even while unlocked).'}, status=status.HTTP_403_FORBIDDEN)
         if tpl.is_default:
             return Response({'detail': 'Make another template the default before deleting this one.'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -281,12 +285,27 @@ class LabelTemplateViewSet(viewsets.ModelViewSet):
         tpl.is_hidden = raw
         return Response(self.get_serializer(tpl).data)
 
+    @action(detail=True, methods=['post'])
+    def lock(self, request, pk=None):
+        """Unlock / re-lock a template (the "Optical Barcode" system template). Not a design
+        change: no version bump. Locking keeps the design it has now."""
+        tpl = self.get_object()
+        raw = request.data.get('is_locked')
+        if not isinstance(raw, bool):
+            return Response({'detail': 'is_locked must be true or false.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not can_unlock(request.user):
+            return Response({'detail': 'Only a Super Admin or Administrator can lock or unlock a label template.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        LabelTemplate.objects.filter(pk=tpl.pk).update(is_locked=raw, updated_by_name=_actor(request))
+        tpl.is_locked = raw
+        return Response(self.get_serializer(tpl).data)
+
     @action(detail=True, methods=['post'], url_path='restore-default')
     def restore_default(self, request, pk=None):
         tpl = self.get_object()
         if is_locked(tpl):
-            return Response(self.get_serializer(ensure_system_template()).data)  # already the spec; heals drift
-        spec = preset_spec(tpl.preset_key)
+            return self._locked_response()
+        spec = system_spec() if tpl.preset_key == SYSTEM_PRESET_KEY else preset_spec(tpl.preset_key)
         if not spec:
             return Response({'detail': 'This template was not created from a starter preset, so it has no default to restore. Use Versions to roll back instead.'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -470,6 +489,7 @@ class LabelFieldsView(APIView):
         return Response({
             'fields': field_catalog(request.user),
             'can_design': can_design(request.user),
+            'can_unlock': can_unlock(request.user),
             'can_see_restricted': can_see_restricted(request.user),
         })
 
