@@ -220,6 +220,15 @@ def _vendor_licensing_urls():
     return [*console, path('api/licence-authority/', include('apps.vendor_licensing.authority_urls'))]
 
 
+def _release_service_urls():
+    """Central software-update service (cloud only; settings_local does not install it)."""
+    from django.apps import apps as _apps
+    if not _apps.is_installed('apps.releases'):
+        return []
+    return [path('api/superadmin/releases/', include('apps.releases.urls')),
+            path('api/updates/', include('apps.releases.public_urls'))]
+
+
 def _masters_alias_urls():
     from apps.masters.urls import alias_urlpatterns
     return alias_urlpatterns
@@ -239,6 +248,7 @@ urlpatterns = [
     path('api/auth/', include('apps.authentication.urls')),
     path('api/superadmin/', include('apps.common.superadmin_urls')),
     *_vendor_licensing_urls(),
+    *_release_service_urls(),
     path('api/organization/', include('apps.common.organization_urls')),  # Phase 2 multi-company
     path('api/company/', include('apps.company.urls')),
     path('api/billing/', include('apps.billing.urls')),

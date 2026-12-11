@@ -16,6 +16,7 @@ import { useBranch } from '../../context/BranchContext';
 import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
 import { formatDate, formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
+import { printReadyScript } from '../../utils/printReady';
 
 const NAVY = '#0f1e3d';
 const IN_COLOR = '#15803d';
@@ -399,6 +400,6 @@ function printHtml(data, { company, logo, accountLabel, rangeLabel, branchLabel 
   </div>
   <div class="foot"><span>${data.truncated ? `Truncated to the first ${data.rows.length} rows. ` : ''}${data.search ? 'Rows filtered by search; summary covers the whole period.' : ''}</span>
     <span>Generated ${esc(new Date().toLocaleString())}</span></div>
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+  ${printReadyScript()}
 </body></html>`;
 }

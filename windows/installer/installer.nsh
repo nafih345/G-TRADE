@@ -440,6 +440,18 @@ FunctionEnd
   Pop $0
 !macroend
 
+; Unattended signed updates: a SYSTEM scheduled task (gtrade_ctl/update_agent.py). Registered only
+; after an install/update this build PROVED healthy, so a rolled-back old build never gets a task
+; for a command it does not have. Never fatal: without it the desktop app still offers updates.
+!macro gtRegisterUpdateAgent
+  DetailPrint "G OPTICALS: registering the automatic update agent..."
+  !insertmacro gtCtl 'update-agent register'
+  ${If} $0 != 0
+    DetailPrint "G OPTICALS: update agent not registered (error $0); updates stay available from the app."
+  ${EndIf}
+  StrCpy $0 0
+!macroend
+
 !macro customInstall
   SetShellVarContext all
   DetailPrint "G OPTICALS: configuring this computer as '$GtMode'..."
@@ -468,6 +480,8 @@ FunctionEnd
       ${ElseIf} $0 != 0
         MessageBox MB_ICONSTOP "The update did not complete (error $0) and setup could NOT confirm that G OPTICALS is running.$\r$\nNo business data was deleted, and a verified backup is taken before any database change.$\r$\nRun this setup again. If it fails again, send the folder $GtDataRoot\logs to support." /SD IDOK
         SetErrorLevel $0
+      ${Else}
+        !insertmacro gtRegisterUpdateAgent
       ${EndIf}
     ${Else}
       ${If} $GtAnswers == ""
@@ -494,6 +508,7 @@ FunctionEnd
         !insertmacro gtCtl 'connection-sheet'
         ExecShell "open" "$GtDataRoot\config\connection-sheet.txt"
       ${EndIf}
+      !insertmacro gtRegisterUpdateAgent
     ${EndIf}
   ${EndIf}
 !macroend

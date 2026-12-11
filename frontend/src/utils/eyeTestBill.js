@@ -273,6 +273,7 @@ export function buildEyeTestReceiptHtml(r, { store = {} } = {}) {
       balance > 0.004 ? row('Balance due', money(balance), true) : ''}`;
   }
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(eyeTestReceiptNo(r.testNo) || 'Eye Test Receipt')}</title>
+<meta name="gtrade-print-kind" content="receipt"/><meta name="gtrade-roll-width" content="80" data-margin-v="8"/>
 <style>
   @page { size: 80mm auto; margin: 4mm; }
   body { font-family: Arial, Helvetica, sans-serif; color: #000; font-size: 12px; margin: 0 auto; width: 72mm; }

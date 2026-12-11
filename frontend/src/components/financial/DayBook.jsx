@@ -20,6 +20,7 @@ import { useBranch } from '../../context/BranchContext';
 import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
 import { formatDate, formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
+import { printReadyScript } from '../../utils/printReady';
 
 const NAVY = '#0f1e3d';
 const IN_COLOR = '#15803d';
@@ -544,6 +545,6 @@ function printHtml(data, { company, logo, rangeLabel, filterLabel, branchLabel }
   ${modes ? `<div class="modes">${modes}</div>` : ''}
   <div class="foot"><span>${data.truncated ? `Truncated to the first ${data.rows.length} transactions. ` : ''}${data.matched.filtered ? 'Rows filtered; summary covers every transaction in the period.' : ''}</span>
     <span>Generated ${esc(new Date().toLocaleString())}</span></div>
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+  ${printReadyScript()}
 </body></html>`;
 }

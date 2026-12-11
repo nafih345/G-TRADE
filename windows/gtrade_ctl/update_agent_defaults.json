@@ -1,0 +1,8 @@
+{
+ "_comment": "Update Agent defaults (scheduled task, LocalSystem). serviceUrl and channel must equal windows/desktop/lib/update-config.json (tests/test_update_agent.py checks). Per-PC overrides: <data root>\\config\\update-agent.json (administrators) or the GTRADE_UPDATE_SERVICE_URL environment variable; an empty serviceUrl turns the agent off.",
+ "serviceUrl": "https://g-trade-backend.onrender.com/api/updates",
+ "channel": "stable",
+ "autoInstall": true,
+ "quietMinutes": 10,
+ "checkIntervalHours": 6
+}

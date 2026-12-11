@@ -13,11 +13,12 @@ export const printSalesInvoiceReceipt = (invoice, paperSize, documentType = 'SAL
   printBill({ doc: invoice, documentType, paperOverride: paperSize });
 };
 
-export const downloadPdfInvoice = (invoice, documentType = 'SALES_INVOICE') => {
+// paperSize: the paper the preview is showing — the PDF must be that same layout.
+export const downloadPdfInvoice = (invoice, documentType = 'SALES_INVOICE', paperSize) => {
   if (!invoice) return;
   // Same flow with the assigned template — the browser's print dialog offers "Save as PDF"
   // and suggests the document number as the file name (the print window's <title>).
-  printBill({ doc: invoice, documentType });
+  printBill({ doc: invoice, documentType, paperOverride: paperSize });
 };
 
 export default printSalesInvoiceReceipt;

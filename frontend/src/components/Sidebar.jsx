@@ -17,6 +17,7 @@ import {
   AdminPanelSettingsOutlined as AdminIcon,
   BusinessOutlined as ClientsIcon,
   VpnKeyOutlined as LicenceIcon,
+  SystemUpdateAlt as UpdatesIcon,
   SettingsOutlined as SettingsIcon,
   ChevronLeft as ChevronLeftIcon,
   Menu as MenuIcon,
@@ -231,6 +232,11 @@ const menuItems = [
   // the Windows edition customer subscriptions live inside Client Management.
   ...(IS_LOCAL_EDITION ? [] : [{ text: 'Licences & Plans', icon: <LicenceIcon />, path: '/superadmin/licences',
     roles: ['*'], platformOnly: true }]),
+  // Software Updates: the release console on the cloud (platform owner); this installation's signed
+  // updates on the Windows edition (administrators, installed from the desktop app).
+  IS_LOCAL_EDITION
+    ? { text: 'Software Updates', icon: <UpdatesIcon />, path: '/software-updates', roles: ['SUPER_ADMIN', 'ADMINISTRATOR'] }
+    : { text: 'Software Updates', icon: <UpdatesIcon />, path: '/software-updates', roles: ['*'], platformOnly: true },
 ];
 
 

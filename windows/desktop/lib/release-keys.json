@@ -1,0 +1,6 @@
+{
+ "comment": "Trusted Ed25519 public keys for signed release manifests (apps/releases/manifest.py). Production key gtr-20261211-7395f7 generated 2026-12-11 with windows/tooling/sign_release.py generate-key; its private key is kept by the owner OFFLINE, never in this repository or on a server. Keep identical to the other trusted-key file (backend/apps/releases/release_public_keys.json <-> windows/desktop/lib/release-keys.json; tests check).",
+ "keys": {
+  "gtr-20261211-7395f7": "B5J/BZLxyzTFsUUuVNlrhAoRsfFoXX2uyQMR1bh9fWI="
+ }
+}

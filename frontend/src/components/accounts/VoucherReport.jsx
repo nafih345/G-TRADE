@@ -20,6 +20,7 @@ import { useBranch } from '../../context/BranchContext';
 import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
 import { formatDate, formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
+import { printReadyScript } from '../../utils/printReady';
 
 const NAVY = '#0f1e3d';
 const MODE_COLORS = { Cash: '#15803d', UPI: '#7c3aed', Card: '#0369a1', Bank: '#1d4ed8', Cheque: '#a16207' };
@@ -542,6 +543,6 @@ function printHtml(data, meta, { company, logo, rangeLabel, filterLabel }) {
   ${modes ? `<div class="modes">${modes}</div>` : ''}
   <div class="foot"><span>${data.truncated ? `Truncated to the first ${data.rows.length} vouchers.` : ''}</span>
     <span>Generated ${esc(new Date().toLocaleString())}</span></div>
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+  ${printReadyScript()}
 </body></html>`;
 }

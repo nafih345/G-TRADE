@@ -18,14 +18,20 @@ const MM_PER_IN = 25.4;
 const PT_PER_IN = 72;
 const PX_PER_IN = 96;
 
-/** Sheet sizes in portrait mm. Names are what webContents.print() accepts. */
+/**
+ * Sheet sizes in portrait mm, with the Windows paper code (DMPAPER_*) and Chromium's media name.
+ * The paper code matters: webContents.print({ pageSize: 'A5' }) reaches the driver as a custom
+ * width x length (DM_PAPERWIDTH/DM_PAPERLENGTH), which many drivers ignore (verified: EPSON L3110
+ * stays on A4), and Chromium then CENTRES the smaller page on the larger sheet. Sent by code
+ * (DM_PAPERSIZE, via mediaSize.vendor_id) the driver really switches paper. See buildPrintOptions.
+ */
 const SHEETS = {
-  A3: { w: 297, h: 420 },
-  A4: { w: 210, h: 297 },
-  A5: { w: 148, h: 210 },
-  A6: { w: 105, h: 148 },
-  Letter: { w: 215.9, h: 279.4 },
-  Legal: { w: 215.9, h: 355.6 },
+  A3: { w: 297, h: 420, dmPaper: 8, media: 'ISO_A3' },
+  A4: { w: 210, h: 297, dmPaper: 9, media: 'ISO_A4' },
+  A5: { w: 148, h: 210, dmPaper: 11, media: 'ISO_A5' },
+  A6: { w: 105, h: 148, dmPaper: 70, media: 'ISO_A6' },
+  Letter: { w: 215.9, h: 279.4, dmPaper: 1, media: 'NA_LETTER' },
+  Legal: { w: 215.9, h: 355.6, dmPaper: 5, media: 'NA_LEGAL' },
 };
 
 /** Paper choices offered in the preview. 'document' = the size the document was designed for. */
@@ -224,12 +230,25 @@ function buildPrintOptions(settings, pageMm, { silent = true } = {}) {
   if (s.destination !== PDF_DESTINATION) out.deviceName = s.destination;
   const match = matchSheet(pageMm.widthMm, pageMm.heightMm);
   if (match) {
-    out.pageSize = match.name;
+    // By Windows paper code, not by name: see SHEETS. Electron hands mediaSize to Chromium as is.
+    out.mediaSize = sheetMediaSize(match.name);
     if (match.landscape) out.landscape = true;
   } else {
     out.pageSize = { width: Math.round(pageMm.widthMm * 1000), height: Math.round(pageMm.heightMm * 1000) };
   }
   return out;
+}
+
+/** Chromium media-size settings for a standard sheet, carrying its Windows paper code. */
+function sheetMediaSize(name) {
+  const sh = SHEETS[name];
+  const w = Math.round(sh.w * 1000);
+  const h = Math.round(sh.h * 1000);
+  return {
+    name: sh.media, custom_display_name: name, width_microns: w, height_microns: h, vendor_id: String(sh.dmPaper),
+    imageable_area_left_microns: 0, imageable_area_bottom_microns: 0,
+    imageable_area_right_microns: w, imageable_area_top_microns: h, is_default: true,
+  };
 }
 
 /** {name, landscape} when (w, h) is a standard sheet within 1.5 mm, else null. */
@@ -466,7 +485,7 @@ function measureScript(contentWidthMm) {
 module.exports = {
   SHEETS, PAPER_CHOICES, MARGIN_CHOICES, PDF_DESTINATION, MAX_COPIES, ROLL_MAX_MM,
   cssLengthToMm, parsePageSize, parseMarginShorthand, findRawPageSize, describeDocument, rollLengthMm,
-  effectiveMarginsMm, sanitizeSettings, orientationApplies, buildRenderPlan, buildPrintOptions, matchSheet,
+  effectiveMarginsMm, sanitizeSettings, orientationApplies, buildRenderPlan, buildPrintOptions, matchSheet, sheetMediaSize,
   describePaper, pdfInfo, classifyPrinter, parsePrinterInventory, mergePrinters, chooseDestination,
   destinationWarnings, printFailureMessage, pdfFileName, PROBE_SCRIPT, measureScript,
 };

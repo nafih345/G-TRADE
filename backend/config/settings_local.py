@@ -38,7 +38,7 @@ if _windows_dir.is_dir() and str(_windows_dir) not in sys.path:
     sys.path.append(str(_windows_dir))
 GTRADE_MODE = os.environ.get('GTRADE_MODE', 'standalone')
 GTRADE_INSTALL_ID = os.environ.get('GTRADE_INSTALL_ID', '')
-GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.0')
+GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.1')
 # Oldest desktop client this server accepts (Electron compares on connect).
 GTRADE_MIN_CLIENT_VERSION = os.environ.get('GTRADE_MIN_CLIENT_VERSION', '1.0.0')
 
@@ -164,6 +164,9 @@ LOGGING = {
 # public key. A customer installation has no key file: the console there can never issue anything,
 # and it verifies licences with the embedded public keys only. Never from the environment here.
 INSTALLED_APPS = [*INSTALLED_APPS, 'apps.licensing']
+# The central release service is the vendor's cloud console; an installation only CONSUMES it
+# (the desktop app checks, verifies and installs signed releases), so it is not installed here.
+INSTALLED_APPS = [a for a in INSTALLED_APPS if a != 'apps.releases']
 GTRADE_LICENSE_SIGNING_KEY_ID = GTRADE_LICENSE_SIGNING_KEY = ''
 GTRADE_LICENSE_SIGNING_KEY_FILE = '' if RUNNING_TESTS else str(DATA_ROOT / 'config' / 'license' / 'vendor-signing.dpapi')
 GTRADE_LICENSE_VERIFY_KEYS = ''

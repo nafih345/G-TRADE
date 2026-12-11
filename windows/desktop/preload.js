@@ -39,6 +39,20 @@ contextBridge.exposeInMainWorld('gtradeDesktop', Object.freeze({
     toggleMaximize: () => invoke('win:toggleMaximize'),
     close: () => invoke('win:close'),
   }),
+  // Software updates (lib/updater.js): signed releases, verified before download and install.
+  updates: Object.freeze({
+    status: () => invoke('updates:status'),
+    check: () => invoke('updates:check'),
+    download: () => invoke('updates:download'),
+    install: (opts) => invoke('updates:install', { confirmBusy: Boolean(opts && opts.confirmBusy), activeUsers: Number(opts && opts.activeUsers) || 0 }),
+    setChannel: (channel) => invoke('updates:setChannel', String(channel || '')),
+    onChange: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_event, info) => callback(info);
+      ipcRenderer.on('gtrade:update', listener);
+      return () => ipcRenderer.removeListener('gtrade:update', listener);
+    },
+  }),
   connection: Object.freeze({
     probe: (serverUrl) => invoke('conn:probe', String(serverUrl || '')),
     pair: (serverUrl, code) => invoke('conn:pair', { serverUrl: String(serverUrl || ''), code: String(code || '') }),

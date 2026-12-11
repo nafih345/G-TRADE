@@ -171,6 +171,11 @@ def copy_tree(src: Path, dest: Path, exclude_dirs=frozenset(), exclude_files=())
 
 def build_app(out: Path, version: str, spa: Path | None) -> Path:
     app = out / 'app' / version
+    # One application version per package: a stale app\<old version> would ship and be listed in the manifest.
+    if (out / 'app').exists():
+        for old in (out / 'app').iterdir():
+            if old.is_dir() and old.name != version:
+                shutil.rmtree(old)
     copy_tree(ROOT / 'backend', app / 'backend', BACKEND_EXCLUDE_DIRS, BACKEND_EXCLUDE_FILES)
     # Developer configuration (database.json with a developer password, demo licence) must never ship.
     for f in list((app / 'backend').rglob('database.json')) + list((app / 'backend').rglob('settings.json')):

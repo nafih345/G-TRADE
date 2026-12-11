@@ -19,6 +19,7 @@ import {
 import { useBranch } from '../context/BranchContext';
 import { apiErrorMessage } from '../utils/apiError';
 import { notify } from '../utils/notify';
+import { printReadyScript } from '../utils/printReady';
 
 const API = '/api/company/stock-transfers/';
 const STATUS_COLORS = {
@@ -217,7 +218,7 @@ function printNote(t) {
     <p><b>Status:</b> ${esc(STATUS_LABELS[t.status] || t.status)} &nbsp; <b>Dispatched:</b> ${esc(fmtDate(t.dispatched_at))} ${esc(t.dispatched_by)} &nbsp; <b>Received:</b> ${esc(fmtDate(t.received_at))} ${esc(t.received_by)}</p>
     <table><thead><tr><th>Product</th><th>SKU</th><th>Sent</th><th>Received</th></tr></thead><tbody>${body}</tbody></table>
     <p>${esc(t.notes || '')}</p><p style="margin-top:48px">Dispatched by: ____________ &nbsp;&nbsp; Received by: ____________</p>
-    <script>window.onload=()=>window.print()</script></body></html>`);
+    ${printReadyScript()}</body></html>`);
   w.document.close();
 }
 

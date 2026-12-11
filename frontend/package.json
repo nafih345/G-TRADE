@@ -1,7 +1,7 @@
 {
   "name": "nova-erp-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -38,6 +38,8 @@
     "test:customer-branding": "node --test src/utils/__tests__/customerBranding.test.js",
     "test:ui-scale": "node --import ./src/utils/__tests__/viteResolve.mjs --test src/utils/__tests__/uiScale.test.js",
     "test:desktop-print": "node --test src/utils/__tests__/desktopPrint.test.js",
+    "test:print-engine": "node --test src/utils/__tests__/printEngine.test.js",
+    "test:print-regression": "node scripts/print-regression/run.mjs",
     "test:vendor-licensing": "node --test src/utils/__tests__/vendorLicensing.test.js",
     "test:offer-whatsapp": "node --test src/utils/__tests__/offerWhatsApp.test.js",
     "test:eye-test-whatsapp": "node --test src/utils/__tests__/eyeTestWhatsApp.test.js",

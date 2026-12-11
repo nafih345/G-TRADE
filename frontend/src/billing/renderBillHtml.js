@@ -9,6 +9,7 @@ import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 import { formatMoney, formatDate, getCurrencySymbol, getTaxLabel, getTaxRegLabel, isTaxEnabled, isGstSplit, taxText } from '../utils/localeFormat.js';
 import { unitWord } from '../utils/lensUnits.js';
+import { printReadyScript } from '../utils/printReady.js';
 import { billLabel as L, billLabelText, billHtmlAttrs, BILL_I18N_CSS } from './billI18n.js';
 
 const PAPER = {
@@ -695,11 +696,16 @@ export function renderBillHtml(template, model, opts = {}) {
   const bodyInner = parts.filter(Boolean).join('\n');
 
   const body = thermal ? bodyInner : `<div class="wrap">${bodyInner}</div>`;
-  const autoPrint = opts.autoPrint
-    ? `<script>window.onload=function(){setTimeout(function(){try{window.focus();window.print();}catch(e){}},250);};<\/script>`
+  // Same ready routine as the visual engine (utils/printReady.js): waits for images / fonts, and
+  // gives a roll receipt an exact @page height (`size: 80mm auto` is invalid CSS, so browsers
+  // dropped it and printed the receipt on the printer's default sheet).
+  const autoPrint = printReadyScript({ autoPrint: !!opts.autoPrint });
+  const m = template?.margins || {};
+  const rollMeta = thermal
+    ? `<meta name="gtrade-print-kind" content="receipt"/>${paperDimensions(template).h ? '' : `<meta name="gtrade-roll-width" content="${paperDimensions(template).w}" data-margin-v="${(m.top ?? 3) + (m.bottom ?? 3)}"/>`}`
     : '';
 
-  return `<!DOCTYPE html><html ${billHtmlAttrs()}><head><meta charset="utf-8" />
+  return `<!DOCTYPE html><html ${billHtmlAttrs()}><head><meta charset="utf-8" />${rollMeta}
     <title>${esc(billLabelText(model.document.title || 'Bill'))} ${esc(model.document.number || '')}</title>
     ${buildStyles(template, thermal, styles)}
     <style>${BILL_I18N_CSS}</style>

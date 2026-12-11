@@ -8,6 +8,7 @@ import {
 } from '@mui/icons-material';
 import { getBusinessPrefs, formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
+import { printReadyScript } from '../../utils/printReady';
 
 export const NAVY = '#0f1e3d';
 export const MODE_COLORS = { Cash: '#15803d', UPI: '#7c3aed', Card: '#0369a1', Bank: '#1d4ed8', Cheque: '#a16207', Credit: '#64748b', Mixed: '#475569' };
@@ -82,7 +83,7 @@ export function printShell({ title, company, logo, meta = [], body, landscape = 
   <div class="meta">${meta.filter(Boolean).map(([k, v]) => `<span><b>${esc(k)}:</b> ${esc(v)}</span>`).join('')}</div>
   ${body}
   <div class="foot"><span>${esc(footNote)}</span><span>Generated ${esc(new Date().toLocaleString())}</span></div>
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+  ${printReadyScript()}
 </body></html>`;
 }
 

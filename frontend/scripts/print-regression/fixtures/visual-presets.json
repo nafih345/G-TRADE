@@ -1,0 +1,5366 @@
+[
+ {
+  "preset_key": "classic-a4",
+  "name": "Classic Tax Invoice (A4)",
+  "template_type": "STANDARD",
+  "description": "Full GST tax invoice with tax summary, payment details, terms and signature.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Classic Blue",
+    "useBrand": false,
+    "primary": "#1d4ed8",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#1d4ed8"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#1d4ed8",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Invoice No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "document.dueDate",
+         "label": "Due Date"
+        },
+        {
+         "field": "document.paymentStatus",
+         "label": "Status"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#1d4ed8",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.orderNumber",
+         "label": "Order Ref"
+        },
+        {
+         "field": "document.reference",
+         "label": "Reference"
+        },
+        {
+         "field": "document.salesperson",
+         "label": "Salesperson"
+        },
+        {
+         "field": "document.branch",
+         "label": "Branch"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 76.0,
+     "elements": [
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "taxsum",
+       "type": "taxSummary",
+       "x": 0.0,
+       "y": 11.0,
+       "w": 112.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "showHsn": false
+      },
+      {
+       "id": "pay",
+       "type": "payment",
+       "x": 0.0,
+       "y": 34.0,
+       "w": 112.0,
+       "h": 18.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "show": {
+        "method": true,
+        "reference": true,
+        "splits": true,
+        "paid": false,
+        "balance": false,
+        "status": false,
+        "bank": true,
+        "upi": true
+       },
+       "title": "Payment"
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 52.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "additionalDiscount",
+         "label": ""
+        },
+        {
+         "key": "taxableAmount",
+         "label": ""
+        },
+        {
+         "key": "cgst",
+         "label": ""
+        },
+        {
+         "key": "sgst",
+         "label": ""
+        },
+        {
+         "key": "igst",
+         "label": ""
+        },
+        {
+         "key": "cess",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "shipping",
+         "label": ""
+        },
+        {
+         "key": "otherCharges",
+         "label": ""
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#1d4ed8"
+       },
+       "divider": true
+      },
+      {
+       "id": "terms",
+       "type": "text",
+       "x": 0.0,
+       "y": 55.0,
+       "w": 112.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#475569",
+        "lineHeight": 1.35
+       },
+       "text": "1. Goods once sold will not be taken back or exchanged.\n2. Spectacles are made to prescription; please collect within 30 days.\n3. Subject to local jurisdiction.",
+       "title": "Terms & Conditions"
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 128.0,
+       "y": 56.0,
+       "w": 62.0,
+       "h": 18.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Thank you for your business!"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Item / Description",
+        "width": 37.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "hsn",
+        "label": "HSN",
+        "width": 9.0,
+        "align": "center",
+        "visible": false
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 7.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 12.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "discount",
+        "label": "Disc",
+        "width": 10.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxPercent",
+        "label": "GST %",
+        "width": 8.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxAmount",
+        "label": "GST",
+        "width": 10.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 13.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "classic-a4"
+ },
+ {
+  "preset_key": "modern-a4",
+  "name": "Modern Invoice (A4)",
+  "template_type": "STANDARD",
+  "description": "Colour banner header, UPI QR and a clean items table.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#99f6e4",
+    "headerBg": "#0f766e",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 64.0,
+     "elements": [
+      {
+       "id": "banner",
+       "type": "box",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 30.0,
+       "style": {
+        "bg": "#0f766e",
+        "radius": 2.0
+       }
+      },
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 3.0,
+       "y": 3.0,
+       "w": 24.0,
+       "h": 24.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 30.0,
+       "y": 3.0,
+       "w": 95.0,
+       "h": 25.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "color": "#ffffff"
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 18.0,
+       "nameColor": "#ffffff"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 125.0,
+       "y": 4.0,
+       "w": 62.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 18.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#ffffff",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "number",
+       "type": "field",
+       "x": 125.0,
+       "y": 15.0,
+       "w": 62.0,
+       "h": 6.0,
+       "style": {
+        "fontSize": 10.0,
+        "fontWeight": 600,
+        "color": "#ccfbf1",
+        "align": "right"
+       },
+       "field": "document.number",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "# ",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "date",
+       "type": "field",
+       "x": 125.0,
+       "y": 21.0,
+       "w": 62.0,
+       "h": 6.0,
+       "style": {
+        "fontSize": 9.0,
+        "color": "#ccfbf1",
+        "align": "right"
+       },
+       "field": "document.date",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 34.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "padding": 1.0
+       },
+       "protected": true,
+       "title": "",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": true,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 34.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.dueDate",
+         "label": "Due Date"
+        },
+        {
+         "field": "document.paymentStatus",
+         "label": "Payment"
+        },
+        {
+         "field": "document.orderNumber",
+         "label": "Order Ref"
+        },
+        {
+         "field": "document.salesperson",
+         "label": "Served by"
+        },
+        {
+         "field": "document.branch",
+         "label": "Branch"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 26.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 110.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "pay",
+       "type": "payment",
+       "x": 0.0,
+       "y": 12.0,
+       "w": 110.0,
+       "h": 20.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "show": {
+        "method": true,
+        "reference": true,
+        "splits": true,
+        "paid": false,
+        "balance": false,
+        "status": false,
+        "bank": true,
+        "upi": true
+       },
+       "title": "Payment Details"
+      },
+      {
+       "id": "qr",
+       "type": "qr",
+       "x": 0.0,
+       "y": 34.0,
+       "w": 24.0,
+       "h": 24.0,
+       "style": {},
+       "source": "upi",
+       "field": "document.number",
+       "customText": ""
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 50.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "additionalDiscount",
+         "label": ""
+        },
+        {
+         "key": "taxableAmount",
+         "label": ""
+        },
+        {
+         "key": "cgst",
+         "label": ""
+        },
+        {
+         "key": "sgst",
+         "label": ""
+        },
+        {
+         "key": "igst",
+         "label": ""
+        },
+        {
+         "key": "cess",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "shipping",
+         "label": ""
+        },
+        {
+         "key": "otherCharges",
+         "label": ""
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#0f766e"
+       },
+       "divider": true
+      },
+      {
+       "id": "terms",
+       "type": "text",
+       "x": 28.0,
+       "y": 34.0,
+       "w": 84.0,
+       "h": 24.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#475569",
+        "lineHeight": 1.35
+       },
+       "text": "1. Goods once sold will not be taken back or exchanged.\n2. Spectacles are made to prescription; please collect within 30 days.\n3. Subject to local jurisdiction.",
+       "title": "Terms & Conditions"
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 128.0,
+       "y": 42.0,
+       "w": 62.0,
+       "h": 18.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Thank you for choosing us!"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Item / Description",
+        "width": 37.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "hsn",
+        "label": "HSN",
+        "width": 9.0,
+        "align": "center",
+        "visible": false
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 7.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 12.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "discount",
+        "label": "Disc",
+        "width": 10.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxPercent",
+        "label": "GST %",
+        "width": 8.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxAmount",
+        "label": "GST",
+        "width": 10.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 13.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f766e"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f0fdfa",
+      "borders": "rows",
+      "borderColor": "#99f6e4",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "modern-a4"
+ },
+ {
+  "preset_key": "compact-a5",
+  "name": "Compact Bill (A5)",
+  "template_type": "COMPACT",
+  "description": "Space-saving half-page bill.",
+  "paper_size": "A5",
+  "orientation": "portrait",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Classic Blue",
+    "useBrand": false,
+    "primary": "#1d4ed8",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 39.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 18.0,
+       "h": 14.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 20.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 7.0,
+        "shrinkToFit": true
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": false,
+        "address": true,
+        "phone": true,
+        "email": false,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 13.0,
+       "nameColor": "#1d4ed8"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 86.0,
+       "y": 0.0,
+       "w": 46.0,
+       "h": 7.0,
+       "style": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#1d4ed8",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 86.0,
+       "y": 8.0,
+       "w": 46.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "document.paymentStatus",
+         "label": "Status"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 13.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 23.0,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.6,
+       "color": "#1d4ed8",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 25.0,
+       "w": 132.0,
+       "h": 13.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "protected": true,
+       "title": "",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": false,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": false
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 35.0,
+     "elements": [
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 62.0,
+       "y": 0.0,
+       "w": 70.0,
+       "h": 34.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 10.5,
+        "fontWeight": 800,
+        "color": "#1d4ed8"
+       },
+       "divider": true
+      },
+      {
+       "id": "paymethod",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 58.0,
+       "h": 6.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "field": "payment.method",
+       "label": "Paid by",
+       "labelPosition": "left",
+       "labelWidth": 16.0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 7.0,
+       "w": 58.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 0.0,
+       "y": 22.0,
+       "w": 50.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Signature",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 102.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "Thank you! Visit again."
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 102.0,
+       "y": 0.0,
+       "w": 30.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page}/{pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 6.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Item",
+        "width": 48.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 9.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 17.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 20.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 7.5,
+       "fontWeight": 700,
+       "color": "#0f172a",
+       "bg": "#e2e8f0"
+      },
+      "bodyStyle": {
+       "fontSize": 7.5
+      },
+      "rowPadding": 1.1,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": false,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": false,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "compact-a5"
+ },
+ {
+  "preset_key": "thermal-80",
+  "name": "Thermal Receipt (80 mm)",
+  "template_type": "THERMAL_80",
+  "description": "80 mm roll receipt \u2014 the page is exactly as long as the bill.",
+  "paper_size": "80mm",
+  "orientation": "portrait",
+  "margins": {
+   "top": 3,
+   "right": 3,
+   "bottom": 3,
+   "left": 3
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Thermal",
+    "useBrand": false,
+    "primary": "#000000",
+    "accent": "#000000",
+    "text": "#000000",
+    "muted": "#000000",
+    "border": "#000000",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Courier New', Courier, monospace",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 54.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 28.0,
+       "y": 0.0,
+       "w": 18.0,
+       "h": 9.0,
+       "style": {
+        "align": "center"
+       },
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 0.0,
+       "y": 9.5,
+       "w": 74.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 7.5,
+        "shrinkToFit": true,
+        "align": "center"
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": false,
+        "address": true,
+        "phone": true,
+        "email": false,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 12.0,
+       "nameColor": "#000000"
+      },
+      {
+       "id": "rule1",
+       "type": "line",
+       "x": 0.0,
+       "y": 27.0,
+       "w": 74.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 0.0,
+       "y": 28.0,
+       "w": 74.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 9.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "align": "center"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 0.0,
+       "y": 33.0,
+       "w": 74.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Bill"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "party.name",
+         "label": "Name"
+        },
+        {
+         "field": "party.phone",
+         "label": "Ph"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 13.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule2",
+       "type": "line",
+       "x": 0.0,
+       "y": 52.5,
+       "w": 74.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      }
+     ]
+    },
+    "summary": {
+     "height": 38.0,
+     "elements": [
+      {
+       "id": "rule3",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 74.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 0.0,
+       "y": 1.0,
+       "w": 74.0,
+       "h": 26.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid"
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due"
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 10.5,
+        "fontWeight": 800,
+        "color": "#000000"
+       },
+       "divider": true
+      },
+      {
+       "id": "paymethod",
+       "type": "field",
+       "x": 0.0,
+       "y": 27.5,
+       "w": 74.0,
+       "h": 4.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "field": "payment.method",
+       "label": "Paid by",
+       "labelPosition": "left",
+       "labelWidth": 14.0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "thanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 74.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.0,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "text": "Thank you! Visit again."
+      }
+     ]
+    },
+    "footer": {
+     "height": 0,
+     "elements": []
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 0.5,
+     "marginBottom": 0.5,
+     "table": {
+      "columns": [
+       {
+        "key": "name",
+        "label": "Item",
+        "width": 42.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 10.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 22.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amt",
+        "width": 26.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#000000",
+       "bg": "transparent"
+      },
+      "bodyStyle": {
+       "fontSize": 8.0
+      },
+      "rowPadding": 0.6,
+      "cellPadX": 0.5,
+      "currencyInTable": false,
+      "zebra": false,
+      "zebraColor": "#f8fafc",
+      "borders": "header",
+      "borderColor": "#000000",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": false,
+      "showPower": true,
+      "showVariant": false,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "thermal-80"
+ },
+ {
+  "preset_key": "thermal-58",
+  "name": "Thermal Receipt (58 mm)",
+  "template_type": "THERMAL_58",
+  "description": "58 mm roll receipt for small printers.",
+  "paper_size": "58mm",
+  "orientation": "portrait",
+  "margins": {
+   "top": 2,
+   "right": 2,
+   "bottom": 2,
+   "left": 2
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Thermal",
+    "useBrand": false,
+    "primary": "#000000",
+    "accent": "#000000",
+    "text": "#000000",
+    "muted": "#000000",
+    "border": "#000000",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Courier New', Courier, monospace",
+    "fontSize": 7.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 54.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 18.0,
+       "y": 0.0,
+       "w": 18.0,
+       "h": 9.0,
+       "style": {
+        "align": "center"
+       },
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 0.0,
+       "y": 9.5,
+       "w": 54.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 6.5,
+        "shrinkToFit": true,
+        "align": "center"
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": false,
+        "address": true,
+        "phone": true,
+        "email": false,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 11.0,
+       "nameColor": "#000000"
+      },
+      {
+       "id": "rule1",
+       "type": "line",
+       "x": 0.0,
+       "y": 27.0,
+       "w": 54.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 0.0,
+       "y": 28.0,
+       "w": 54.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 8.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "align": "center"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 0.0,
+       "y": 33.0,
+       "w": 54.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Bill"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "party.name",
+         "label": "Name"
+        },
+        {
+         "field": "party.phone",
+         "label": "Ph"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 11.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule2",
+       "type": "line",
+       "x": 0.0,
+       "y": 52.5,
+       "w": 54.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      }
+     ]
+    },
+    "summary": {
+     "height": 38.0,
+     "elements": [
+      {
+       "id": "rule3",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 54.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 0.0,
+       "y": 1.0,
+       "w": 54.0,
+       "h": 26.0,
+       "style": {
+        "fontSize": 7.0
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid"
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due"
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 9.5,
+        "fontWeight": 800,
+        "color": "#000000"
+       },
+       "divider": true
+      },
+      {
+       "id": "paymethod",
+       "type": "field",
+       "x": 0.0,
+       "y": 27.5,
+       "w": 54.0,
+       "h": 4.0,
+       "style": {
+        "fontSize": 7.0
+       },
+       "field": "payment.method",
+       "label": "Paid by",
+       "labelPosition": "left",
+       "labelWidth": 14.0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "thanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 54.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.0,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "text": "Thank you! Visit again."
+      }
+     ]
+    },
+    "footer": {
+     "height": 0,
+     "elements": []
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 0.5,
+     "marginBottom": 0.5,
+     "table": {
+      "columns": [
+       {
+        "key": "name",
+        "label": "Item",
+        "width": 42.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 10.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 22.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amt",
+        "width": 26.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 7.0,
+       "fontWeight": 700,
+       "color": "#000000",
+       "bg": "transparent"
+      },
+      "bodyStyle": {
+       "fontSize": 7.0
+      },
+      "rowPadding": 0.6,
+      "cellPadX": 0.5,
+      "currencyInTable": false,
+      "zebra": false,
+      "zebraColor": "#f8fafc",
+      "borders": "header",
+      "borderColor": "#000000",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": false,
+      "showPower": true,
+      "showVariant": false,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "thermal-58"
+ },
+ {
+  "preset_key": "wholesale-a4",
+  "name": "Wholesale Tax Invoice (A4)",
+  "template_type": "WHOLESALE",
+  "description": "Dealer invoice with SKU, unit, discount %, ship-to and HSN tax summary.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Classic Blue",
+    "useBrand": false,
+    "primary": "#1d4ed8",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#1d4ed8"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#1d4ed8",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Invoice No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "document.dueDate",
+         "label": "Due Date"
+        },
+        {
+         "field": "document.paymentStatus",
+         "label": "Status"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#1d4ed8",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Billed To",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "ship",
+       "type": "partyBlock",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "title": "Ship To",
+       "variant": "shipping",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": false,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": false
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 74.0,
+     "elements": [
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "taxsum",
+       "type": "taxSummary",
+       "x": 0.0,
+       "y": 11.0,
+       "w": 112.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "showHsn": true
+      },
+      {
+       "id": "pay",
+       "type": "payment",
+       "x": 0.0,
+       "y": 34.0,
+       "w": 112.0,
+       "h": 16.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "show": {
+        "method": true,
+        "reference": true,
+        "splits": false,
+        "paid": false,
+        "balance": false,
+        "status": false,
+        "bank": true,
+        "upi": false
+       },
+       "title": "Payment"
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 50.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "shipping",
+         "label": ""
+        },
+        {
+         "key": "otherCharges",
+         "label": ""
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#1d4ed8"
+       },
+       "divider": true
+      },
+      {
+       "id": "terms",
+       "type": "text",
+       "x": 0.0,
+       "y": 52.0,
+       "w": 112.0,
+       "h": 20.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#475569",
+        "lineHeight": 1.35
+       },
+       "text": "1. Goods once sold will not be taken back.\n2. Payment due as per agreed credit terms.\n3. Subject to local jurisdiction.",
+       "title": "Terms & Conditions"
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 128.0,
+       "y": 54.0,
+       "w": 62.0,
+       "h": 18.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Thank you for your business!"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Product",
+        "width": 30.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "sku",
+        "label": "SKU",
+        "width": 12.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "hsn",
+        "label": "HSN",
+        "width": 8.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 7.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "unit",
+        "label": "Unit",
+        "width": 6.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 11.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "discountPercent",
+        "label": "Disc %",
+        "width": 7.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxPercent",
+        "label": "GST %",
+        "width": 7.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Total",
+        "width": 13.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": false,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "wholesale-a4"
+ },
+ {
+  "preset_key": "job-slip-a5",
+  "name": "Order / Job Slip (A5)",
+  "template_type": "CUSTOM",
+  "description": "Lab job slip with delivery date, stage, power and balance due.",
+  "paper_size": "A5",
+  "orientation": "portrait",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Violet",
+    "useBrand": false,
+    "primary": "#7c3aed",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 46.0,
+     "elements": [
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 80.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 7.0,
+        "shrinkToFit": true
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": false,
+        "address": true,
+        "phone": true,
+        "email": false,
+        "website": false,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 13.0,
+       "nameColor": "#7c3aed"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 80.0,
+       "y": 0.0,
+       "w": 52.0,
+       "h": 7.0,
+       "style": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#7c3aed",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "barcode",
+       "type": "barcode",
+       "x": 86.0,
+       "y": 8.0,
+       "w": 46.0,
+       "h": 11.0,
+       "style": {},
+       "field": "document.number",
+       "showText": true
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 20.0,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.6,
+       "color": "#7c3aed",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 0.0,
+       "y": 22.0,
+       "w": 64.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Order No"
+        },
+        {
+         "field": "document.date",
+         "label": "Order Date"
+        },
+        {
+         "field": "document.deliveryDate",
+         "label": "Delivery"
+        },
+        {
+         "field": "document.fulfillmentStatus",
+         "label": "Stage"
+        },
+        {
+         "field": "document.salesperson",
+         "label": "Optometrist"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 21.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 68.0,
+       "y": 22.0,
+       "w": 64.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 8.0,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Customer",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": false,
+        "gstin": false
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 30.0,
+     "elements": [
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 66.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 10.5,
+        "fontWeight": 800,
+        "color": "#7c3aed"
+       },
+       "divider": true
+      },
+      {
+       "id": "notes",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 62.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "field": "document.notes",
+       "label": "Notes",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 0.0,
+       "y": 18.0,
+       "w": 50.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Customer Signature",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 132.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "center"
+       },
+       "text": "Please bring this slip when collecting your spectacles."
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 6.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Frame / Lens / Service",
+        "width": 60.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 10.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 24.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 7.5,
+       "fontWeight": 700,
+       "color": "#4c1d95",
+       "bg": "#ede9fe"
+      },
+      "bodyStyle": {
+       "fontSize": 8.0
+      },
+      "rowPadding": 1.2,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": false,
+      "zebraColor": "#f8fafc",
+      "borders": "grid",
+      "borderColor": "#ddd6fe",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "job-slip-a5"
+ },
+ {
+  "preset_key": "quotation-a4",
+  "name": "Quotation / Estimate (A4)",
+  "template_type": "CUSTOM",
+  "description": "Estimate with validity terms and no payment section.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Amber",
+    "useBrand": false,
+    "primary": "#b45309",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#b45309",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#b45309"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#b45309",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Quotation No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "document.dueDate",
+         "label": "Valid Until"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#b45309",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Prepared For",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.salesperson",
+         "label": "Prepared By"
+        },
+        {
+         "field": "document.branch",
+         "label": "Branch"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 64.0,
+     "elements": [
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 40.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "shipping",
+         "label": ""
+        },
+        {
+         "key": "otherCharges",
+         "label": ""
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#b45309"
+       },
+       "divider": true
+      },
+      {
+       "id": "terms",
+       "type": "text",
+       "x": 0.0,
+       "y": 12.0,
+       "w": 112.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#475569",
+        "lineHeight": 1.35
+       },
+       "text": "1. This quotation is valid for 15 days from the date above.\n2. Prices include applicable taxes unless stated otherwise.\n3. Delivery 3\u20135 working days after order confirmation.",
+       "title": "Terms & Conditions"
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 128.0,
+       "y": 44.0,
+       "w": 62.0,
+       "h": 18.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "We look forward to serving you."
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Item / Description",
+        "width": 37.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "hsn",
+        "label": "HSN",
+        "width": 9.0,
+        "align": "center",
+        "visible": false
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 7.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 12.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "discount",
+        "label": "Disc",
+        "width": 10.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxPercent",
+        "label": "GST %",
+        "width": 8.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxAmount",
+        "label": "GST",
+        "width": 10.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 13.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#b45309"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#fffbeb",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "quotation-a4"
+ },
+ {
+  "preset_key": "purchase-a4",
+  "name": "Purchase Bill (A4)",
+  "template_type": "CUSTOM",
+  "description": "Goods receipt with batch, expiry, free quantity and GST split.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Ocean",
+    "useBrand": false,
+    "primary": "#0369a1",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0369a1",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#0369a1"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0369a1",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Entry No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "document.reference",
+         "label": "Supplier Inv"
+        },
+        {
+         "field": "document.dueDate",
+         "label": "Due Date"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#0369a1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Supplier",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.branch",
+         "label": "Branch / Store"
+        },
+        {
+         "field": "document.status",
+         "label": "Status"
+        },
+        {
+         "field": "payment.method",
+         "label": "Payment"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 72.0,
+     "elements": [
+      {
+       "id": "notes",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "field": "document.notes",
+       "label": "Notes",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "taxsum",
+       "type": "taxSummary",
+       "x": 0.0,
+       "y": 16.0,
+       "w": 112.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "showHsn": false
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 52.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "cgst",
+         "label": ""
+        },
+        {
+         "key": "sgst",
+         "label": ""
+        },
+        {
+         "key": "igst",
+         "label": ""
+        },
+        {
+         "key": "cess",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "otherCharges",
+         "label": ""
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#0369a1"
+       },
+       "divider": true
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 0.0,
+       "y": 42.0,
+       "w": 60.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Received By",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      },
+      {
+       "id": "sign2",
+       "type": "signature",
+       "x": 128.0,
+       "y": 56.0,
+       "w": 62.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Goods received in good condition."
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Product",
+        "width": 28.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "batch",
+        "label": "Batch",
+        "width": 10.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "expiry",
+        "label": "Expiry",
+        "width": 10.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "hsn",
+        "label": "HSN",
+        "width": 8.0,
+        "align": "center",
+        "visible": false
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 7.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "freeQty",
+        "label": "Free",
+        "width": 6.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 11.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "discountPercent",
+        "label": "Disc %",
+        "width": 7.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxPercent",
+        "label": "GST %",
+        "width": 7.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 13.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 7.5,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0369a1"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f0f9ff",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": false,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "purchase-a4"
+ },
+ {
+  "preset_key": "receipt-a5",
+  "name": "Payment Receipt (A5 landscape)",
+  "template_type": "CUSTOM",
+  "description": "Money receipt with amount in words and the bill it was paid against.",
+  "paper_size": "A5",
+  "orientation": "landscape",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Emerald",
+    "useBrand": false,
+    "primary": "#047857",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 27.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 22.0,
+       "h": 16.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 25.0,
+       "y": 0.0,
+       "w": 110.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 7.5,
+        "shrinkToFit": true
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": false,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 15.0,
+       "nameColor": "#047857"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 135.0,
+       "y": 0.0,
+       "w": 59.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 14.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#047857",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 135.0,
+       "y": 10.0,
+       "w": 59.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Receipt No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 22.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 24.0,
+       "w": 194.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#047857",
+       "lineStyle": "solid"
+      }
+     ]
+    },
+    "summary": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "from",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 130.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 10.0
+       },
+       "protected": true,
+       "field": "party.name",
+       "label": "Received with thanks from",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "phone",
+       "type": "field",
+       "x": 0.0,
+       "y": 10.0,
+       "w": 130.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "field": "party.phone",
+       "label": "Phone",
+       "labelPosition": "left",
+       "labelWidth": 22.0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 17.0,
+       "w": 130.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 9.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "The sum of",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "paymeta",
+       "type": "fieldList",
+       "x": 0.0,
+       "y": 31.0,
+       "w": 130.0,
+       "h": 16.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "receipt.invoiceNumber",
+         "label": "Against Bill"
+        },
+        {
+         "field": "payment.method",
+         "label": "Mode"
+        },
+        {
+         "field": "payment.reference",
+         "label": "Reference"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "amountbox",
+       "type": "box",
+       "x": 140.0,
+       "y": 0.0,
+       "w": 54.0,
+       "h": 22.0,
+       "style": {
+        "bg": "#ecfdf5",
+        "borderColor": "#047857",
+        "borderWidth": 0.4,
+        "borderSides": "all",
+        "radius": 2.0
+       }
+      },
+      {
+       "id": "amountlbl",
+       "type": "text",
+       "x": 142.0,
+       "y": 2.0,
+       "w": 50.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.0,
+        "fontWeight": 700,
+        "color": "#047857",
+        "align": "center"
+       },
+       "text": "AMOUNT RECEIVED"
+      },
+      {
+       "id": "amount",
+       "type": "field",
+       "x": 142.0,
+       "y": 8.0,
+       "w": 50.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 17.0,
+        "fontWeight": 800,
+        "shrinkToFit": true,
+        "color": "#047857",
+        "align": "center"
+       },
+       "protected": true,
+       "field": "receipt.amount",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "notes",
+       "type": "field",
+       "x": 0.0,
+       "y": 49.0,
+       "w": 130.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "field": "document.notes",
+       "label": "Notes",
+       "labelPosition": "left",
+       "labelWidth": 22.0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 140.0,
+       "y": 44.0,
+       "w": 54.0,
+       "h": 16.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 194.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "center"
+       },
+       "text": "This is a computer generated receipt."
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "receipt-a5"
+ },
+ {
+  "preset_key": "sales-return-a4",
+  "name": "Sales Return / Credit Note (A4)",
+  "template_type": "CUSTOM",
+  "description": "Credit note listing returned items against the original bill.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Rose",
+    "useBrand": false,
+    "primary": "#be123c",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#be123c",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#be123c"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#be123c",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Return No"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "return.originalInvoice",
+         "label": "Against Bill"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#be123c",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Customer",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "return.reason",
+         "label": "Reason"
+        },
+        {
+         "field": "return.action",
+         "label": "Action"
+        },
+        {
+         "field": "document.branch",
+         "label": "Branch"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 54.0,
+     "elements": [
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 34.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "refund",
+         "label": "Refund Amount"
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due"
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#be123c"
+       },
+       "divider": true
+      },
+      {
+       "id": "notes",
+       "type": "field",
+       "x": 0.0,
+       "y": 12.0,
+       "w": 112.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "field": "document.notes",
+       "label": "Remarks",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 0.0,
+       "y": 34.0,
+       "w": 60.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Customer Signature",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      },
+      {
+       "id": "sign2",
+       "type": "signature",
+       "x": 128.0,
+       "y": 38.0,
+       "w": 62.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Credit note issued against the original bill."
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Returned Item",
+        "width": 45.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 8.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 14.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "taxAmount",
+        "label": "GST",
+        "width": 12.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 16.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#be123c"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#fff1f2",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": false,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "sales-return-a4"
+ },
+ {
+  "preset_key": "purchase-return-a4",
+  "name": "Purchase Return / Debit Note (A4)",
+  "template_type": "CUSTOM",
+  "description": "Return-to-vendor debit note with batch numbers.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Rust",
+    "useBrand": false,
+    "primary": "#9a3412",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#9a3412",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 62.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#9a3412"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#9a3412",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Debit Note"
+        },
+        {
+         "field": "document.date",
+         "label": "Date"
+        },
+        {
+         "field": "return.originalInvoice",
+         "label": "Against Bill"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#9a3412",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Supplier",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 28.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "return.reason",
+         "label": "Reason"
+        },
+        {
+         "field": "return.action",
+         "label": "Status"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 46.0,
+     "elements": [
+      {
+       "id": "words",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 8.0,
+        "italic": true
+       },
+       "field": "totals.amountInWords",
+       "label": "Amount in words",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 118.0,
+       "y": 0.0,
+       "w": 72.0,
+       "h": 26.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "refund",
+         "label": "Refund Amount"
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#9a3412"
+       },
+       "divider": true
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 128.0,
+       "y": 30.0,
+       "w": 62.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Goods returned to vendor (RTV)."
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Product",
+        "width": 40.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "batch",
+        "label": "Batch",
+        "width": 12.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 8.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 15.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 18.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#9a3412"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#fff7ed",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": false,
+      "showPower": false,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "purchase-return-a4"
+ }
+]

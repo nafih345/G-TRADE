@@ -6,6 +6,7 @@ security_urlpatterns = [
     path('settings/', views.SecuritySettingsView.as_view(), name='security-settings'),
     path('policy/', views.SecurityPolicyView.as_view(), name='security-policy'),
     path('session/heartbeat/', views.SessionHeartbeatView.as_view(), name='security-heartbeat'),
+    path('update-readiness/', views.UpdateReadinessView.as_view(), name='security-update-readiness'),
     path('reauth/', views.ReauthView.as_view(), name='security-reauth'),
     path('two-factor/', views.TwoFactorStatusView.as_view(), name='two-factor-status'),
     path('two-factor/setup/', views.TwoFactorSetupView.as_view(), name='two-factor-setup'),

@@ -118,12 +118,22 @@ test('settings from the preview page are sanitised', () => {
 
 test('print options ask the printer for exactly the previewed paper', () => {
   // Measured on Electron 44 / Windows: a CSS A4 page comes back as 209.9 x 297 mm.
+  // Standard sheets go by Windows paper code (mediaSize.vendor_id -> DM_PAPERSIZE). A plain
+  // pageSize: 'A5' reaches the driver as a custom width x length, which the EPSON L3110 ignores
+  // (stays on A4), and Chromium then centres the A5 page on the A4 sheet.
   assert.deepEqual(P.buildPrintOptions({ destination: 'HP LaserJet', copies: 2 }, { widthMm: 209.9, heightMm: 297 }),
-    { silent: true, printBackground: true, margins: { marginType: 'default' }, copies: 2, deviceName: 'HP LaserJet', pageSize: 'A4' });
+    { silent: true, printBackground: true, margins: { marginType: 'default' }, copies: 2, deviceName: 'HP LaserJet',
+      mediaSize: { name: 'ISO_A4', custom_display_name: 'A4', width_microns: 210000, height_microns: 297000, vendor_id: '9',
+        imageable_area_left_microns: 0, imageable_area_bottom_microns: 0, imageable_area_right_microns: 210000,
+        imageable_area_top_microns: 297000, is_default: true } });
   const land = P.buildPrintOptions({ destination: 'HP' }, { widthMm: 297, heightMm: 209.9 });
-  assert.equal(land.pageSize, 'A4');
+  assert.equal(land.mediaSize.vendor_id, '9');
+  assert.equal(land.mediaSize.width_microns, 210000); // media stays portrait; orientation turns it
   assert.equal(land.landscape, true);
-  assert.equal(P.buildPrintOptions({ destination: 'HP' }, { widthMm: 148.2, heightMm: 209.9 }).pageSize, 'A5');
+  assert.equal(land.pageSize, undefined); // never both: Electron would rebuild mediaSize from pageSize
+  const a5 = P.buildPrintOptions({ destination: 'HP' }, { widthMm: 148.2, heightMm: 209.9 });
+  assert.deepEqual([a5.mediaSize.vendor_id, a5.mediaSize.name, a5.pageSize], ['11', 'ISO_A5', undefined]);
+  assert.equal(P.buildPrintOptions({ destination: 'HP' }, { widthMm: 215.9, heightMm: 279.4 }).mediaSize.vendor_id, '1');
   // Receipt roll and labels: exact microns, never rotated (label stock feeds as designed)
   const receipt = P.buildPrintOptions({ destination: 'EPSON TM-T82' }, { widthMm: 80.1, heightMm: 86.1 });
   assert.deepEqual(receipt.pageSize, { width: 80100, height: 86100 });

@@ -1,0 +1,6 @@
+{
+ "comment": "Where this build looks for signed releases (apps/releases on the vendor's cloud server). Override per PC with the GTRADE_UPDATE_SERVICE_URL environment variable; an empty serviceUrl turns update checks off.",
+ "serviceUrl": "https://g-trade-backend.onrender.com/api/updates",
+ "channel": "stable",
+ "checkIntervalHours": 12
+}

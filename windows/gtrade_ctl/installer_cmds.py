@@ -718,6 +718,9 @@ def cmd_uninstall(args, sub=None):
     if not args.no_services and cfg and cfg.is_server_side:
         result['services'] = svc.uninstall_all(lay, dry_run=not svc.is_elevated())
         result['firewall'] = firewall.remove(dry_run=not svc.is_elevated())
+    if svc.is_elevated():  # the unattended Update Agent's scheduled tasks go with the program
+        from . import update_agent
+        result['update_agent'] = update_agent.unregister()
     client = _client_dir() / 'client.json'
     if client.exists():
         client.unlink()

@@ -57,6 +57,7 @@ const TenantManagement = lazy(() => import('./pages/TenantManagement'));
 // Vendor licence console (cloud). The Windows edition's Local Super Admin manages customer
 // subscriptions and keys inside Client Management; its old /superadmin/licences link redirects there.
 const LicenceManagement = lazy(() => import('./pages/LicenceManagement'));
+const SoftwareUpdates = lazy(() => import('./pages/SoftwareUpdates'));
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
 // Phase 2 — multi-company
 const CompanySelect = lazy(() => import('./pages/CompanySelect'));
@@ -420,6 +421,11 @@ function MainLayout() {
                 <Route
                   path="/superadmin/tenants"
                   element={user.is_platform_admin ? <TenantManagement /> : <Navigate to="/" replace />}
+                />
+                <Route
+                  path="/software-updates"
+                  element={(IS_LOCAL_EDITION ? (user.is_platform_admin || ['SUPER_ADMIN', 'ADMINISTRATOR'].includes(String(user.role || '').toUpperCase()))
+                    : user.is_platform_admin) ? <SoftwareUpdates /> : <Navigate to="/" replace />}
                 />
                 <Route
                   path="/superadmin/licences"

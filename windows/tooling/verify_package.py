@@ -24,6 +24,7 @@ import payload_guard  # noqa: E402
 WIN = Path(__file__).resolve().parents[1]
 ROOT = WIN.parent
 STAGE = WIN / 'out' / 'stage'
+VERSION = json.loads((WIN / 'desktop' / 'package.json').read_text(encoding='utf-8'))['version']  # one version source
 SEVEN_ZIP = Path(r'C:\Program Files\7-Zip\7z.exe')
 
 
@@ -66,7 +67,7 @@ def asar_files(asar: Path) -> dict:
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('--exe', default=str(WIN / 'out' / 'installer' / 'G-OPTICALS-Setup-1.0.0.exe'))
+    ap.add_argument('--exe', default=str(WIN / 'out' / 'installer' / f'G-OPTICALS-Setup-{VERSION}.exe'))
     ap.add_argument('--out', default=None)
     ap.add_argument('--keep', action='store_true')
     ap.add_argument('--require-production-key', action='store_true',
@@ -94,11 +95,11 @@ def main(argv=None):
         check('server tree matches stage manifest', not mismatched and not extra,
               f'{len(files)} files; mismatched {mismatched[:3]}; extra {extra[:3]}')
         check('packaged manifest.json identical to stage', sha256(server / 'manifest.json') == sha256(STAGE / 'manifest.json'))
-        app = server / 'app' / '1.0.0'
+        app = server / 'app' / VERSION
         src_backend = ROOT / 'backend'
         drift = []
-        for rel in [r for r in files if r.startswith('app/1.0.0/backend/') and r.endswith('.py')]:
-            src = src_backend / rel[len('app/1.0.0/backend/'):]
+        for rel in [r for r in files if r.startswith(f'app/{VERSION}/backend/') and r.endswith('.py')]:
+            src = src_backend / rel[len(f'app/{VERSION}/backend/'):]
             if src.is_file() and sha256(src) != files[rel]:
                 drift.append(rel)
         check('packaged app == current source', not drift, f'drifted: {drift[:5]}')
@@ -225,6 +226,23 @@ def main(argv=None):
                                         'lib/printSelfTest.js', 'pages/print-preview.html', 'pages/print-preview.js',
                                         'pages/print-selftest/a4-invoice.html')),
               [f for f in ('preload-preview.js', 'lib/printPreview.js', 'pages/print-preview.html') if f not in af])
+        # 2026-12-11: standard sheets go to the driver by Windows paper code (EPSON L3110 ignored a custom
+        # A5 width x length, stayed on A4, and Chromium centred the bill on the sheet).
+        check('desktop print sends standard paper by Windows paper code',
+              "vendor_id: String(sh.dmPaper)" in af.get('lib/printing.js', b'').decode())
+        # Signed online updates: the shell, the installation's agent and the cloud trust the same key.
+        desk_keys = json.loads(af.get('lib/release-keys.json', b'{}').decode() or '{}').get('keys') or {}
+        app_keys_file = app / 'backend' / 'apps' / 'releases' / 'release_public_keys.json'
+        app_keys = (json.loads(app_keys_file.read_text(encoding='utf-8')).get('keys') or {}) if app_keys_file.is_file() else {}
+        check('production release-signing public key in the desktop app and the installation',
+              bool(desk_keys) and desk_keys == app_keys, f'desktop {sorted(desk_keys)}; installation {sorted(app_keys)}')
+        check('desktop updater packaged', all(f in af for f in ('lib/updater.js', 'lib/update-config.json', 'lib/release-keys.json')))
+        ctl_dir = app / 'windows' / 'gtrade_ctl'
+        check('unattended update agent packaged (SYSTEM task)', (ctl_dir / 'update_agent.py').is_file()
+              and (ctl_dir / 'update_agent_cmds.py').is_file() and (ctl_dir / 'update_agent_defaults.json').is_file()
+              and (app / 'backend' / 'apps' / 'releases' / 'manifest.py').is_file())
+        check('installer registers the update agent', 'gtRegisterUpdateAgent' in (WIN / 'installer' / 'installer.nsh').read_text(encoding='utf-8'))
+        check('VERSION file == desktop package version', (app / 'VERSION').read_text().strip() == VERSION, VERSION)
         check('SPA prints framed documents via the desktop preview + kind hints', 'printPreview' in all_js and 'gtrade-print-kind' in all_js)
         check('desktop exe present', (payload / 'G-TRADE.exe').is_file())
         docs = res / 'docs'

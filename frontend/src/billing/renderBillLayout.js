@@ -21,6 +21,7 @@ import {
 } from './billFields.js';
 import { normalizeConfig, effectiveTheme, elementTitle, BANDS } from './billLayout.js';
 import { unitWord } from '../utils/lensUnits.js';
+import { printReadyScript } from '../utils/printReady.js';
 import { getTaxLabel, getTaxRegLabel, isTaxEnabled, isGstSplit, taxText } from '../utils/localeFormat.js';
 
 export const PX_PER_MM = 96 / 25.4;
@@ -616,18 +617,65 @@ ${tableCss(cfg.bands.items.table, t)}
 // Measurement
 // ---------------------------------------------------------------------------
 
-/** Measures rendered heights in the live DOM (browser). The host is detached from any
- *  transformed / styled ancestor so the numbers match the print window exactly. */
+// One hidden, same-origin <iframe> reused by every measurement (layoutBill is synchronous, so
+// measurements never interleave).
+let measureFrame = null;
+
+/** The measuring document: a blank page holding ONLY the bill's CSS — the same environment as the
+ *  print window and the preview <iframe>. Null when the browser refuses (very old / locked down). */
+function measuringDocument(css, widthMm) {
+  try {
+    if (!measureFrame || !measureFrame.isConnected || !measureFrame.contentDocument) {
+      measureFrame?.remove();
+      measureFrame = document.createElement('iframe');
+      measureFrame.setAttribute('aria-hidden', 'true');
+      measureFrame.setAttribute('tabindex', '-1');
+      measureFrame.title = 'bill-measure';
+      measureFrame.style.cssText = 'position:fixed;left:-30000px;top:0;width:1600px;height:1200px;border:0;visibility:hidden;pointer-events:none;';
+      document.body.appendChild(measureFrame);
+    }
+    const doc = measureFrame.contentDocument;
+    doc.open();
+    doc.write(`<!DOCTYPE html><html ${billHtmlAttrs({ flip: false })}><head><meta charset="utf-8"/><style>html,body{margin:0;padding:0;background:#ffffff}${css}</style></head>`
+      + `<body><div class="bd-root"><div class="bd-mbox" style="position:relative;width:${widthMm}mm"></div></div></body></html>`);
+    doc.close();
+    const box = doc.querySelector('.bd-mbox');
+    return box ? { doc, box } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Measures rendered heights in a real browser layout.
+ *
+ *  Measurement happens in a private blank document that carries only the bill's own CSS, so the
+ *  numbers match the print window and the preview exactly. (It used to measure inside the app's
+ *  page, whose inherited styles — MUI's body letter-spacing, `text-rendering: optimizeLegibility`,
+ *  `font-synthesis: none` — leaked into the measured text: rows and boxes were sized for text that
+ *  was wider / differently kerned than the text that was actually printed, so the paper showed
+ *  clipped or shifted text and different page breaks than the layout had planned.)
+ *  Fallback: a host <div> in the page with every inherited property reset (`all: initial`). */
 export function createDomMeasurer(css, widthMm) {
   if (typeof document === 'undefined' || !document.body) return null;
-  const host = document.createElement('div');
-  host.setAttribute('aria-hidden', 'true');
-  host.style.cssText = 'position:absolute;left:-30000px;top:0;visibility:hidden;pointer-events:none;';
-  host.innerHTML = `<style>${css}</style><div class="bd-root"><div class="bd-mbox" style="position:relative;width:${widthMm}mm"></div></div>`;
-  document.body.appendChild(host);
-  const box = host.querySelector('.bd-mbox');
+  const isolated = measuringDocument(css, widthMm);
+  let host = null;
+  let box;
+  let view = window;
+  if (isolated) {
+    ({ box } = isolated);
+    view = isolated.doc.defaultView || window;
+  } else {
+    host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'all:initial;display:block;position:absolute;left:-30000px;top:0;visibility:hidden;pointer-events:none;';
+    host.innerHTML = `<style>${css}</style><div class="bd-root"><div class="bd-mbox" style="position:relative;width:${widthMm}mm"></div></div>`;
+    document.body.appendChild(host);
+    box = host.querySelector('.bd-mbox');
+  }
+  const getComputedStyle = (el) => view.getComputedStyle(el);
   const toMm = (px) => px / PX_PER_MM;
   return {
+    isolated: !!isolated,
     table(html) {
       box.innerHTML = html;
       const head = box.querySelector('thead');
@@ -662,7 +710,8 @@ export function createDomMeasurer(css, widthMm) {
       box.innerHTML = '';
       return { fits, scale };
     },
-    dispose() { host.remove(); },
+    // The shared frame stays (re-filled on the next measurement); only the fallback host goes.
+    dispose() { if (host) host.remove(); else box.innerHTML = ''; },
   };
 }
 
@@ -815,9 +864,11 @@ export function layoutBill(template, model, opts = {}) {
     BANDS.forEach((b) => {
       (bands[b].elements || []).forEach((el) => {
         if (!elementVisible(el, model) || ['line', 'box', 'logo', 'image', 'qr', 'barcode'].includes(el.type)) return;
-        // Translated / bilingual wording is longer than the English the box was sized for: let it
-        // shrink to fit rather than clip (the designer's own setting still applies in English).
-        const shrink = !!el.style?.shrinkToFit || (!opts.editor && billLanguage().mode !== 'EN');
+        // A printed document never silently loses text: real data (a long address, extra totals
+        // rows, translated wording) that is bigger than the box the template drew shrinks to fit
+        // instead of being cut off by the box's overflow:hidden. The designer canvas keeps the
+        // element's own "Shrink to fit" setting, so it still shows (and warns about) the overflow.
+        const shrink = !!el.style?.shrinkToFit || !opts.editor;
         const res = measurer.fit((s) => elementBox(el, { ...ctx, editor: false, warn: null }, s), { shrink });
         if (res.scale !== 1) scales[el.id] = res.scale;
         if (!res.fits) {
@@ -903,9 +954,9 @@ export function renderVisualBillHtml(template, model, opts = {}) {
   const layout = layoutBill(template, model, opts);
   const { pages, css } = renderBillPages(template, model, layout, opts);
   const g = layout.geometry;
-  const autoPrint = opts.autoPrint
-    ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.focus();window.print();}catch(e){}},300);});<\/script>'
-    : '';
+  // The same ready routine for the preview and the print window (see utils/printReady.js): the
+  // fit guard and the diagnostics report run in both, so the preview shows what will print.
+  const autoPrint = printReadyScript({ autoPrint: !!opts.autoPrint });
   const title = [model.document?.title && billLabelText(model.document.title), model.document?.number].filter(Boolean).join(' ') || 'Bill';
   // gtrade-print-kind: lets the desktop app's print preview start on the receipt printer.
   const kindMeta = g.thermal ? '<meta name="gtrade-print-kind" content="receipt"/>' : '';

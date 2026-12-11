@@ -55,7 +55,7 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
             <ToggleButton value="A5" sx={{ textTransform: 'none', fontWeight: 800, px: 1.5, py: 0.3 }}>A5</ToggleButton>
             <ToggleButton value="Thermal" sx={{ textTransform: 'none', fontWeight: 800, px: 1.5, py: 0.3 }}>Thermal</ToggleButton>
           </ToggleButtonGroup>
-          <Button variant="contained" color="error" startIcon={<PdfIcon />} onClick={() => downloadPdfInvoice(invoice, documentType)} sx={{ fontWeight: 800 }}>
+          <Button variant="contained" color="error" startIcon={<PdfIcon />} onClick={() => downloadPdfInvoice(invoice, documentType, paperSize)} sx={{ fontWeight: 800 }}>
             Save PDF
           </Button>
           <Button variant="contained" color="primary" startIcon={<PrintIcon />} onClick={handleTriggerPrint} sx={{ fontWeight: 800 }}>
@@ -97,7 +97,7 @@ export default function PrintInvoiceModal({ open, onClose, invoice, documentType
 
       <DialogActions sx={{ p: 2, bgcolor: '#f8fafc', gap: 1 }}>
         <Button onClick={onClose} color="inherit">Close</Button>
-        <Button variant="contained" color="error" startIcon={<PdfIcon />} onClick={() => downloadPdfInvoice(invoice, documentType)} sx={{ fontWeight: 800 }}>
+        <Button variant="contained" color="error" startIcon={<PdfIcon />} onClick={() => downloadPdfInvoice(invoice, documentType, paperSize)} sx={{ fontWeight: 800 }}>
           Save PDF
         </Button>
         {!wa && (

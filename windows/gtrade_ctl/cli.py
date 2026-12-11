@@ -354,7 +354,7 @@ def main(argv=None) -> int:
 def _load_extensions():
     """Commands added by later phases live in their own modules and register on import."""
     import importlib
-    for mod in ('installer_cmds', 'backup_cmds', 'update_cmds', 'license_cmds'):
+    for mod in ('installer_cmds', 'backup_cmds', 'update_cmds', 'license_cmds', 'update_agent_cmds'):
         try:
             importlib.import_module(f'{__package__}.{mod}')
         except ModuleNotFoundError as exc:

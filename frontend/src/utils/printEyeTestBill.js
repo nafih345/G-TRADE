@@ -2,6 +2,7 @@
 import { buildEyeTestBillHtml, buildEyeTestReceiptHtml } from './eyeTestBill.js';
 import { fetchStoreProfile, readCachedProfile } from './storeProfile';
 import { notify } from './notify';
+import { withPrintReady } from './printReady';
 
 // Never let printing wait on a sleeping hosted backend (a cold Render start or its proxy-429
 // retry can take 30-90 s, leaving a blank pop-up that looks like "Print did nothing"). After this
@@ -33,10 +34,8 @@ async function printInPopup(features, buildHtml, blockedMessage) {
   } catch { /* filled below */ }
   const store = await storeProfileForPrint();
   if (win.closed) return;
-  const autoPrint = '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.focus();window.print();}catch(e){}},250);});<\/script>';
-  const html = buildHtml(store);
   win.document.open();
-  win.document.write(html.includes('</body>') ? html.replace('</body>', `${autoPrint}</body>`) : html + autoPrint);
+  win.document.write(withPrintReady(buildHtml(store)));
   win.document.close();
   win.focus();
 }

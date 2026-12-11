@@ -16,6 +16,7 @@ const { createPrintPreview, createPrintPrefs } = require('./lib/printPreview');
 const { createPrinterInventory } = require('./lib/printerInventory');
 const { runPrintSelfTest, exercisePreview } = require('./lib/printSelfTest');
 const { PRODUCT_NAME, LEGACY_USER_DATA_DIRNAME } = require('./lib/brand');
+const updaterLib = require('./lib/updater');
 
 const APP_ID = 'com.gtrade.erp';
 const PAGES = path.join(__dirname, 'pages');
@@ -44,6 +45,8 @@ let currentScale = uiScale.DEFAULT_SCALE; // read from userData once the app is 
 let printPreview = null; // lib/printPreview.js controller, created once the app is ready
 let testSavePath = null; // Save as PDF target in smoke / self-test runs (no file dialog)
 const printerInventory = createPrinterInventory();
+let updater = null; // lib/updater.js, created once the app is ready (not in smoke / self-test runs)
+let updateTimer = null;
 
 const userConnFile = () => path.join(app.getPath('userData'), 'connection.json');
 const windowStateFile = () => path.join(app.getPath('userData'), 'window-state.json');
@@ -138,7 +141,55 @@ function appInfo() {
     caFingerprint: current ? current.caFingerprint : '', packaged: app.isPackaged };
 }
 
+// ---- software updates (lib/updater.js) ----------------------------------------------------------
+function readBuildId() {
+  try {
+    return fs.readFileSync(path.join(process.resourcesPath, 'server', 'app', app.getVersion(), 'BUILD_ID'), 'utf8').trim();
+  } catch { return ''; }
+}
+
+function setupUpdates() {
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'update-config.json'), 'utf8')); } catch { cfg = {}; }
+  const serviceUrl = process.env.GTRADE_UPDATE_SERVICE_URL !== undefined ? process.env.GTRADE_UPDATE_SERVICE_URL : (cfg.serviceUrl || '');
+  updater = updaterLib.createUpdater({
+    dataDir: path.join(app.getPath('userData'), 'updates'), installedVersion: app.getVersion(), installedBuildId: readBuildId(),
+    serviceUrl, channel: cfg.channel || 'stable', launch: app.isPackaged ? updaterLib.windowsLauncher() : null,
+    log: (...a) => console.warn(...a),
+  });
+  updater.settlePending().then((r) => { if (r) lastUpdateOutcome = r; }).catch(() => {});
+  const hours = Math.max(1, Number(cfg.checkIntervalHours) || 12);
+  const quietCheck = () => updater.check().then(() => broadcastUpdate()).catch(() => broadcastUpdate());
+  setTimeout(quietCheck, 90 * 1000);
+  updateTimer = setInterval(quietCheck, hours * 3600 * 1000);
+}
+let lastUpdateOutcome = null;
+
+function broadcastUpdate() {
+  if (!updater || !mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('gtrade:update', { ...updater.describe(), lastOutcome: lastUpdateOutcome });
+}
+
+function registerUpdateIpc() {
+  const needUpdater = () => { if (!updater) throw new Error('Updates are not available in this run.'); return updater; };
+  const describe = () => ({ ...needUpdater().describe(), lastOutcome: lastUpdateOutcome });
+  const wrap = (fn) => async (...args) => {
+    try { await fn(...args); } catch (e) { return { ...describe(), error: e.message, errorCode: e.code || 'ERROR' }; }
+    return describe();
+  };
+  handle('updates:status', ['server'], () => describe());
+  handle('updates:check', ['server'], wrap(() => needUpdater().check()));
+  handle('updates:download', ['server'], wrap(() => needUpdater().download({ onProgress: () => broadcastUpdate() })));
+  handle('updates:setChannel', ['server'], wrap((_e, channel) => needUpdater().setChannel(String(channel))));
+  handle('updates:install', ['server'], wrap(async (_e, opts = {}) => {
+    await needUpdater().install({ confirmBusy: Boolean(opts.confirmBusy), activeUsers: Math.max(0, Number(opts.activeUsers) || 0) });
+    // The installer stops the server and replaces this app's files: leave it the field.
+    if (app.isPackaged) setTimeout(() => app.quit(), 1500);
+  }));
+}
+
 function registerIpc() {
+  registerUpdateIpc();
   handle('app:getInfo', ['server', 'local'], () => appInfo());
   handle('app:getStatus', ['server', 'local'], () => lastStatus);
   handle('app:openConnectionSettings', ['server', 'local'], () => { openConnectWindow(); return true; });
@@ -461,7 +512,8 @@ if (PRINT_SELFTEST_OUT) {
     if (c) await useConnection(c);
     else { createMainWindow(); showOffline(`No ${PRODUCT_NAME} server is configured on this computer yet.`); openConnectWindow(); }
     if (SMOKE_OUT) runSmoke();
+    else setupUpdates();
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { clearInterval(statusTimer); saveWindowState(mainWindow); });
+  app.on('before-quit', () => { clearInterval(statusTimer); clearInterval(updateTimer); saveWindowState(mainWindow); });
 }

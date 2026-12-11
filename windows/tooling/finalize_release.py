@@ -24,7 +24,8 @@ from pathlib import Path
 WIN = Path(__file__).resolve().parents[1]
 ROOT = WIN.parent
 PY = sys.executable
-EXE = WIN / 'out' / 'installer' / 'G-OPTICALS-Setup-1.0.0.exe'
+VERSION = json.loads((WIN / 'desktop' / 'package.json').read_text(encoding='utf-8'))['version']  # the one version source
+EXE = WIN / 'out' / 'installer' / f'G-OPTICALS-Setup-{VERSION}.exe'
 
 
 def step(name, cmd, cwd=ROOT, env=None):
@@ -37,23 +38,26 @@ def step(name, cmd, cwd=ROOT, env=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--key-id', required=True)
-    ap.add_argument('--public-key', required=True)
+    ap.add_argument('--key-id', help='omit (with --public-key) when the production licence key is already embedded')
+    ap.add_argument('--public-key')
     ap.add_argument('--authority', default='https://g-trade-backend.onrender.com/api/licence-authority')
     ap.add_argument('--proof', default='', help='GTP1 proof of the Windows vendor installation key')
     a = ap.parse_args()
-    step('embed + prove production public key',
-         [PY, str(WIN / 'tooling' / 'embed_licence_public_key.py'), '--key-id', a.key_id, '--public-key', a.public_key,
-          '--authority', a.authority, *(['--proof', a.proof] if a.proof else [])])
+    if a.key_id and a.public_key:
+        step('embed + prove production public key',
+             [PY, str(WIN / 'tooling' / 'embed_licence_public_key.py'), '--key-id', a.key_id, '--public-key', a.public_key,
+              '--authority', a.authority, *(['--proof', a.proof] if a.proof else [])])
+    else:
+        print('== licence public key: using the one already embedded (verify_package --require-production-key checks it)')
     step('build Windows SPA', [PY, str(WIN / 'tooling' / 'build_frontend.py')])
-    step('stage application', [PY, str(WIN / 'tooling' / 'build_runtime.py'), '--version', '1.0.0',
+    step('stage application', [PY, str(WIN / 'tooling' / 'build_runtime.py'), '--version', VERSION,
                                 '--only', 'app', '--only', 'manifest'])
     env = {k: v for k, v in os.environ.items() if k != 'ELECTRON_RUN_AS_NODE'}
     npx = 'npx.cmd' if os.name == 'nt' else 'npx'
     step('electron-builder (NSIS installer)', [npx, 'electron-builder', '--win', 'nsis'], cwd=WIN / 'desktop', env=env)
     step('payload guard', [PY, str(WIN / 'tooling' / 'payload_guard.py'), str(WIN / 'out' / 'installer' / 'win-unpacked')])
     step('package verification (production key required)',
-         [PY, str(WIN / 'tooling' / 'verify_package.py'), '--require-production-key'])
+         [PY, str(WIN / 'tooling' / 'verify_package.py'), '--require-production-key', '--exe', str(EXE)])
     h = hashlib.sha256()
     with open(EXE, 'rb') as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b''):
@@ -61,7 +65,7 @@ def main():
     digest = h.hexdigest().upper()
     (EXE.parent / (EXE.name + '.sha256.txt')).write_text(f'{digest}  {EXE.name}\n', encoding='ascii')
     print(json.dumps({'installer': str(EXE), 'size_bytes': EXE.stat().st_size, 'sha256': digest,
-                      'build_id': (WIN / 'out' / 'stage' / 'app' / '1.0.0' / 'BUILD_ID').read_text().strip()}, indent=2))
+                      'build_id': (WIN / 'out' / 'stage' / 'app' / VERSION / 'BUILD_ID').read_text().strip()}, indent=2))
 
 
 if __name__ == '__main__':

@@ -2,6 +2,7 @@
 import { buildOrderSheetHtml } from './lensPurchaseOrders.js';
 import { fetchStoreProfile, readCachedProfile } from './storeProfile';
 import { notify } from './notify';
+import { withPrintReady } from './printReady';
 
 export async function printLensPO(po, options = {}) {
   if (!po) return;
@@ -11,10 +12,9 @@ export async function printLensPO(po, options = {}) {
   let store = readCachedProfile();
   try { store = (await fetchStoreProfile()) || store; } catch { /* the cached copy will do */ }
   win.document.open();
-  win.document.write(buildOrderSheetHtml(po, { ...options, store }));
+  win.document.write(withPrintReady(buildOrderSheetHtml(po, { ...options, store })));
   win.document.close();
   win.focus();
-  setTimeout(() => win.print(), 250);
 }
 
 export default printLensPO;

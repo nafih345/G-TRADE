@@ -100,7 +100,13 @@ INSTALLED_APPS = [
     # Vendor licence authority (plans, client licences, signed keys). Cloud console only:
     # config.settings_local removes it, so a customer's Windows installation can never sign.
     'apps.vendor_licensing',
+    # Central software-update service (signed release manifests for Windows installations,
+    # installation check-ins, Super Admin "Software Updates"). Cloud only: settings_local drops it.
+    'apps.releases',
 ]
+
+# Application version of this deployment (shown in Software Updates next to the Windows releases).
+GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.1')
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -474,6 +480,8 @@ REST_FRAMEWORK = {
         'reauth': os.environ.get('REAUTH_RATE_LIMIT', '10/min'),
         # Public licence activation / check-in endpoints (apps/vendor_licensing/authority_views.py).
         'licence_authority': os.environ.get('LICENCE_AUTHORITY_RATE_LIMIT', '30/min'),
+        # Public update-check / report endpoints (apps/releases/public_views.py).
+        'release_service': os.environ.get('RELEASE_SERVICE_RATE_LIMIT', '30/min'),
     },
 }
 

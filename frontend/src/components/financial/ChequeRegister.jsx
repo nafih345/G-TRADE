@@ -21,6 +21,7 @@ import { formatDate, formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
 import { ensureEditAccess } from '../../utils/editPermissions';
 import { CHEQUE_STATUSES, chequeEditPayload, daysLeftLabel, localYmd } from '../../utils/cheques';
+import { printReadyScript } from '../../utils/printReady';
 
 const NAVY = '#0f1e3d';
 const IN_COLOR = '#15803d';
@@ -520,6 +521,6 @@ function printHtml(data, { company, logo, filters }) {
     <div><small>BOUNCED</small><b>${esc(formatMoney(s.by_status.BOUNCED.amount))}</b> (${s.by_status.BOUNCED.count})</div>
   </div>
   <div class="foot"><span>${data.truncated ? `Truncated to the first ${data.rows.length} cheques.` : ''}</span><span>Generated ${esc(new Date().toLocaleString())}</span></div>
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+  ${printReadyScript()}
 </body></html>`;
 }

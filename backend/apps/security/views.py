@@ -652,3 +652,27 @@ class BackupScheduleView(APIView):
                           request=request, details={'changes': changes,
                                                     'next_run_at': _iso(s.next_run_at)})
         return Response(_schedule_payload(s))
+
+
+class UpdateReadinessView(APIView):
+    """GET: is it a quiet moment to install a software update? (Software Updates page, desktop app)
+
+    Counts other open sign-ins with activity in the last 10 minutes across the whole installation,
+    and the newest successful backup. Numbers only — no names, no documents. Administrators only."""
+    ACTIVE_MINUTES = 10
+
+    def get(self, request):
+        if user_role(request.user) not in ('SUPER_ADMIN', 'ADMINISTRATOR'):
+            return Response({'detail': 'Only an administrator can install updates.'}, status=status.HTTP_403_FORBIDDEN)
+        from .models import AuthSession, BackupRecord
+        since = timezone.now() - datetime.timedelta(minutes=self.ACTIVE_MINUTES)
+        others = AuthSession.objects.filter(ended_at__isnull=True, last_activity_at__gte=since)
+        sid = _sid(request)
+        if sid:
+            others = others.exclude(pk=sid)
+        last = BackupRecord.objects.filter(status='SUCCESS').order_by('-created_at').values_list('created_at', flat=True).first()
+        return Response({
+            'active_other_sessions': others.values('user_id').distinct().count(),
+            'active_window_minutes': self.ACTIVE_MINUTES,
+            'last_verified_backup_at': last.isoformat() if last else None,
+        })

@@ -28,6 +28,7 @@ import {
 } from './designer/DesignerDialogs';
 import DocumentAssignmentPanel from './DocumentAssignmentPanel';
 import BrandingPanel from './BrandingPanel';
+import PrintDiagnosticsDialog from './PrintDiagnosticsDialog';
 import { notify } from '../../../utils/notify';
 
 const DOC_LABEL = Object.fromEntries(DOCUMENT_TYPES.map((d) => [d.key, d.label]));
@@ -99,6 +100,7 @@ export default function BillDesignerDashboard() {
   const [previewing, setPreviewing] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
   const [dialog, setDialog] = useState(null); // {kind, tpl}
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [error, setError] = useState('');
   const [meta, setMeta] = useState(null);
   const company = useMemo(() => resolveCompany({ company: readCompanyFromLocal(), branding: bt.settings }), [bt.settings]);
@@ -181,6 +183,7 @@ export default function BillDesignerDashboard() {
               <Typography variant="body2" color="text.secondary">Design layouts visually; every value prints from the real transaction.</Typography>
             </Box>
             <Stack direction="row" spacing={1}>
+              <Button variant="outlined" onClick={() => setDiagnosticsOpen(true)} data-testid="print-diagnostics">Print diagnostics</Button>
               <Tooltip title="Restore deleted templates"><span><Button startIcon={<TrashIcon />} onClick={() => setDialog({ kind: 'deleted' })} disabled={!canDesign}>Deleted</Button></span></Tooltip>
               <Button variant="outlined" startIcon={<RestoreIcon />} onClick={() => setDialog({ kind: 'restore' })} disabled={!canDesign} data-testid="restore-defaults">Restore defaults</Button>
               <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({ kind: 'new' })} disabled={!canDesign} sx={{ fontWeight: 800 }} data-testid="create-template">Create Template</Button>
@@ -271,6 +274,7 @@ export default function BillDesignerDashboard() {
         open={dialog?.kind === 'versions'} template={dialog?.tpl} onClose={() => setDialog(null)}
         onRestore={(v) => { const t = dialog.tpl; setDialog(null); run(() => restoreTemplateVersion(t.id, v), `Version ${v} restored.`); }}
       />
+      <PrintDiagnosticsDialog open={diagnosticsOpen} onClose={() => setDiagnosticsOpen(false)} />
     </Box>
   );
 }
