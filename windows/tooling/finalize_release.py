@@ -54,7 +54,10 @@ def main():
                                 '--only', 'app', '--only', 'manifest'])
     env = {k: v for k, v in os.environ.items() if k != 'ELECTRON_RUN_AS_NODE'}
     npx = 'npx.cmd' if os.name == 'nt' else 'npx'
-    step('electron-builder (NSIS installer)', [npx, 'electron-builder', '--win', 'nsis'], cwd=WIN / 'desktop', env=env)
+    # electronDist: package the Electron already in node_modules (same pinned version) instead of letting
+    # electron-builder fetch checksums from GitHub (2026-12-11: build failed on ETIMEDOUT behind this network).
+    step('electron-builder (NSIS installer)', [npx, 'electron-builder', '--win', 'nsis', '-c.electronDist=node_modules/electron/dist'],
+         cwd=WIN / 'desktop', env=env)
     step('payload guard', [PY, str(WIN / 'tooling' / 'payload_guard.py'), str(WIN / 'out' / 'installer' / 'win-unpacked')])
     step('package verification (production key required)',
          [PY, str(WIN / 'tooling' / 'verify_package.py'), '--require-production-key', '--exe', str(EXE)])

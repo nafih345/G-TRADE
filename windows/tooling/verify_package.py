@@ -198,7 +198,8 @@ def main(argv=None):
               and 'Customer Licences' not in all_js)
         # 2026-11-20: Hosted Workspaces → New client step 5 "Subscription" + Manage → Subscription Plans.
         check('SPA has hosted-workspace subscriptions (New client step + Manage -> Subscription Plans)',
-              'Customer Installation ID (optional)' in all_js and 'Subscription Plans' in all_js
+              # tab renamed 'Subscription & Plans' on 2026-11-30 (commit 8aeed283)
+              'Customer Installation ID (optional)' in all_js and 'Subscription & Plans' in all_js
               and 'subscriptions/' in all_js and 'Change start date' in all_js and 'Copy Subscription ID' in all_js
               and 'Bind installation & generate key' in all_js)
         backend_svc = app / 'backend' / 'apps' / 'vendor_licensing' / 'service.py'
