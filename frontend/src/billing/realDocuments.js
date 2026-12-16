@@ -54,10 +54,34 @@ async function salesDocs(documentType, search) {
   }));
 }
 
+// Saved eye examinations (newest first). Each prints from its own saved values.
+async function eyeExams(search) {
+  const params = new URLSearchParams({ page_size: '50', ordering: '-examination_date' });
+  if (search) params.set('search', search);
+  const rows = unwrap(await axios.get(`/api/sales/eye-examinations/?${params}`));
+  return rows.map((e) => ({
+    id: e.id, number: e.test_no ? `Test ${e.test_no}` : '', date: String(e.examination_date || '').slice(0, 10),
+    party: e.patient_name || '', amount: null, doc: { ...e, __exam: true },
+  }));
+}
+
 const LOADERS = {
   SALES_INVOICE: (q) => salesDocs('INVOICE', q),
   ORDER_BILL: (q) => salesDocs('ORDER', q),
+  LENS_ORDER: (q) => salesDocs('ORDER', q),
+  ORDER_RX: (q) => salesDocs('ORDER', q),
+  PRESCRIPTION: async (q) => {
+    const rows = unwrap(await axios.get('/api/sales/prescriptions/'));
+    const needle = String(q || '').toLowerCase();
+    return rows
+      .filter((r) => !needle || `${r.customer_name} ${r.invoice_number}`.toLowerCase().includes(needle))
+      .map((r) => ({ id: r.id, number: r.invoice_number || r.customer_code || '', date: r.prescription_date,
+        party: r.customer_name || '', amount: null, doc: r }));
+  },
   QUOTATION: (q) => salesDocs('QUOTATION', q),
+  EYE_TEST_REPORT: (q) => eyeExams(q),
+  CLINICAL_EXAM: (q) => eyeExams(q),
+  EYE_TEST_RX: (q) => eyeExams(q),
   WHOLESALE_BILL: async () => {
     const rows = unwrap(await axios.get('/api/sales/wholesale/invoices/'));
     return rows.map((w) => ({

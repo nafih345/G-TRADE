@@ -7,7 +7,7 @@
   "overflowLeft": 0
  },
  "visual/classic-a4/multi-item": {
-  "pdfPages": 1,
+  "pdfPages": 2,
   "sizes": [
    "210x297"
   ],
@@ -170,112 +170,112 @@
  "visual/thermal-80/one-item": {
   "pdfPages": 1,
   "sizes": [
-   "80x113"
+   "80x137"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/multi-item": {
   "pdfPages": 1,
   "sizes": [
-   "80x205"
+   "80x229"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/long-customer": {
   "pdfPages": 1,
   "sizes": [
-   "80x139"
+   "80x164"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/long-description": {
   "pdfPages": 1,
   "sizes": [
-   "80x523"
+   "80x548"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/discounts": {
   "pdfPages": 1,
   "sizes": [
-   "80x174"
+   "80x199"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/fully-paid": {
   "pdfPages": 1,
   "sizes": [
-   "80x148"
+   "80x172"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/partially-paid": {
   "pdfPages": 1,
   "sizes": [
-   "80x148"
+   "80x172"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-80/large-multipage": {
   "pdfPages": 1,
   "sizes": [
-   "80x2905"
+   "80x2929"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/one-item": {
   "pdfPages": 1,
   "sizes": [
-   "58x116"
+   "58x138"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/multi-item": {
   "pdfPages": 1,
   "sizes": [
-   "58x210"
+   "58x232"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/long-customer": {
   "pdfPages": 1,
   "sizes": [
-   "58x142"
+   "58x165"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/long-description": {
   "pdfPages": 1,
   "sizes": [
-   "58x538"
+   "58x559"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/discounts": {
   "pdfPages": 1,
   "sizes": [
-   "58x180"
+   "58x202"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/fully-paid": {
   "pdfPages": 1,
   "sizes": [
-   "58x153"
+   "58x175"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/partially-paid": {
   "pdfPages": 1,
   "sizes": [
-   "58x153"
+   "58x175"
   ],
   "overflowLeft": 0
  },
  "visual/thermal-58/large-multipage": {
   "pdfPages": 1,
   "sizes": [
-   "58x2994"
+   "58x3016"
   ],
   "overflowLeft": 0
  },
@@ -343,7 +343,7 @@
   "overflowLeft": 0
  },
  "visual/job-slip-a5/multi-item": {
-  "pdfPages": 1,
+  "pdfPages": 2,
   "sizes": [
    "148x210"
   ],
@@ -552,6 +552,160 @@
   ],
   "overflowLeft": 0
  },
+ "visual/lens-order-a5/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "148x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/lens-order-a5/optical-rx-long": {
+  "pdfPages": 3,
+  "sizes": [
+   "148x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/prescription-a5/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "148x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/prescription-a5/optical-rx-long": {
+  "pdfPages": 1,
+  "sizes": [
+   "148x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/prescription-a4/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/prescription-a4/optical-rx-long": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/prescription-80/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "80x134"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/prescription-80/optical-rx-long": {
+  "pdfPages": 1,
+  "sizes": [
+   "80x134"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/order-rx-a4/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/order-rx-a4/optical-rx-long": {
+  "pdfPages": 2,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-report-a4/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-report-a4/optical-rx-long": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-report-a5/optical-rx": {
+  "pdfPages": 2,
+  "sizes": [
+   "148x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-report-a5/optical-rx-long": {
+  "pdfPages": 2,
+  "sizes": [
+   "148x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-report-a4l/optical-rx": {
+  "pdfPages": 2,
+  "sizes": [
+   "297x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-report-a4l/optical-rx-long": {
+  "pdfPages": 2,
+  "sizes": [
+   "297x210"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/clinical-exam-a4/optical-rx": {
+  "pdfPages": 2,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/clinical-exam-a4/optical-rx-long": {
+  "pdfPages": 2,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-rx-a4/optical-rx": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-rx-a4/optical-rx-long": {
+  "pdfPages": 1,
+  "sizes": [
+   "210x297"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-rx-a5l/optical-rx": {
+  "pdfPages": 3,
+  "sizes": [
+   "210x148"
+  ],
+  "overflowLeft": 0
+ },
+ "visual/eye-test-rx-a5l/optical-rx-long": {
+  "pdfPages": 3,
+  "sizes": [
+   "210x148"
+  ],
+  "overflowLeft": 0
+ },
  "legacy/STANDARD/one-item": {
   "pdfPages": 1,
   "sizes": [
@@ -560,7 +714,7 @@
   "overflowLeft": 0
  },
  "legacy/STANDARD/multi-item": {
-  "pdfPages": 1,
+  "pdfPages": 2,
   "sizes": [
    "210x297"
   ],
@@ -574,7 +728,7 @@
   "overflowLeft": 0
  },
  "legacy/STANDARD/large-multipage": {
-  "pdfPages": 6,
+  "pdfPages": 7,
   "sizes": [
    "210x297"
   ],
@@ -588,7 +742,7 @@
   "overflowLeft": 0
  },
  "legacy/COMPACT/multi-item": {
-  "pdfPages": 1,
+  "pdfPages": 2,
   "sizes": [
    "148x210"
   ],
@@ -602,7 +756,7 @@
   "overflowLeft": 0
  },
  "legacy/COMPACT/large-multipage": {
-  "pdfPages": 6,
+  "pdfPages": 7,
   "sizes": [
    "148x210"
   ],
@@ -611,56 +765,56 @@
  "legacy/THERMAL_80/one-item": {
   "pdfPages": 1,
   "sizes": [
-   "80x151"
+   "80x179"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_80/multi-item": {
   "pdfPages": 1,
   "sizes": [
-   "80x257"
+   "80x284"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_80/long-customer": {
   "pdfPages": 1,
   "sizes": [
-   "80x188"
+   "80x215"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_80/large-multipage": {
   "pdfPages": 1,
   "sizes": [
-   "80x2695"
+   "80x2723"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_58/one-item": {
   "pdfPages": 1,
   "sizes": [
-   "58x147"
+   "58x173"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_58/multi-item": {
   "pdfPages": 1,
   "sizes": [
-   "58x289"
+   "58x315"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_58/long-customer": {
   "pdfPages": 1,
   "sizes": [
-   "58x191"
+   "58x217"
   ],
   "overflowLeft": 0
  },
  "legacy/THERMAL_58/large-multipage": {
   "pdfPages": 1,
   "sizes": [
-   "58x4065"
+   "58x4091"
   ],
   "overflowLeft": 0
  },
@@ -672,7 +826,7 @@
   "overflowLeft": 0
  },
  "legacy/JEWELLERY/multi-item": {
-  "pdfPages": 1,
+  "pdfPages": 2,
   "sizes": [
    "210x297"
   ],
@@ -700,7 +854,7 @@
   "overflowLeft": 0
  },
  "legacy/WHOLESALE/multi-item": {
-  "pdfPages": 1,
+  "pdfPages": 2,
   "sizes": [
    "210x297"
   ],

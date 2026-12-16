@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Alert, Box, Button, Card, CardContent, Chip, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
+import DailyBackupPanel from '../components/settings/DailyBackupPanel';
 
 // Windows local edition: database + documents backups taken on the server (L2). Restoring is done
 // on the server with Administrator rights (gtrade-ctl backup restore), never from the browser.
@@ -29,14 +30,16 @@ export default function ServerBackupsPage() {
   return (
     <Box p={3} maxWidth={1000}>
       <Typography variant="h5" gutterBottom>Server backups</Typography>
+      <DailyBackupPanel />
+      <Typography variant="h6" sx={{ mt: 3 }} gutterBottom>Full backups (manual and before updates)</Typography>
       {msg && <Alert severity={msg.type} sx={{ mb: 2 }}>{msg.text}</Alert>}
       {data && (
         <Card sx={{ mb: 2 }}><CardContent>
-          {ageHours == null && <Alert severity="error" sx={{ mb: 1 }}>No database backup exists yet.</Alert>}
-          {ageHours != null && ageHours > 48 && <Alert severity="warning" sx={{ mb: 1 }}>The last successful backup is more than 2 days old.</Alert>}
+          {/* Day-to-day protection is the automatic daily backup above; full backups are taken by hand and before every update. */}
+          {ageHours == null && <Alert severity="info" sx={{ mb: 1 }}>No full backup has been taken yet (the automatic daily backups are listed above).</Alert>}
           {data.last_error && <Alert severity="error" sx={{ mb: 1 }}>Last error: {data.last_error}</Alert>}
           {!data.offsite_copy && <Alert severity="info" sx={{ mb: 1 }}>No copy has been made to a second location (USB disk / second drive) yet.</Alert>}
-          <Typography>Last successful backup: <b>{fmtDate(data.last_success)}</b> · Daily at {data.schedule} · {data.count} backups ({fmtBytes(data.total_bytes || 0)})</Typography>
+          <Typography>Last successful full backup: <b>{fmtDate(data.last_success)}</b> · {data.count} backups ({fmtBytes(data.total_bytes || 0)})</Typography>
           {data.offsite_copy && <Typography variant="body2" color="text.secondary">Second copy: {data.offsite_copy.backup} ({data.offsite_copy.verified ? 'verified' : 'NOT verified'})</Typography>}
           <Button variant="contained" sx={{ mt: 1 }} disabled={busy || data.running} onClick={runNow}>{busy ? 'Backing up…' : 'Back up now'}</Button>
         </CardContent></Card>

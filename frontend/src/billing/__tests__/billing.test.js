@@ -112,7 +112,12 @@ test('compatibility follows the fields a layout uses', () => {
   receipt.bands.items.visible = false;
   receipt.bands.summary.elements.push(createElement('field', { field: 'receipt.amount' }));
   assert.deepEqual(compatibleDocTypes(receipt), ['PAYMENT_RECEIPT']);
-  assert.equal(compatibleDocTypes({ sections: [] }).length, 8, 'legacy templates adapt to every type');
+  assert.equal(compatibleDocTypes({ sections: [] }).length, 11, 'legacy templates adapt to every type');
+  // A prescription print has no line items: an items table can't print one.
+  assert.ok(!compatibleDocTypes(cfg).includes('PRESCRIPTION'));
+  const rxOnly = blankConfig();
+  rxOnly.bands.items.visible = false;
+  assert.ok(compatibleDocTypes(rxOnly).includes('PRESCRIPTION'));
 });
 
 // ---------------------------------------------------------------------------
@@ -169,7 +174,8 @@ test('renders exact page boxes, repeats table header, numbers pages, no sample d
   assert.ok(layout.pages.length >= 3);
   assert.match(html, /@page\{size:210mm 297mm;margin:0\}/);
   assert.equal((html.match(/class="bd-page"/g) || []).length, layout.pages.length);
-  assert.equal((html.match(/<thead>/g) || []).length, layout.pages.filter((p) => p.table).length, 'header row on every table page');
+  const rxHeads = (html.match(/data-rx-box/g) || []).length;   // the Prescription box has its own header row
+  assert.equal((html.match(/<thead>/g) || []).length - rxHeads, layout.pages.filter((p) => p.table).length, 'header row on every table page');
   assert.ok(html.includes(`Page ${layout.pages.length} of ${layout.pages.length}`));
   assert.ok(!JSON.stringify(cfg).includes('Anitha'), 'template config holds no transaction values');
   for (let i = 0; i < 60; i += 1) assert.ok(html.includes(`data-row="${i}"`), `row ${i} printed`);
@@ -209,6 +215,20 @@ test('thermal roll: one page exactly as long as the content', () => {
   assert.equal(short.pages.length, 1);
   assert.equal(long.pages.length, 1);
   assert.ok(long.geometry.pageH > short.geometry.pageH + 50);
+});
+
+test('roll receipt: a lens line keeps "1 Pair" under the name, Qty shows only the number', () => {
+  const lensModel = () => {
+    const m = sampleBillModel('ORDER_BILL', { itemCount: 2 });
+    m.items[0] = { ...m.items[0], qty: 1, qtyUnit: 'PAIR', lensQty: '1 Pair (2 Lenses)', rate: 1200 };
+    return m;
+  };
+  const roll = { paper_size: '80mm', margins: { top: 3, right: 3, bottom: 3, left: 3 }, config: convertLegacyTemplate(PRESET_TEMPLATES[2], 74) };
+  const rollHtml = renderVisualBillHtml(roll, lensModel(), opts).html;
+  assert.ok(rollHtml.includes('1 Pair (2 Lenses)'));
+  assert.ok(!/>\s*1 Pair\s*</.test(rollHtml), 'the narrow Qty cell must not carry the unit word');
+  const page = A4(convertLegacyTemplate(PRESET_TEMPLATES[0], 190));
+  assert.ok(/>\s*1 Pair\s*</.test(renderVisualBillHtml(page, lensModel(), opts).html), 'A4 keeps "1 Pair" in Qty');
 });
 
 test('A5 / landscape / custom geometry', () => {
@@ -377,3 +397,172 @@ test('legacy header: logo capped, text fallback when no logo, store alignment ap
   assert.ok(renderBillHtml(tpl, model).includes('style="text-align:center;"'));
 });
 
+
+// ---------------------------------------------------------------------------
+// Prescription box (Sales Orders / Invoices)
+// ---------------------------------------------------------------------------
+
+test('prescription box: sourced from New Sale grid, saved bill, lens line; blank when none', async () => {
+  const { prescriptionFromDoc, wantsPrescriptionBox, prescriptionPayload, gridFromPrescription } = await import('../prescriptionBox.js');
+  // New Sale grid
+  const grid = { sphOD: '-1.25', cylOD: '-0.50', axisOD: '180', vaOD: '6/6', addOD: '+2.00', ipdOD: '31', sphOS: '-1.00', ipdOS: '32', prismOD: '1', baseOD: 'BU' };
+  let rx = prescriptionFromDoc({ rxData: grid, testNo: '1024' });
+  assert.deepEqual(rx.re, { sph: '-1.25', cyl: '-0.50', axis: '180', va: '6/6', add: '+2.00', pd: '31', prism: '1', base: 'BU' });
+  assert.equal(rx.le.sph, '-1.00');
+  assert.equal(rx.source, 'Test No 1024');
+  assert.equal(rx.remarks, 'RE Prism 1 BU');
+  // Saved bill (API) — round-trips through the save payload and edit mode
+  const saved = prescriptionPayload(grid, { testNo: '1024' });
+  assert.equal(saved.source, 'Test No 1024');
+  rx = prescriptionFromDoc({ prescription: saved, items: [{ item_type: 'LENS', display_name: 'SV 1.56 HMC' }] });
+  assert.equal(rx.re.axis, '180');
+  assert.equal(rx.lens, 'SV 1.56 HMC');
+  assert.equal(gridFromPrescription(saved).baseOD, 'BU');
+  assert.deepEqual(prescriptionPayload({ sphOD: '', notes: 'x' }), {}, 'empty grid saves nothing');
+  // Lens line Rx only
+  rx = prescriptionFromDoc({ items: [{ lens_details: { rx: { re: { sph: '+1.00' }, le: {} }, rx_source: 'Prescription grid' } }] });
+  assert.equal(rx.re.sph, '+1.00');
+  // Nothing on record: blank cells, never placeholders
+  rx = prescriptionFromDoc({ rxData: { sphOD: '—', cylOD: 'null' } });
+  assert.equal(rx.re.sph, '');
+  assert.equal(rx.re.cyl, '');
+  // Which documents print it
+  assert.ok(wantsPrescriptionBox('SALES_INVOICE', { docType: 'Order' }));
+  assert.ok(wantsPrescriptionBox('ORDER_BILL', {}));
+  assert.ok(!wantsPrescriptionBox('SALES_INVOICE', { docType: 'Quotation' }));
+  assert.ok(!wantsPrescriptionBox('WHOLESALE_BILL', {}));
+  assert.ok(!wantsPrescriptionBox('PURCHASE_BILL', {}));
+});
+
+test('prescription box prints on orders / invoices in both engines, blank when no Rx, before the items', async () => {
+  const { renderBillHtml } = await import('../renderBillHtml.js');
+  const doc = { invoice_number: 'ORD-7', document_type: 'ORDER', net_amount: '100', items: [{ name: 'Frame', qty: 1, price: 100, total: 100 }] };
+  const blankModel = toBillModel(doc, 'SALES_INVOICE');
+  assert.ok(blankModel.prescription, 'order carries a (blank) prescription');
+  for (const tpl of PRESET_TEMPLATES) {
+    const html = tpl.config?.schema === 2 ? renderVisualBillHtml(tpl, blankModel, opts).html : renderBillHtml(tpl, blankModel);
+    assert.ok(html.includes('data-rx-box'), `${tpl.name}: box printed`);
+    assert.ok(/IPD \/ PD|>PD</.test(html) && html.includes('Lens Type / Remarks'), `${tpl.name}: headers`);
+    assert.ok(!/undefined|null<\/td>|>—</.test(html.slice(html.indexOf('data-rx-box'), html.indexOf('data-rx-box') + 1500)), `${tpl.name}: blank cells`);
+    if (tpl.config?.schema !== 2) assert.ok(html.indexOf('data-rx-box') < html.indexOf('class="sec items'), `${tpl.name}: above the items`);
+  }
+  const filled = toBillModel({ ...doc, rxData: { sphOD: '-2.25', axisOD: '90' } }, 'ORDER_BILL');
+  const v = renderVisualBillHtml(A4(blankConfig()), filled, opts);
+  assert.ok(v.html.includes('>-2.25<') && v.html.includes('>90<'));
+  assert.ok(v.layout.rxH > 10, 'space reserved for the box');
+  assert.ok(v.layout.pages[0].table.top >= v.layout.rxH, 'items start below the box');
+  // Quotations and purchases print no box
+  assert.ok(!renderBillHtml(PRESET_TEMPLATES[0], toBillModel({ ...doc, document_type: 'QUOTATION' }, 'QUOTATION')).includes('data-rx-box'));
+  assert.ok(!renderBillHtml(PRESET_TEMPLATES[0], toBillModel({ invoice_number: 'PE-1', items: [] }, 'PURCHASE_BILL')).includes('data-rx-box'));
+});
+
+// ---------------------------------------------------------------------------
+// Optical order / prescription prints (Lens Order Confirmation, Order + Rx, Prescription)
+// ---------------------------------------------------------------------------
+
+test('detailed Rx: extras round-trip New Sale -> Invoice.prescription -> print, both engines', async () => {
+  const { prescriptionPayload, prescriptionFromDoc, extrasFromPrescription, modelPrescriptionBox } = await import('../prescriptionBox.js');
+  const { renderBillHtml } = await import('../renderBillHtml.js');
+  const grid = { sphOD: '-1.25', cylOD: '-0.50', axisOD: '180', addOD: '+2.00', prismOD: '1', baseOD: 'UP', sphOS: '-1.00' };
+  const extras = { prescriptionDate: '2026-12-10', doctorName: 'Opt. A. Kumar', nearPd: '60', distancePd: '63',
+    nextReviewDate: '2027-12-10', notes: 'Computer use' };
+  const saved = prescriptionPayload(grid, { testNo: '1024', extras });
+  assert.equal(saved.doctor_name, 'Opt. A. Kumar');
+  assert.equal(saved.near_pd, '60');
+  assert.deepEqual(extrasFromPrescription(saved).nextReviewDate, '2027-12-10');
+  const doc = { invoice_number: 'ORD-9', document_type: 'ORDER', order_status: 'ORDER_CONFIRMED', net_amount: '1000',
+    paid_amount: '400', customer_name: 'Asha', prescription: saved, items: [{ name: 'Frame', qty: 1, total: 1000 }] };
+  for (const type of ['LENS_ORDER', 'ORDER_RX', 'PRESCRIPTION']) {
+    const model = toBillModel(doc, type);
+    const box = modelPrescriptionBox(model);
+    assert.ok(box.includes('data-rx-detailed'), `${type}: detailed box`);
+    ['PRISM', 'BASE', 'Near PD', 'Opt. A. Kumar', '10-12-2026', '10-12-2027', 'Computer use', '>UP<'].forEach((t) => {
+      assert.ok(box.includes(t), `${type}: ${t}`);
+    });
+    for (const tpl of PRESET_TEMPLATES) {
+      const html = tpl.config?.schema === 2 ? renderVisualBillHtml(tpl, model, opts).html : renderBillHtml(tpl, model);
+      assert.ok(html.includes('data-rx-detailed'), `${type} / ${tpl.name}: printed`);
+    }
+  }
+  assert.equal(toBillModel(doc, 'LENS_ORDER').document.orderStatus, 'Order Confirmed');
+  assert.equal(toBillModel(doc, 'LENS_ORDER').document.title, 'LENS ORDER CONFIRMATION');
+  // Prescription print: no lines, no money.
+  const rx = toBillModel(doc, 'PRESCRIPTION');
+  assert.equal(rx.items.length, 0);
+  assert.equal(rx.totals.grandTotal, null);
+  assert.equal(rx.document.date, '2026-12-10');
+  assert.equal(rx.document.salesperson, 'Opt. A. Kumar');
+  // The compact box on invoices / order bills is unchanged.
+  assert.ok(!modelPrescriptionBox(toBillModel(doc, 'ORDER_BILL')).includes('data-rx-detailed'));
+  // A Prescription History record prints by itself.
+  const record = { kind: 'RECORD', customer_name: 'Asha', customer_code: 'P-1001', prescription_date: '2025-01-05',
+    re: { sph: '+1.00', axis: '' }, le: { sph: '+1.25' }, distance_pd: '62', doctor_name: 'Dr. Rao', invoice_number: 'INV-5' };
+  const rm = toBillModel(record, 'PRESCRIPTION');
+  assert.equal(rm.party.name, 'Asha');
+  assert.equal(rm.party.code, 'P-1001');
+  assert.equal(rm.prescription.re.sph, '+1.00');
+  assert.equal(rm.prescription.distancePd, '62');
+  assert.equal(rm.document.number, 'INV-5');
+  assert.equal(prescriptionFromDoc(record).doctor, 'Dr. Rao');
+});
+
+// ---------------------------------------------------------------------------
+// Eye test / prescription documents in the designer (clinical block)
+// ---------------------------------------------------------------------------
+import { clinicalFallbackTemplate } from '../clinicalPresets.js';
+import { defaultClinicalConfig, normalizeClinical } from '../clinicalBlock.js';
+import { CLINICAL_FAMILY, DOC_TYPE_LABELS } from '../billFields.js';
+
+const EXAM_VISIT = {
+  __exam: true, id: 'P-2001_41', date: '2026-12-10', testNo: '41', patientId: 'P-2001', name: 'Anitha Raghavan',
+  phone: '9847012345', age: '46', gender: 'Female', doctor: 'Opt. Rahul Menon', diagnosis: 'Presbyopia',
+  subjectiveRefraction: { od: { sph: '-1.25', cyl: '-0.50', axis: '180', va: '6/6' }, os: { sph: '-1.50', cyl: '', axis: '', va: '' }, nearAdd: '+1.75', pd: '62' },
+  diagnosisData: { testNo: '41', primary: 'Presbyopia', advice: 'Progressive lenses full time', nextReviewDate: '2027-06-10' },
+};
+const CLIN_TYPES = ['EYE_TEST_REPORT', 'CLINICAL_EXAM', 'PRESCRIPTION', 'EYE_TEST_RX'];
+
+test('clinical doc types: labelled, in the clinical family, fallback templates compatible', () => {
+  for (const t of CLIN_TYPES) {
+    assert.ok([...CLINICAL_FAMILY].includes(t), t);
+    assert.ok(DOC_TYPE_LABELS[t], t);
+    const tpl = clinicalFallbackTemplate(t);
+    assert.ok(compatibleDocTypes(tpl.config).includes(t), `${t} fallback compatible`);
+    assert.ok(!compatibleDocTypes(tpl.config).includes('SALES_INVOICE'), 'clinical layout not offered to invoices');
+  }
+  assert.equal(incompatibilityReason(blankConfig(), 'EYE_TEST_REPORT') !== '', true, 'invoice layout refused for eye test');
+});
+
+test('clinical print: saved values only, blanks stay blank (no fabricated 0.00 / 6/6 / PD 63)', () => {
+  for (const t of CLIN_TYPES) {
+    const m = toBillModel(EXAM_VISIT, t, { company: { name: 'Vision Care' }, branding: {} });
+    assert.equal(m.patient.name, 'Anitha Raghavan');
+    const { html, layout } = renderVisualBillHtml(clinicalFallbackTemplate(t), m, opts);
+    assert.equal(layout.pages.length, 1, `${t} fits one A4 page`);
+    assert.ok(html.includes('-1.25') && html.includes('-0.50'), `${t} prints OD power`);
+    assert.ok(!html.includes('0.00'), `${t} invents no 0.00`);
+    assert.ok(!/\b63\b/.test(html), `${t} invents no PD 63`);
+    assert.ok(html.includes('data-band="clinical"'), `${t} clinical band drawn`);
+  }
+});
+
+test('clinical block: hidden / renamed fields honoured; unknown keys survive normalise', () => {
+  const cfg = defaultClinicalConfig('PRESCRIPTION');
+  const n = normalizeClinical(JSON.parse(JSON.stringify(cfg)));
+  assert.deepEqual(n.sections.map((s) => s.key), cfg.sections.map((s) => s.key));
+  const tpl = clinicalFallbackTemplate('PRESCRIPTION');
+  const clin = tpl.config.bands.clinical;
+  clin.rxColumns = clin.rxColumns.map((c) => (c.key === 'axis' ? { ...c, visible: false } : c.key === 'sph' ? { ...c, label: 'Sphere' } : c));
+  const m = toBillModel(EXAM_VISIT, 'PRESCRIPTION', { company: { name: 'Vision Care' }, branding: {} });
+  const { html } = renderVisualBillHtml(tpl, m, opts);
+  assert.ok(html.includes('Sphere'), 'renamed column label printed');
+  assert.ok(!html.includes('>180<'), 'hidden AXIS column not printed');
+});
+
+test('clinical print: A4 / A5, portrait / landscape all lay out without overflow', () => {
+  for (const [paper_size, orientation] of [['A4', 'portrait'], ['A4', 'landscape'], ['A5', 'portrait'], ['A5', 'landscape']]) {
+    const tpl = { ...clinicalFallbackTemplate('EYE_TEST_RX'), paper_size, orientation };
+    const m = toBillModel(EXAM_VISIT, 'EYE_TEST_RX', { company: { name: 'Vision Care' }, branding: {} });
+    const { layout } = renderVisualBillHtml(tpl, m, opts);
+    assert.ok(layout.pages.length >= 1, `${paper_size} ${orientation}`);
+  }
+});

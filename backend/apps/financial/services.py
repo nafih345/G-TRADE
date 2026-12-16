@@ -170,9 +170,16 @@ def resolve_account(raw, allow_inactive=False):
     return account
 
 
-def normalize_lines(lines, allow_inactive=False):
+# The only journal source allowed to post with debits != credits: an Opening Entry the user
+# explicitly confirmed as unbalanced (opening_entries.post_entry). Every voucher, document posting
+# and reversal of a balanced entry keeps the strict rule.
+UNBALANCED_ALLOWED_EVENTS = ('opening_entry',)
+
+
+def normalize_lines(lines, allow_inactive=False, allow_unbalanced=False):
     """Validate raw lines -> [{'account', 'debit', 'credit', 'memo'}] with Decimal amounts.
-    Zero lines are dropped; the result must balance exactly."""
+    Zero lines are dropped; the result must balance exactly (unless allow_unbalanced, which only
+    a confirmed unbalanced Opening Entry passes)."""
     parsed = []
     for line in lines or []:
         debit, credit = money(line.get('debit')), money(line.get('credit'))
@@ -186,10 +193,14 @@ def normalize_lines(lines, allow_inactive=False):
             'account': resolve_account(line.get('account'), allow_inactive=allow_inactive),
             'debit': debit, 'credit': credit, 'memo': str(line.get('memo') or '')[:255],
         })
-    if len(parsed) < 2:
-        raise AccountingError('A journal entry needs at least two non-zero lines.')
     total_dr = sum((l['debit'] for l in parsed), Decimal('0'))
     total_cr = sum((l['credit'] for l in parsed), Decimal('0'))
+    if allow_unbalanced:
+        if not parsed or (total_dr <= 0 and total_cr <= 0):
+            raise AccountingError('A journal entry must move a positive amount.')
+        return parsed
+    if len(parsed) < 2:
+        raise AccountingError('A journal entry needs at least two non-zero lines.')
     if total_dr != total_cr:
         raise UnbalancedEntryError(
             f"Unbalanced journal: debits ₹{total_dr:,.2f} do not equal credits ₹{total_cr:,.2f}."
@@ -220,6 +231,11 @@ def _check_voucher_rules(code, parsed):
         raise AccountingError('Payment Voucher: the credit line must be a Cash or Bank account.')
     if code == 'CV' and not all(is_cash_or_bank_account(l['account']) for l in parsed):
         raise AccountingError('Contra Entry: every line must be a Cash or Bank account.')
+    if code == 'CV':
+        sources = {l['account'].pk for l in parsed if l['credit'] > 0}
+        destinations = {l['account'].pk for l in parsed if l['debit'] > 0}
+        if sources & destinations:
+            raise AccountingError('Bank Transfer / Contra: the source and destination accounts must be different.')
 
 
 def _apply_balance_cache(parsed, sign=1):
@@ -236,7 +252,8 @@ def _apply_balance_cache(parsed, sign=1):
 def create_journal(*, lines, date=None, narration='', status='POSTED', voucher_type_code=None,
                    source_module='', source_event='', reference_id=None, source_number='',
                    reference_type=None, branch=None, user=None, idempotency_key=None,
-                   metadata=None, is_reversal=False, reversed_entry=None, prefix=None, allow_inactive=False):
+                   metadata=None, is_reversal=False, reversed_entry=None, prefix=None, allow_inactive=False,
+                   allow_unbalanced=False):
     if status not in ('DRAFT', 'PENDING_APPROVAL', 'POSTED'):
         raise AccountingError(f"Cannot create a journal in status {status}.")
     date = date or timezone.localdate()
@@ -248,7 +265,9 @@ def create_journal(*, lines, date=None, narration='', status='POSTED', voucher_t
         if existing:
             return existing
 
-    parsed = normalize_lines(lines, allow_inactive=allow_inactive)
+    if allow_unbalanced and source_event not in UNBALANCED_ALLOWED_EVENTS:
+        raise AccountingError('Only an Opening Entry may be posted unbalanced.')
+    parsed = normalize_lines(lines, allow_inactive=allow_inactive, allow_unbalanced=allow_unbalanced)
     code = (voucher_type_code or '').upper() or None
     # Receipt/Payment/Contra account rules govern vouchers keyed in by hand; automated
     # postings take their accounts from the validated role mappings instead.
@@ -262,6 +281,17 @@ def create_journal(*, lines, date=None, narration='', status='POSTED', voucher_t
         code, VOUCHER_TYPE_NAMES.get(code, f'Voucher {code}'))) if code else None
     actor = _actor(user)
     total = sum((l['debit'] for l in parsed), Decimal('0'))
+    if allow_unbalanced:
+        total = max(total, sum((l['credit'] for l in parsed), Decimal('0')))
+    metadata = dict(metadata or {})
+    if code and source_module in ('', 'financial') and 'bank_accounts' not in metadata:
+        # Keep the (masked) bank details the voucher was posted with, so its print and reports
+        # still say which account was used after the Bank Master is edited.
+        bank_ids = [l['account'].pk for l in parsed if l['account'].account_subtype == 'BANK']
+        if bank_ids:
+            from .banks import bank_snapshots
+            snaps = bank_snapshots(bank_ids)
+            metadata['bank_accounts'] = [snaps[str(i)] for i in dict.fromkeys(bank_ids) if str(i) in snaps]
 
     with transaction.atomic():
         entry = JournalEntry.objects.create(
@@ -273,7 +303,7 @@ def create_journal(*, lines, date=None, narration='', status='POSTED', voucher_t
             reference_id=reference_id,
             source_module=source_module or '', source_event=source_event or '', source_number=source_number or '',
             status=status, is_reversal=is_reversal, reversed_entry=reversed_entry, branch=branch,
-            idempotency_key=idempotency_key or None, total_amount=total, metadata=metadata or {},
+            idempotency_key=idempotency_key or None, total_amount=total, metadata=metadata,
             posted_at=timezone.now() if status == 'POSTED' else None,
             posted_by=actor if status == 'POSTED' else None,
             created_by=actor,
@@ -284,7 +314,48 @@ def create_journal(*, lines, date=None, narration='', status='POSTED', voucher_t
         ])
         if status == 'POSTED':
             _apply_balance_cache(parsed)
+            _sync_supplier_outstanding(entry, parsed)
     return entry
+
+
+SUPPLIER_SYNC_KEY = 'supplier_outstanding'
+
+
+def _sync_supplier_outstanding(entry, parsed):
+    """A manual voucher (PV / JV / CV / correction) posted to a supplier's own AP sub-ledger moves
+    Supplier.outstanding_balance by the same amount, like Purchase Entries, purchase returns and
+    bill-to-bill vouchers already do — so the supplier screens agree with the ledger.
+
+    Skipped: automated postings (their documents move the figure themselves), Opening Entries /
+    typed opening balances (opening_entries.py does it), and journals carrying bill_allocations
+    (settlements.py moves the figure for bill-to-bill vouchers; a credit adjustment is net zero).
+    What moved is kept in metadata[SUPPLIER_SYNC_KEY]; a reversal undoes it only when the
+    original carries that mark, so vouchers posted before this sync existed stay as they were
+    (`accounting supplier-balances` repairs those against the ledger)."""
+    if entry.source_module not in ('', 'financial') or entry.source_event in ('opening_entry', 'opening_balance'):
+        return
+    governing = entry.reversed_entry if entry.is_reversal else entry
+    meta = (getattr(governing, 'metadata', None) or {})
+    if 'bill_allocations' in meta or (entry.is_reversal and not meta.get(SUPPLIER_SYNC_KEY)):
+        return
+    from apps.purchasing.models import Supplier
+    suppliers = dict(Supplier.all_objects.filter(ledger_account_id__in={l['account'].pk for l in parsed})
+                     .values_list('ledger_account_id', 'pk'))
+    if not suppliers:
+        return
+    deltas = {}
+    for l in parsed:
+        sid = suppliers.get(l['account'].pk)
+        if sid is not None:
+            deltas[sid] = deltas.get(sid, Decimal('0')) + l['credit'] - l['debit']
+    moved = {}
+    for sid in sorted(deltas, key=str):  # one lock order for every writer
+        if deltas[sid]:
+            Supplier.all_objects.filter(pk=sid).update(outstanding_balance=F('outstanding_balance') + deltas[sid])
+            moved[str(sid)] = str(deltas[sid])
+    if moved and not entry.is_reversal:
+        entry.metadata = {**(entry.metadata or {}), SUPPLIER_SYNC_KEY: moved}
+        entry.save(update_fields=['metadata', 'updated_at'])
 
 
 def _parsed_from_entry(entry):
@@ -307,6 +378,7 @@ def post_draft(entry, user=None):
         entry.posted_by = _actor(user)
         entry.save(update_fields=['status', 'posted_at', 'posted_by', 'updated_at'])
         _apply_balance_cache(parsed)
+        _sync_supplier_outstanding(entry, parsed)
     audit('JOURNAL_POSTED', 'journal', entry.pk, f"Posted draft {entry.entry_number}", user=user)
     return entry
 
@@ -333,6 +405,10 @@ def reverse_entry(entry, user=None, reason='', date=None):
             reference_id=original.reference_id, source_number=original.source_number,
             reference_type=original.reference_type, branch=original.branch, user=user,
             is_reversal=True, reversed_entry=original, prefix='REV', allow_inactive=True,
+            # The mirror of a confirmed unbalanced opening entry is unbalanced by the same amount.
+            allow_unbalanced=bool((original.metadata or {}).get('unbalanced'))
+            and original.source_event in UNBALANCED_ALLOWED_EVENTS,
+            metadata={'unbalanced': original.metadata['unbalanced']} if (original.metadata or {}).get('unbalanced') else None,
         )
         original.status = 'REVERSED'
         original.reversed_entry = reversal
@@ -415,9 +491,20 @@ def post_opening_balances(user=None, as_of=None, account_ids=None):
     qs = ChartOfAccount.objects.select_related('account_group').exclude(pk=equity.pk).filter(status='Active')
     if account_ids:
         qs = qs.filter(pk__in=account_ids)
+    from .models import OpeningEntryLine
+    in_opening_entries = dict(OpeningEntryLine.objects.filter(entry__status='POSTED', entry__is_deleted=False)
+                              .exclude(category__in=('RECEIVABLE', 'PAYABLE', 'INVENTORY'))
+                              .values_list('account_id', 'entry__number'))
     results = []
     for acc in qs:
         amount = money(acc.opening_balance)
+        if amount != 0 and acc.pk in in_opening_entries:
+            # Its opening balance is already on the books through Accounts → Opening Entries.
+            if account_ids:
+                raise AccountingError(f"{acc.name} already has its opening balance in opening entry "
+                                      f"{in_opening_entries[acc.pk]}. Correct it there with an Opening Adjustment.")
+            results.append({'account': acc.code, 'outcome': 'skipped', 'entry': in_opening_entries[acc.pk]})
+            continue
         date = acc.opening_balance_date or as_of or timezone.localdate()
         plan = None
         if amount != 0:

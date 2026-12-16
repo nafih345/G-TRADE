@@ -30,7 +30,7 @@ from apps.common import module_access
 from apps.common.permissions import IsPlatformAdmin
 
 from . import service, signing, tokens
-from .models import ClientLicense, LicenseAuditEvent, LicensedClient, LicensePlan
+from .models import ClientLicense, LicenseAuditEvent, LicensedClient, LicensePlan, SubscriptionPayment
 from .serializers import (AuditSerializer, ClientSerializer, LicenceCreateSerializer, LicenceSerializer,
                           NewClientSerializer, PlanSerializer, key_available)
 
@@ -66,9 +66,17 @@ class CatalogView(_Console):
         local = service.local_edition()
         if local:
             service.ensure_local_plans(request.user.username)
+        from . import subscriptions
+        cfg = subscriptions.get_settings()
         return Response({
             'local': local,
-            'tiers': list(service.TIERS),
+            'tiers': service.tier_keys(),
+            'tier_options': cfg.tiers,
+            'features': service.feature_catalog(),
+            'payment_statuses': [{'key': k, 'label': lbl} for k, lbl in SubscriptionPayment.STATUSES],
+            'payment_methods': [{'key': k, 'label': lbl} for k, lbl in SubscriptionPayment.METHODS],
+            'payment_kinds': [{'key': k, 'label': lbl} for k, lbl in SubscriptionPayment.KINDS],
+            'settings': subscriptions.settings_data(cfg),
             'limit_labels': service.LIMIT_LABELS,
             'editions': [{'key': k, 'label': l} for k, l in tokens.EDITIONS if not local or k != tokens.CLOUD],
             'cycles': [{'key': k, 'label': l} for k, l in tokens.CYCLES],
@@ -167,14 +175,30 @@ class LicenceListView(_Console):
         q = (p.get('search') or '').strip()
         if q:
             qs = qs.filter(Q(lic_id__icontains=q) | Q(client__name__icontains=q) | Q(client__client_code__icontains=q)
-                           | Q(install_id__icontains=q) | Q(plan_snapshot__name__icontains=q))
+                           | Q(install_id__icontains=q) | Q(plan_snapshot__name__icontains=q)
+                           | Q(client__owner_name__icontains=q) | Q(client__email__icontains=q)
+                           | Q(installations__install_id__icontains=q)).distinct()
         if p.get('edition'):
             qs = qs.filter(edition=p['edition'].upper())
+        if p.get('tier'):
+            qs = qs.filter(plan_snapshot__tier=p['tier'].upper())
+        if p.get('cycle'):
+            qs = qs.filter(billing_cycle=p['cycle'].upper())
+        if p.get('payment_status'):
+            qs = qs.filter(payment_status=p['payment_status'].upper())
+        if p.get('plan'):
+            qs = qs.filter(plan_id=p['plan'])
+        if p.get('trial') in ('1', 'true'):
+            qs = qs.filter(is_trial=True)
+        if p.get('activation'):
+            wanted_act = p['activation'].upper()
         if p.get('client'):
             qs = qs.filter(client_id=p['client'])
         if p.get('tenant'):
             qs = qs.filter(client__tenant_id=p['tenant'])
         rows = list(qs)
+        if p.get('activation'):
+            rows = [r for r in rows if r.activation_status() == wanted_act]
         wanted = (p.get('status') or '').upper()
         if wanted:
             rows = [r for r in rows if r.effective_status() == wanted]
@@ -258,6 +282,11 @@ class LicenceDetailView(_Console):
         data['audit'] = AuditSerializer(lic.audit.all()[:100], many=True).data
         data['usage'] = service.usage_for(lic)
         data['plan_active'] = lic.plan.is_active
+        from . import subscriptions
+        data['installations'] = service._jsonable(subscriptions.installations_of(lic))
+        data['payments'] = service._jsonable([subscriptions.payment_dict(r)
+                                              for r in lic.payments.select_related('licence', 'client')])
+        data['plan_snapshot'] = service._jsonable(lic.plan_snapshot or {})
         return Response(data)
 
 
@@ -290,19 +319,43 @@ class _LicenceAction(_Console):
         return str(data.get(name)).lower() in ('1', 'true', 'yes')
 
 
+def _with_payment(lic, d, kind, flag, run, plan=None):
+    """Run a renew / plan change; when payment details were sent, check them first (pending money
+    needs an approved exception) and record the payment in the same transaction as the new licence."""
+    from django.db import transaction
+    from . import subscriptions
+    confirm = flag(d, 'confirm')
+    payment, exception = (subscriptions.charge_for_action(lic, d.get('payment'), d.get('payment_exception'),
+                                                          kind=kind, plan=plan) if confirm else (None, None))
+    with transaction.atomic():
+        out = run(confirm)
+        if 'licence' in out and payment is not None:
+            out['payment'] = service._jsonable(subscriptions.payment_dict(subscriptions.record_payment(
+                out['licence'], payment, actor=d.get('_actor', ''), exception=exception, ip=d.get('_ip', ''))))
+    return out
+
+
 class RenewView(_LicenceAction):
     def act(self, request, lic, d, actor, ip):
-        out = service.renew(lic, periods=d.get('periods') or 1, actor=actor, confirm=self.flag(d, 'confirm'),
-                            reason=str(d.get('reason') or ''), ip=ip, overrides=_terms(d.get('terms')))
-        return Response(out) if 'licence' not in out else self.done(out['licence'], {'preview': out['preview']})
+        d = {**d, '_actor': actor, '_ip': ip}
+        out = _with_payment(lic, d, 'RENEWAL', self.flag, lambda confirm: service.renew(
+            lic, periods=d.get('periods') or 1, actor=actor, confirm=confirm, reason=str(d.get('reason') or ''), ip=ip,
+            overrides=_terms(d.get('terms'))))
+        if 'licence' not in out:
+            return Response(out)
+        return self.done(out['licence'], {'preview': out['preview'], 'payment': service._jsonable(out.get('payment'))})
 
 
 class ChangePlanView(_LicenceAction):
     def act(self, request, lic, d, actor, ip):
         plan = get_object_or_404(LicensePlan, pk=d.get('plan_id'))
-        out = service.change_plan(lic, plan, actor=actor, restart_period=self.flag(d, 'restart_period'),
-                                  confirm=self.flag(d, 'confirm'), reason=str(d.get('reason') or ''), ip=ip)
-        return Response(out) if 'licence' not in out else self.done(out['licence'], {'preview': out['preview']})
+        d = {**d, '_actor': actor, '_ip': ip}
+        out = _with_payment(lic, d, 'UPGRADE', self.flag, lambda confirm: service.change_plan(
+            lic, plan, actor=actor, restart_period=self.flag(d, 'restart_period'), confirm=confirm,
+            reason=str(d.get('reason') or ''), ip=ip), plan=plan)
+        if 'licence' not in out:
+            return Response(out)
+        return self.done(out['licence'], {'preview': out['preview'], 'payment': service._jsonable(out.get('payment'))})
 
 
 class SuspendView(_LicenceAction):
@@ -432,6 +485,8 @@ class ClientDetailView(_Console):
         lic = service.current_licence(client)
         data = _client_row(client, lic)
         data['licences'] = LicenceSerializer(client.licences.select_related('plan').all(), many=True).data
+        from . import subscriptions
+        data.update(subscriptions.client_extras(client))
         return Response(data)
 
     def patch(self, request, pk):

@@ -156,6 +156,12 @@ def filter_modules(modules):
     if v.modules is None:
         return list(modules)
     allowed = set(v.modules)
+    # Accounts (basic) is a lower tier than Financial (enterprise): a licence that sells Financial
+    # also entitles the client to Accounts. The standard Local plans are signed with FULL_SUITE
+    # (financial, no accounts), which used to strip Accounts from every client set to the Accounts
+    # tier. Never the other way round: an Accounts-only licence does not unlock Financial.
+    if 'financial' in allowed:
+        allowed.add('accounts')
     return [m for m in modules if m in allowed]
 
 

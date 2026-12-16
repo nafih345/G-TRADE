@@ -6,6 +6,8 @@ import {
 import { AccountBalance as BankIcon, Check as CheckIcon, Edit as EditIcon } from '@mui/icons-material';
 import useBankAccounts from '../../hooks/useBankAccounts';
 import { notify } from '../../utils/notify';
+import { bankDisplayName, bankLabel, maskAccountNumber } from '../../utils/bankAccounts';
+import BankAccountFormDialog from './BankAccountFormDialog';
 import { CASH_PAID, CASH_UNPAID, isCashMode, needsBank, paymentKind } from '../../utils/paymentModes';
 
 /**
@@ -37,7 +39,7 @@ export default function PaymentModeDetails({
   sx,
 }) {
   const kind = paymentKind(method);
-  const { banks, loading, addBank } = useBankAccounts();
+  const { banks, loading, upsert } = useBankAccounts();
   const [picking, setPicking] = useState(false);
   const [adding, setAdding] = useState(false);
   const wantsBank = needsBank(method) && !!onBankAccountChange;
@@ -78,9 +80,10 @@ export default function PaymentModeDetails({
     <Box sx={sx}>
       {compact ? (
         <Stack direction="row" alignItems="center" spacing={0.25}>
-          <Typography noWrap title={current ? `${current.name}${isDefault ? ' (default)' : ''}` : emptyText}
+          <Typography noWrap title={current ? `${bankLabel(current)}${isDefault ? ' (default)' : ''}` : emptyText}
+            data-bank-selected={current?.id || ''}
             sx={{ flex: 1, minWidth: 0, fontSize: '0.68rem', fontWeight: 700, opacity: current ? 1 : 0.6, color: missing ? 'error.main' : undefined }}>
-            {current ? current.name : (missing ? `Select bank account *` : emptyText)}
+            {current ? compactLabel(current) : (missing ? `Select bank account *` : emptyText)}
           </Typography>
           <Tooltip title="Add / Change Bank Account">
             <span>
@@ -98,8 +101,8 @@ export default function PaymentModeDetails({
             <BankIcon fontSize="small" color={current ? 'primary' : 'disabled'} />
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <Stack direction="row" alignItems="center" spacing={0.75}>
-                <Typography variant="body2" fontWeight={700} noWrap sx={{ opacity: current ? 1 : 0.6 }}>
-                  {current ? current.name : (missing ? 'Select bank account *' : emptyText)}
+                <Typography variant="body2" fontWeight={700} noWrap sx={{ opacity: current ? 1 : 0.6 }} data-bank-selected={current?.id || ''}>
+                  {current ? bankDisplayName(current) : (missing ? 'Select bank account *' : emptyText)}
                 </Typography>
                 {isDefault && <Chip size="small" label="Default" color="warning" sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800 }} />}
               </Stack>
@@ -131,20 +134,16 @@ export default function PaymentModeDetails({
         onPick={(id) => { onBankAccountChange(id); setPicking(false); }}
         onAdd={() => setAdding(true)}
       />
-      <AddBankDialog
+      <BankAccountFormDialog
         open={adding}
+        existing={banks}
         onClose={() => setAdding(false)}
-        onSave={async (details) => {
-          try {
-            const bank = await addBank(details);
-            onBankAccountChange(bank.id);
-            setAdding(false);
-            setPicking(false);
-            notify(`Bank account "${bank.name}" added.`, 'success');
-          } catch (err) {
-            const d = err?.response?.data || {};
-            notify(d.name || d.account_name || d.detail || 'Could not add the bank account.', 'error');
-          }
+        onSaved={(bank) => {
+          upsert(bank);
+          onBankAccountChange(bank.id);
+          setAdding(false);
+          setPicking(false);
+          notify(`Bank account "${bankLabel(bank)}" added.`, 'success');
         }}
       />
     </Box>
@@ -170,13 +169,27 @@ function BankPickerDialog({ open, title, banks, selectedId, defaultId, onClose, 
             <ListItemButton key={b.id} selected={b.id === selectedId} autoFocus={b.id === selectedId || (!selectedId && i === 0)}
               onClick={() => onPick(b.id)}>
               <ListItemText
+                data-bank-option={b.id}
                 primary={(
                   <Stack direction="row" alignItems="center" spacing={0.75} component="span">
-                    <Typography variant="body2" fontWeight={700} component="span">{b.name}</Typography>
+                    <Typography variant="body2" fontWeight={800} component="span">{bankDisplayName(b)}</Typography>
                     {b.id === defaultId && <Chip size="small" label="Default" color="warning" sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800 }} />}
+                    {b.needs_review && <Chip size="small" label="Details incomplete" color="default" variant="outlined" sx={{ height: 18, fontSize: '0.6rem' }} />}
                   </Stack>
                 )}
-                secondary={b.description || null}
+                secondary={(
+                  <Box component="span" sx={{ display: 'block' }}>
+                    <Typography variant="caption" component="span" sx={{ display: 'block', fontWeight: 700, color: 'text.primary' }}>
+                      {b.account_holder || 'Account holder not recorded'}
+                    </Typography>
+                    <Typography variant="caption" component="span" sx={{ display: 'block', fontFamily: 'monospace' }}>
+                      {[maskAccountNumber(b.account_number_masked || b.account_number) || 'A/c no. not recorded', b.ifsc_code, b.branch_name].filter(Boolean).join(' · ')}
+                    </Typography>
+                    {bankDisplayName(b) !== b.name && (
+                      <Typography variant="caption" component="span" sx={{ display: 'block' }} color="text.secondary">Ledger: {b.name}</Typography>
+                    )}
+                  </Box>
+                )}
               />
               {b.id === selectedId && <CheckIcon fontSize="small" color="primary" />}
             </ListItemButton>
@@ -194,36 +207,8 @@ function BankPickerDialog({ open, title, banks, selectedId, defaultId, onClose, 
   );
 }
 
-function AddBankDialog({ open, onClose, onSave }) {
-  const [form, setForm] = useState({ name: '', account_number: '', ifsc: '' });
-  const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) setForm({ name: '', account_number: '', ifsc: '' }); }, [open]);
-  const submit = async () => {
-    if (!form.name.trim() || saving) return;
-    setSaving(true);
-    try { await onSave(form); } finally { setSaving(false); }
-  };
-  return (
-    <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth onClick={(e) => e.stopPropagation()}>
-      <DialogTitle sx={{ fontWeight: 800 }}>Add Bank Account</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ mt: 1 }}>
-          <TextField autoFocus required size="small" label="Bank name" placeholder="e.g. HDFC Bank – Current"
-            value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } }} />
-          <TextField size="small" label="Account number (optional)"
-            value={form.account_number} onChange={(e) => setForm({ ...form, account_number: e.target.value })} />
-          <TextField size="small" label="IFSC (optional)"
-            value={form.ifsc} onChange={(e) => setForm({ ...form, ifsc: e.target.value.toUpperCase() })} />
-          <Typography variant="caption" color="text.secondary">
-            Added to the Chart of Accounts under Bank Accounts, so its balance shows in the financial reports.
-          </Typography>
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" onClick={submit} disabled={!form.name.trim() || saving}>Add Bank</Button>
-      </DialogActions>
-    </Dialog>
-  );
+// 'SBI · XXXX 1234' — short enough for the pay-mode table cells; the tooltip has the full label.
+function compactLabel(bank) {
+  const masked = maskAccountNumber(bank.account_number_masked || bank.account_number);
+  return [bankDisplayName(bank), masked && masked.replace('XXXX XXXX ', '••')].filter(Boolean).join(' · ');
 }

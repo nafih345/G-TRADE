@@ -114,10 +114,12 @@ class BankApiTests(APITestCase):
         self.assertEqual(res.status_code, 403)
         self.client.force_authenticate(make_user())
         res = self.client.post('/api/financial/bank-accounts/',
-                               {'name': 'ICICI Current', 'account_number': '0042', 'ifsc': 'icic0000001'}, format='json')
+                               {'name': 'ICICI Current', 'account_holder': 'GreenSol Solutions',
+                                'account_number': '004200001234', 'ifsc': 'icic0000001'}, format='json')
         self.assertEqual(res.status_code, 201, res.content)
         self.assertEqual(res.data['code'], '100201')
-        self.assertEqual(res.data['description'], 'A/c 0042 · ICIC0000001')
+        self.assertEqual(res.data['description'], 'GreenSol Solutions · A/c XXXX XXXX 1234 · ICIC0000001')
+        self.assertEqual(res.data['account_number'], 'XXXX XXXX 1234')  # never the full number
         dup = self.client.post('/api/financial/bank-accounts/', {'name': 'icici current'}, format='json')
         self.assertEqual(dup.status_code, 400)
 
@@ -182,6 +184,10 @@ class BankApiTests(APITestCase):
         self.assertEqual(D(res.data['paid_amount']), 0)
 
 
+def bank_body(bank_name, number, ifsc='SBIN0001234', holder='GreenSol Solutions', **extra):
+    return {'bank_name': bank_name, 'account_holder': holder, 'account_number': number, 'ifsc_code': ifsc, **extra}
+
+
 class BankMasterApiTests(APITestCase):
     URL = '/api/financial/banks/'
 
@@ -201,11 +207,10 @@ class BankMasterApiTests(APITestCase):
         self.assertEqual(str(resolve_role('PAYMENT_CARD').pk), bank['id'])
 
         # Same A/c number twice and a malformed IFSC are refused.
-        dup = self.client.post(self.URL, {'bank_name': 'SBI 2', 'account_number': '37287309223',
-                                          'ifsc_code': 'SBIN0001234'}, format='json')
+        dup = self.client.post(self.URL, bank_body('SBI 2', '37287309223'), format='json')
         self.assertEqual(dup.status_code, 400)
         self.assertIn('account_number', dup.data)
-        self.assertIn('ifsc_code', self.client.post(self.URL, {'bank_name': 'X', 'ifsc_code': 'BAD'}, format='json').data)
+        self.assertIn('ifsc_code', self.client.post(self.URL, bank_body('X', '123456789012', ifsc='BAD'), format='json').data)
 
         res = self.client.patch(f"{self.URL}{bank['id']}/", {'account_name': 'SBI Current', 'sl_no': 5}, format='json')
         self.assertEqual(res.status_code, 200, res.content)
@@ -213,7 +218,8 @@ class BankMasterApiTests(APITestCase):
 
         # The card-default bank can't be deactivated; once another bank takes cards, it can.
         self.assertEqual(self.client.delete(f"{self.URL}{bank['id']}/").status_code, 400)
-        esaf = self.client.post(self.URL, {'bank_name': 'ESAF PRECIUS', 'is_default_card': True}, format='json').data
+        esaf = self.client.post(self.URL, bank_body('ESAF PRECIUS', '500100200300', ifsc='ESMF0001234',
+                                                    is_default_card=True), format='json').data
         self.assertTrue(esaf['is_default_card'])
         res = self.client.delete(f"{self.URL}{bank['id']}/")
         self.assertEqual(res.data['status'], 'Inactive')
@@ -226,7 +232,8 @@ class BankMasterApiTests(APITestCase):
         picker = self.client.get('/api/financial/bank-accounts/').data
         self.assertEqual([b['code'] for b in picker if b['is_default_bank']], ['1002'])
 
-        hdfc = self.client.post(self.URL, {'bank_name': 'HDFC', 'is_default_bank': True}, format='json').data
+        hdfc = self.client.post(self.URL, bank_body('HDFC', '501002003004', ifsc='HDFC0001234', is_default_bank=True),
+                                format='json').data
         self.assertTrue(hdfc['is_default_bank'])
         from apps.financial.mapping import resolve_role
         self.assertEqual(str(resolve_role('BANK').pk), hdfc['id'])  # blank bank posts here too
@@ -235,7 +242,7 @@ class BankMasterApiTests(APITestCase):
 
         # The default can't be deactivated until another bank takes over (one-click PATCH).
         self.assertEqual(self.client.delete(f"{self.URL}{hdfc['id']}/").status_code, 400)
-        icici = self.client.post(self.URL, {'bank_name': 'ICICI'}, format='json').data
+        icici = self.client.post(self.URL, bank_body('ICICI', '601002003004', ifsc='ICIC0001234'), format='json').data
         self.assertFalse(icici['is_default_bank'])
         res = self.client.patch(f"{self.URL}{icici['id']}/", {'is_default_bank': True}, format='json')
         self.assertTrue(res.data['is_default_bank'])

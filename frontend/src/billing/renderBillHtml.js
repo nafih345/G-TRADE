@@ -11,6 +11,7 @@ import { formatMoney, formatDate, getCurrencySymbol, getTaxLabel, getTaxRegLabel
 import { unitWord } from '../utils/lensUnits.js';
 import { printReadyScript } from '../utils/printReady.js';
 import { billLabel as L, billLabelText, billHtmlAttrs, BILL_I18N_CSS } from './billI18n.js';
+import { modelPrescriptionBox, prescriptionBoxCss } from './prescriptionBox.js';
 
 const PAPER = {
   A4: { w: 210, h: 297 },
@@ -667,15 +668,25 @@ export function renderBillHtml(template, model, opts = {}) {
   const pageW = paperDimensions(template).w;
   styles.__scale = !thermal && pageW < 180 ? 0.82 : 1;
   const currency = model.company.currency || getCurrencySymbol();
-  const sections = (template?.config?.sections || []).filter((s) => s.visible !== false && RENDERERS[s.id]);
+  // A Prescription / Rx print has no lines and no money: the template's item / totals /
+  // payment / QR sections are left out.
+  const noMoney = model.document?.type === 'PRESCRIPTION';
+  const sections = (template?.config?.sections || []).filter((s) => s.visible !== false && RENDERERS[s.id]
+    && !(noMoney && ['items', 'totals', 'payment', 'qr'].includes(s.id)));
   const totalsCfg = sections.find((s) => s.id === 'totals')?.config || {};
   const totalsRows = totalsCfg.rows || Object.keys(TOTALS_META);
   const render = (s, layout = {}) => RENDERERS[s.id](model, s.config || {}, thermal, currency, assets, styles, layout);
 
+  // Sales Orders / Invoices: the Prescription box goes between the customer / bill details and
+  // the items (or, if the template hides the items, ahead of the totals / payment / footer).
+  const rxBox = modelPrescriptionBox(model, { thermal, label: (t) => L(t) });
+  const rxBefore = rxBox ? (sections.find((s) => s.id === 'items')
+    || sections.find((s) => ['totals', 'payment', 'footer'].includes(s.id))) : null;
   const parts = [];
   for (let i = 0; i < sections.length; i += 1) {
     const s = sections[i];
     const next = sections[i + 1];
+    if (s === rxBefore) parts.push(rxBox);
     const pair = !thermal && next ? pairFor(s.id, next.id) : null;
     if (pair) {
       const leftSec = s.id === pair[0] ? s : next;
@@ -693,6 +704,7 @@ export function renderBillHtml(template, model, opts = {}) {
     }
     parts.push(render(s));
   }
+  if (rxBox && !parts.includes(rxBox)) parts.push(rxBox);
   const bodyInner = parts.filter(Boolean).join('\n');
 
   const body = thermal ? bodyInner : `<div class="wrap">${bodyInner}</div>`;
@@ -708,7 +720,7 @@ export function renderBillHtml(template, model, opts = {}) {
   return `<!DOCTYPE html><html ${billHtmlAttrs()}><head><meta charset="utf-8" />${rollMeta}
     <title>${esc(billLabelText(model.document.title || 'Bill'))} ${esc(model.document.number || '')}</title>
     ${buildStyles(template, thermal, styles)}
-    <style>${BILL_I18N_CSS}</style>
+    <style>${BILL_I18N_CSS}${rxBox ? prescriptionBoxCss('', { thermal }) : ''}</style>
   </head><body>${body}${autoPrint}</body></html>`;
 }
 

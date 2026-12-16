@@ -100,3 +100,22 @@ class HealthView(_Public):
         st = signing.status()
         return self.reply(200, {'status': 'ok', 'signing': st['configured'], 'key_id': st['key_id'],
                                 'product': 'G-OPTICALS', 'version': getattr(settings, 'GTRADE_VERSION', '')})
+
+
+class InstallationRequestThrottle(AuthorityThrottle):
+    scope = 'installation_request'
+
+
+class InstallationRequestView(_Public):
+    """POST v1/installation-request {request_code, business_name, email, phone?, reference?,
+    installation_name?, device_name?, message?}: a customer asks the vendor to register their
+    installation (the GTR1 request code from Licence Details). The vendor approves it in the console;
+    nothing is issued here and nothing about any client is revealed."""
+    throttle_classes = [InstallationRequestThrottle]
+
+    def post(self, request):
+        body = self.body(request)
+        if body is None:
+            return self.reply(400, {'error': 'invalid request'})
+        from . import subscriptions
+        return self.reply(*subscriptions.submit_request(body, ip=_ip(request)))

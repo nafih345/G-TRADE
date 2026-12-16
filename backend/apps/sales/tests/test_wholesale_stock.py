@@ -15,6 +15,11 @@ from apps.sales.models import Dealer, WholesaleInvoice
 
 URL = '/api/sales/wholesale/invoices/'
 
+def _delete_admin():
+    from django.contrib.auth import get_user_model
+    return get_user_model().objects.create_user(username='delete_admin', password='x', role='SUPER_ADMIN')
+
+
 
 class WholesaleStockTests(APITestCase):
     def setUp(self):
@@ -78,7 +83,11 @@ class WholesaleStockTests(APITestCase):
 
         self._create(number='WINV-200003')
         inv3 = WholesaleInvoice.objects.get(invoice_number='WINV-200003')
-        self.assertEqual(self.client.delete(f'{URL}{inv3.id}/').status_code, 204)
+        self.client.force_authenticate(_delete_admin())  # Delete Management needs a signed-in user
+        # A billed invoice is voided through Delete Management (reason required), never hard-deleted.
+        res = self.client.post('/api/deletions/execute/', {'doc_type': 'wholesale.invoice', 'id': str(inv3.id), 'action': 'void',
+                                                           'reason_code': 'DUPLICATE'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(self._stock(self.frame), 100)
 
     def test_draft_moves_nothing_until_completed(self):

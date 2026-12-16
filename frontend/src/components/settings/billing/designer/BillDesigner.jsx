@@ -14,12 +14,13 @@ import {
   FlipToFront, FlipToBack, Save, SaveAs, MoreVert, Add, DriveFileRenameOutline, History, RestartAlt,
   Visibility, Print, Close, Lock, LockOpen, AlignHorizontalLeft, ErrorOutline, WarningAmber, InfoOutlined,
   FormatAlignCenter, AlignHorizontalRight, AlignVerticalTop, AlignVerticalCenter, AlignVerticalBottom,
-  ViewColumn, Keyboard,
+  ViewColumn, Keyboard, MedicalServices,
 } from '@mui/icons-material';
-import BillCanvas, { ITEMS_ID } from './BillCanvas';
+import BillCanvas, { ITEMS_ID, CLINICAL_ID } from './BillCanvas';
 import BillPalette from './BillPalette';
 import ElementProperties from './ElementProperties';
 import ItemsTableEditor from './ItemsTableEditor';
+import ClinicalBlockEditor from './ClinicalBlockEditor';
 import PageSettings from './PageSettings';
 import PreviewSource from './PreviewSource';
 import { NamePrompt, VersionsDialog } from './DesignerDialogs';
@@ -239,6 +240,10 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
       const rowsH = design.measured.rows.slice(p.table.start, p.table.end).reduce((s, h) => s + h, 0);
       out.items = { top: p.table.top, height: design.measured.thead + rowsH + (p.table.filler || 0) + (design.truncatedRows > 0 ? 6 : 0) };
     }
+    if (p.table && design.clinicalOn) {
+      const h = (design.clinicalHeights || []).slice(p.table.start, p.table.end).reduce((s, x) => s + x, 0);
+      out.clinical = { top: p.table.top, height: Math.max(h, 8) };
+    }
     if (p.summaryTop !== null && p.summaryTop !== undefined) out.summary = { top: p.summaryTop, height: b.summary.height };
     return out;
   }, [design, draft]);
@@ -355,6 +360,12 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
 
   const deleteSelected = () => {
     if (readOnly || !selection.length) return;
+    if (selection.includes(CLINICAL_ID)) {
+      if (!window.confirm('Stop printing the clinical sections with this template? (Turn them back on from the Clinical sections panel.)')) return;
+      commitConfig((c) => ({ ...c, bands: { ...c.bands, clinical: { ...c.bands.clinical, visible: false } } }));
+      setSelection([]);
+      return;
+    }
     if (selection.includes(ITEMS_ID)) {
       if (!window.confirm('Hide the items table? Line items will not print with this template (they can be shown again from the table properties).')) return;
       commitConfig((c) => ({ ...c, bands: { ...c.bands, items: { ...c.bands.items, visible: false } } }));
@@ -646,6 +657,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
                 <Tooltip title={selLocked ? 'Unlock' : 'Lock position'}><span><IconButton size="small" onClick={toggleLock} disabled={readOnly || !selection.filter((s) => s !== ITEMS_ID).length}>{selLocked ? <LockOpen fontSize="small" /> : <Lock fontSize="small" />}</IconButton></span></Tooltip>
                 <Tooltip title="Delete (Del)"><span><IconButton size="small" onClick={deleteSelected} disabled={readOnly || !selection.length} data-testid="delete-selected"><DeleteOutline fontSize="small" /></IconButton></span></Tooltip>
                 <Tooltip title="Items table"><IconButton size="small" onClick={() => setSelection([ITEMS_ID])}><ViewColumn fontSize="small" /></IconButton></Tooltip>
+                <Tooltip title="Clinical sections (Eye Test / Rx)"><IconButton size="small" data-testid="clinical-sections-btn" onClick={() => setSelection([CLINICAL_ID])}><MedicalServices fontSize="small" /></IconButton></Tooltip>
                 <Box sx={{ flex: 1 }} />
                 <Tooltip title="Keyboard shortcuts (?)"><IconButton size="small" onClick={() => setDialog('keys')}><Keyboard fontSize="small" /></IconButton></Tooltip>
               </Paper>
@@ -682,7 +694,19 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
 
             {/* Right */}
             <Paper square variant="outlined" sx={{ p: 1.5, overflowY: 'auto', borderTop: 0 }} data-testid="properties-panel">
-              {selection.includes(ITEMS_ID) ? (
+              {selection.includes(CLINICAL_ID) ? (
+                <ClinicalBlockEditor
+                  clinical={draft.config.bands.clinical} readOnly={readOnly} docType={preview.docType}
+                  onClinical={(fn, key, opts = {}) => commitConfig((c) => ({
+                    ...c,
+                    bands: {
+                      ...c.bands,
+                      clinical: fn(c.bands.clinical),
+                      ...(opts.hideItems ? { items: { ...c.bands.items, visible: false } } : {}),
+                    },
+                  }), key ? `clin:${key}` : undefined)}
+                />
+              ) : selection.includes(ITEMS_ID) ? (
                 <ItemsTableEditor
                   items={draft.config.bands.items} readOnly={readOnly} docTypes={compatible}
                   onItems={(patch, key) => commitConfig((c) => ({ ...c, bands: { ...c.bands, items: { ...c.bands.items, ...patch } } }), key ? `items:${key}` : undefined)}

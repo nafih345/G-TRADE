@@ -97,6 +97,8 @@ INSTALLED_APPS = [
     'apps.accounts',
     'apps.financial',
     'apps.security',
+    # Delete Management: delete / void / reverse policies, permissions, audit, saved reports.
+    'apps.deletions',
     # Vendor licence authority (plans, client licences, signed keys). Cloud console only:
     # config.settings_local removes it, so a customer's Windows installation can never sign.
     'apps.vendor_licensing',
@@ -106,7 +108,7 @@ INSTALLED_APPS = [
 ]
 
 # Application version of this deployment (shown in Software Updates next to the Windows releases).
-GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.1')
+GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.5')
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -480,6 +482,8 @@ REST_FRAMEWORK = {
         'reauth': os.environ.get('REAUTH_RATE_LIMIT', '10/min'),
         # Public licence activation / check-in endpoints (apps/vendor_licensing/authority_views.py).
         'licence_authority': os.environ.get('LICENCE_AUTHORITY_RATE_LIMIT', '30/min'),
+        # Public installation requests from customers (vendor_licensing InstallationRequestView).
+        'installation_request': os.environ.get('INSTALLATION_REQUEST_RATE_LIMIT', '10/hour'),
         # Public update-check / report endpoints (apps/releases/public_views.py).
         'release_service': os.environ.get('RELEASE_SERVICE_RATE_LIMIT', '30/min'),
     },

@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.db import models
+from django.db.models.functions import Lower
 from apps.common.models import BaseUUIDModel, TenantOwnedModel
 
 
@@ -90,8 +91,15 @@ class Service(BaseUUIDModel):
     service_code = models.CharField(max_length=20, blank=True, db_index=True)
     name = models.CharField(max_length=150)
     description = models.TextField(blank=True, null=True)
+    category = models.CharField(max_length=60, blank=True, default='')
     default_price = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
+    # Tax is charged on a service only when the administrator switches it ON for that service
+    # (default OFF). OFF always means 0% — the serializer zeroes tax_percentage — so no rate is
+    # ever assumed. tax_type: EXCLUSIVE (tax added on top of the price) | INCLUSIVE (the price
+    # already contains it). The rules live in apps/sales/bill_math.py.
+    tax_applicable = models.BooleanField(default=False)
     tax_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=0.0)  # Percentage
+    tax_type = models.CharField(max_length=10, default='EXCLUSIVE')
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -102,6 +110,109 @@ class Service(BaseUUIDModel):
 
     def __str__(self):
         return f"{self.service_code} - {self.name}"
+
+
+class EyeTestType(BaseUUIDModel):
+    """Eye Test Master — the Test Types picked on the Eye Test screen (Eye Test, Free Eye Test,
+    Comprehensive Eye Test, Contact Lens Evaluation, ...), each with its own price. Picking one
+    fills the visit's charge; the visit keeps its own snapshot (EyeExamination.test_types), so a
+    later price change here never touches a saved visit. Never deleted — deactivated instead, so
+    old visits still resolve. See apps/sales/eye_test_types.py."""
+    code = models.CharField(max_length=20, blank=True, default='', db_index=True)  # ET001, ...
+    name = models.CharField(max_length=120)
+    price = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    description = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['sort_order', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                models.F('tenant'), Lower('name'), condition=models.Q(is_deleted=False),
+                name='uniq_live_eye_test_type_name_ci',
+            ),
+            models.UniqueConstraint(
+                models.F('tenant'), Lower('code'), condition=models.Q(is_deleted=False) & ~models.Q(code=''),
+                name='uniq_live_eye_test_type_code_ci',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+
+class ProfessionalIdSequence(TenantOwnedModel):
+    """Per-tenant, per-prefix atomic counter for HealthcareProfessional.professional_id
+    (DOC-0001.., OPT-0001..). Doctors and Optometrists each keep their own series. Numbers are
+    only ever handed out by apps.sales.professionals.reserve_professional_id, so a number is
+    never reused — not even after the record is deactivated or soft-deleted."""
+    prefix = models.CharField(max_length=10)
+    last_number = models.BigIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'prefix'], name='sales_professionalidsequence_prefix_tenant'),
+        ]
+
+    def __str__(self):
+        return f"{self.prefix} -> {self.last_number}"
+
+
+class HealthcareProfessional(BaseUUIDModel):
+    """Doctor & Optometrist Master (Administration -> Doctors & Optometrists Master).
+
+    `full_name` is the person's name without any title; `display_name` adds the title for the
+    professional type (Dr. / Opt.) and is what every picker, appointment, eye test, report and
+    print shows. Appointment.doctor / EyeExamination.optometrist keep storing that display text,
+    as they always have, so history written before this master existed stays valid."""
+    DOCTOR = 'DOCTOR'
+    OPTOMETRIST = 'OPTOMETRIST'
+    TYPE_CHOICES = [(DOCTOR, 'Doctor'), (OPTOMETRIST, 'Optometrist')]
+
+    professional_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default=DOCTOR, db_index=True)
+    # DOC-0001 / OPT-0001 — server-assigned. Records carried over from the browser-only Doctor
+    # Master keep the id they already had (e.g. DOC-347).
+    professional_id = models.CharField(max_length=20, db_index=True)
+    full_name = models.CharField(max_length=150)
+    qualification = models.CharField(max_length=150, blank=True, default='')
+    registration_number = models.CharField(max_length=100, blank=True, default='')
+    phone = models.CharField(max_length=30, blank=True, default='')
+    email = models.CharField(max_length=150, blank=True, default='')
+    branch = models.ForeignKey('company.Branch', on_delete=models.PROTECT, null=True, blank=True,
+                               related_name='healthcare_professionals')
+    # Branch label kept for carried-over records whose branch name matched no Branch row.
+    branch_name = models.CharField(max_length=100, blank=True, default='')
+    consultation_fee = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    is_active = models.BooleanField(default=True)
+    # Set when a record was re-classified (e.g. an Optometrist that the old screen saved as a
+    # Doctor): the id it had before, so an old printout can still be traced.
+    former_professional_id = models.CharField(max_length=20, blank=True, default='')
+
+    class Meta:
+        ordering = ['professional_type', 'professional_id']
+        constraints = [
+            # Covers soft-deleted rows too: an id is never handed out twice.
+            models.UniqueConstraint(fields=['tenant', 'professional_id'],
+                                    name='sales_professional_id_tenant'),
+            models.UniqueConstraint(
+                fields=['tenant', 'professional_type', 'registration_number'],
+                condition=~models.Q(registration_number='') & models.Q(is_deleted=False),
+                name='sales_professional_regno_type_tenant'),
+        ]
+
+    TITLES = {DOCTOR: 'Dr.', OPTOMETRIST: 'Opt.'}
+
+    @property
+    def title(self):
+        return self.TITLES.get(self.professional_type, '')
+
+    @property
+    def display_name(self):
+        return f"{self.title} {self.full_name}".strip()
+
+    def __str__(self):
+        return f"{self.professional_id} - {self.display_name}"
 
 
 # Names the billing screens write when no patient was picked — never a real customer, so they
@@ -183,7 +294,11 @@ class Invoice(BaseUUIDModel):
 
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
+    # ALL discounts on the bill: the lines' own + the bill-level one (coupon / overall discount).
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
+    # The bill-level part of discount_amount (spread over the lines as bill_discount_share, so tax
+    # is charged on the discounted amount). NULL on bills saved before it was recorded.
+    bill_discount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     net_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
     
     paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
@@ -202,6 +317,17 @@ class Invoice(BaseUUIDModel):
     # Eye test this sale was dispensed against (New Sale's Test No) — the Sales Report resolves
     # it to the EyeExamination and the patient's visit sequence.
     test_no = models.CharField(max_length=20, blank=True, default='')
+    # The prescription the order / bill was made against, as it stood in New Sale's Rx grid when
+    # saved: {re: {sph, cyl, axis, va, add, pd, prism, base}, le: {...}, source}. Printed in the
+    # bill's Prescription box. Empty for bills saved before this existed (and walk-in sales with
+    # no Rx): the API then resolves one — see invoice_prescription.py.
+    prescription = models.JSONField(blank=True, default=dict)
+    # Order lifecycle of a Sales / Lens Order (DRAFT, ORDER_CONFIRMED, STOCK_ORDERED,
+    # PARTIALLY_RECEIVED, FULLY_RECEIVED, READY_FOR_DELIVERY, COMPLETED, CANCELLED — see
+    # order_status.py). Blank for a document that was never an order (a direct sale). Separate
+    # from fulfillment_status (the lab stage label staff pick) and status (payment). Every change
+    # is written to OrderStatusEvent; it is only ever set through order_status.py.
+    order_status = models.CharField(max_length=30, blank=True, default='')
 
     class Meta:
         constraints = [
@@ -210,6 +336,25 @@ class Invoice(BaseUUIDModel):
 
     def __str__(self):
         return f"Inv: {self.invoice_number}"
+
+
+class OrderStatusEvent(BaseUUIDModel):
+    """One change of an order's lifecycle status (Invoice.order_status): who / when / why.
+    Insert-only — the order's "View Order History" reads these."""
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='order_status_events')
+    from_status = models.CharField(max_length=30, blank=True, default='')
+    to_status = models.CharField(max_length=30)
+    # MANUAL (staff picked it), AUTO (lens ordered / received / stocked, billed, delivered) or
+    # CREATED (the order was saved).
+    source = models.CharField(max_length=10, default='MANUAL')
+    note = models.CharField(max_length=255, blank=True, default='')
+    actor = models.CharField(max_length=150, blank=True, default='')
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f"{self.invoice_id}: {self.from_status or '-'} -> {self.to_status}"
 
 
 class InvoiceItem(BaseUUIDModel):
@@ -240,6 +385,13 @@ class InvoiceItem(BaseUUIDModel):
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0.0)  # Percentage
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
+    # The rate already sits inside unit_price (a Service Master service with Tax Type INCLUSIVE).
+    tax_inclusive = models.BooleanField(default=False)
+    # The line's own discount (Rs) and its share of the bill-level discount. NULL on lines saved
+    # before they were recorded (their discount was only implied by subtotal).
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    bill_discount_share = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    # Net payable for the line: gross - discount - bill_discount_share (+ tax when exclusive).
     subtotal = models.DecimalField(max_digits=12, decimal_places=2)
     # Spectacle-lens lines only (blank / null on every other line and on bills made before lens
     # units existed). `quantity` stays the COMMERCIAL quantity in `selling_unit`s and
@@ -330,7 +482,13 @@ class EyeExamination(BaseUUIDModel):
     optometrist = models.CharField(max_length=100, blank=True, null=True)
     # The Eye Test form's Test Type (FREE EYE TEST / COMPREHENSIVE EYE TEST / ...). Older rows
     # only had it inside raw_data's diagnosis snapshot — migration 0026 copied it out.
-    test_type = models.CharField(max_length=50, blank=True, default='')
+    # Since 0046 it is the picked Eye Test Master names joined with " + " (display / filters).
+    test_type = models.CharField(max_length=255, blank=True, default='')
+    # The Eye Test Master rows picked for this visit, as they were when picked:
+    # [{"id", "code", "name", "price"}]. The price here is the visit's own — editing the master
+    # later never changes it. test_types_total = their sum (what the visit's charge started at).
+    test_types = models.JSONField(default=list, blank=True)
+    test_types_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     examination_date = models.DateTimeField(auto_now_add=True)
 
     # Tab 2: Complaints & History
@@ -496,6 +654,56 @@ class EyeExamination(BaseUUIDModel):
 
     def __str__(self):
         return f"Exam for {self.patient_name} on {self.examination_date.date() if self.examination_date else 'N/A'}"
+
+
+class CustomerPrescription(BaseUUIDModel):
+    """One prescription given to a customer, with its own date and the transaction it came with.
+
+    A customer builds up a history over time: every Sales Order / Invoice saved with an Rx gets
+    its own row (source SALE / ORDER, linked by `invoice`), and staff can add one by hand
+    (MANUAL). A later prescription is a NEW row — an older one is never overwritten. Editing the
+    same order in New Sale corrects that order's own row (one row per invoice, so retries and
+    re-saves never duplicate). Eye examinations stay in EyeExamination and are merged into the
+    history when it is read (prescriptions.py), never copied here. No delete endpoint exists.
+
+    Each eye (`re` / `le`): {sph, cyl, axis, add, prism, base, pd, va}.
+    """
+    SOURCE_CHOICES = [
+        ('ORDER', 'Sales Order'),
+        ('SALE', 'Sale / Invoice'),
+        ('MANUAL', 'Entered manually'),
+        ('REGISTER', 'Customer registration'),
+    ]
+    customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='prescriptions')
+    # Snapshots, so the record still reads correctly if the customer is later edited / removed.
+    customer_name = models.CharField(max_length=150, blank=True, default='')
+    invoice = models.OneToOneField(Invoice, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='prescription_record')
+    source = models.CharField(max_length=10, default='MANUAL')
+    prescription_date = models.DateField()
+    re = models.JSONField(blank=True, default=dict)
+    le = models.JSONField(blank=True, default=dict)
+    distance_pd = models.CharField(max_length=20, blank=True, default='')
+    near_pd = models.CharField(max_length=20, blank=True, default='')
+    lens_type = models.CharField(max_length=150, blank=True, default='')
+    # Doctor / Optometrist: the display name as printed (same convention as
+    # EyeExamination.optometrist), plus the master record when one was picked.
+    doctor_name = models.CharField(max_length=150, blank=True, default='')
+    professional = models.ForeignKey('sales.HealthcareProfessional', on_delete=models.SET_NULL,
+                                     null=True, blank=True, related_name='+')
+    test_no = models.CharField(max_length=20, blank=True, default='')
+    notes = models.TextField(blank=True, default='')
+    next_review_date = models.DateField(null=True, blank=True)
+    branch = models.ForeignKey('company.Branch', on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name='+')
+
+    class Meta:
+        ordering = ['-prescription_date', '-created_at']
+        indexes = [models.Index(fields=['customer', 'prescription_date'], name='sales_rx_customer_date')]
+
+    def __str__(self):
+        return f"Rx {self.customer_name} {self.prescription_date}"
 
 
 class Appointment(BaseUUIDModel):

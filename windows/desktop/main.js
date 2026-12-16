@@ -17,6 +17,7 @@ const { createPrinterInventory } = require('./lib/printerInventory');
 const { runPrintSelfTest, exercisePreview } = require('./lib/printSelfTest');
 const { PRODUCT_NAME, LEGACY_USER_DATA_DIRNAME } = require('./lib/brand');
 const updaterLib = require('./lib/updater');
+const closeBackup = require('./lib/closeBackup');
 
 const APP_ID = 'com.gtrade.erp';
 const PAGES = path.join(__dirname, 'pages');
@@ -47,6 +48,10 @@ let testSavePath = null; // Save as PDF target in smoke / self-test runs (no fil
 const printerInventory = createPrinterInventory();
 let updater = null; // lib/updater.js, created once the app is ready (not in smoke / self-test runs)
 let updateTimer = null;
+// Daily backup on close (lib/closeBackup.js): set once today's backup is confirmed current (or the
+// user chose to close anyway), so the second close goes through.
+let closeBackupSettled = false;
+let closeBackupRunning = false;
 
 const userConnFile = () => path.join(app.getPath('userData'), 'connection.json');
 const windowStateFile = () => path.join(app.getPath('userData'), 'window-state.json');
@@ -183,7 +188,9 @@ function registerUpdateIpc() {
   handle('updates:setChannel', ['server'], wrap((_e, channel) => needUpdater().setChannel(String(channel))));
   handle('updates:install', ['server'], wrap(async (_e, opts = {}) => {
     await needUpdater().install({ confirmBusy: Boolean(opts.confirmBusy), activeUsers: Math.max(0, Number(opts.activeUsers) || 0) });
-    // The installer stops the server and replaces this app's files: leave it the field.
+    // The installer stops the server and replaces this app's files: leave it the field. (It takes its
+    // own verified pre-update backup, so the close-time daily backup is not needed.)
+    closeBackupSettled = true;
     if (app.isPackaged) setTimeout(() => app.quit(), 1500);
   }));
 }
@@ -318,6 +325,64 @@ function scaleMenu() {
   ];
 }
 
+// ---- daily backup before closing (lib/closeBackup.js) --------------------------------------------
+function showClosingWindow() {
+  const w = new BrowserWindow({
+    width: 460, height: 210, resizable: false, minimizable: false, maximizable: false, closable: false,
+    alwaysOnTop: true, title: PRODUCT_NAME, backgroundColor: '#0b0f19', show: false, autoHideMenuBar: true,
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, modal: false,
+    webPreferences: { ...securePopupPrefs },
+  });
+  w.setMenu(null);
+  w.loadFile(path.join(PAGES, 'closing-backup.html')).catch(() => {});
+  w.once('ready-to-show', () => w.show());
+  return w;
+}
+
+async function runCloseBackup(reason) {
+  if (closeBackupRunning) return;
+  closeBackupRunning = true;
+  const shutdown = reason === 'windows-shutdown';
+  let waitWin = null;
+  const finish = () => { closeBackupSettled = true; closeBackupRunning = false; app.quit(); };
+  try {
+    for (;;) {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+      if (!waitWin || waitWin.isDestroyed()) waitWin = showClosingWindow();
+      const request = (method, p, body) => conn.pinnedRequestJson(current.serverUrl, current.caPem, method, p, body, 15000);
+      // eslint-disable-next-line no-await-in-loop
+      const result = await closeBackup.runFlush({ request, reason, maxWaitMs: shutdown ? 120 * 1000 : 10 * 60 * 1000 });
+      console.warn('[daily-backup] close:', JSON.stringify(result));
+      if (closeBackup.isDone(result) || shutdown) {
+        // At Windows shutdown nobody can answer a question; a backup that did not finish is caught up
+        // by the backup service at the next start, and the previous file is never damaged.
+        if (waitWin && !waitWin.isDestroyed()) waitWin.destroy();
+        finish();
+        return;
+      }
+      if (waitWin && !waitWin.isDestroyed()) { waitWin.destroy(); waitWin = null; }
+      // eslint-disable-next-line no-await-in-loop
+      const { response } = await dialog.showMessageBox({
+        type: 'warning', title: PRODUCT_NAME, message: 'Today\'s backup is not up to date',
+        detail: `${closeBackup.describeProblem(result)}\n\nRetry now, keep working, or close anyway (the backup service will try again automatically).`,
+        buttons: ['Retry', 'Keep working', 'Close anyway'], defaultId: 0, cancelId: 1, noLink: true,
+      });
+      if (response === 2) { finish(); return; }
+      if (response === 1) {
+        closeBackupRunning = false;
+        if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+        return;
+      }
+    }
+  } catch (e) {
+    console.warn('[daily-backup] close flow error:', e.message);
+    if (waitWin && !waitWin.isDestroyed()) waitWin.destroy();
+    closeBackupRunning = false;
+    if (shutdown) { finish(); return; }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  }
+}
+
 // ---- windows -----------------------------------------------------------------------------------
 function loadWindowState() {
   const s = conn.readJson(windowStateFile()) || {};
@@ -343,7 +408,19 @@ function createMainWindow() {
   mainWindow.webContents.on('dom-ready', applyScale);
   if (st.maximized) mainWindow.maximize();
   mainWindow.once('ready-to-show', () => { if (!SMOKE_OUT) mainWindow.show(); });
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.on('close', (event) => {
+    saveWindowState(mainWindow);
+    if (closeBackupSettled || SMOKE_OUT || !closeBackup.appliesTo(current)) return;
+    event.preventDefault();
+    runCloseBackup('app-close');
+  });
+  // Windows shutdown / restart / sign-out with the app open: hold the session end while today's
+  // backup is brought up to date (Windows shows that G OPTICALS is finishing), then let it go.
+  mainWindow.on('query-session-end', (event) => {
+    if (closeBackupSettled || SMOKE_OUT || !closeBackup.appliesTo(current)) return;
+    event.preventDefault();
+    runCloseBackup('windows-shutdown');
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (isMainFrame && code !== -3 && !isLocalPage(url)) showOffline(lastStatus.detail || desc);

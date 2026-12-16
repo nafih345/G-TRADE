@@ -146,45 +146,50 @@ def build_application(data_root: Path):
     return GuardedApplication(app, data_root / 'run' / 'maintenance.flag')
 
 
-def _db_backup_due(now, last_iso, slot_hhmm) -> bool:
-    """Daily database backup at the configured local time, plus catch-up after downtime."""
-    import datetime as dt
-    hh, mm = (int(x) for x in slot_hhmm.split(':'))
-    slot = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if now < slot:
-        slot -= dt.timedelta(days=1)
-    if not last_iso:
-        return now >= slot
-    last = dt.datetime.fromisoformat(last_iso).astimezone()
-    return last < slot
-
-
-def _db_backup_loop(stop_event, interval=600):
-    """L2 scheduled backups (pg_dump + documents) with retention. Runs inside GTrade-App so no
-    Task Scheduler entry or extra privileges are needed."""
-    import datetime as dt
-    from gtrade_ctl import backup, install_config
+def daily_backup_engine():
+    """The daily-backup engine for this installation (gtrade_ctl/daily_backup.py)."""
+    from gtrade_ctl import daily_backup, install_config
     from gtrade_ctl.paths import layout
-    slot = os.environ.get('GTRADE_BACKUP_TIME', '21:30')
-    while not stop_event.wait(interval):
+    lay = layout()
+    return daily_backup.DailyBackup(lay, install_config.read(lay.install_json))
+
+
+def _daily_backup_loop(stop_event, interval=300, first_delay=90):
+    """Automatic daily backup inside GTrade-App (starts with Windows, needs no desktop app): the 2 PM
+    file, catch-up of a schedule missed while the PC was off or asleep (first check ~90 s after the
+    service starts), and refreshing the day's file when data changed. Failures are recorded and
+    retried; every run takes the shared backup lock, so it never overlaps the SYSTEM task, a manual
+    backup, an update or a restore."""
+    from gtrade_ctl import daily_backup
+    startup = True
+    wait = first_delay
+    while not stop_event.wait(wait):
+        wait = interval
         try:
-            lay = layout()
-            idx_path = lay.backups_dir / 'db' / 'index.json'
-            last = json.loads(idx_path.read_text()).get('last_scheduled') if idx_path.exists() else None
-            if not _db_backup_due(dt.datetime.now().astimezone(), last, slot):
-                continue
-            cfg = install_config.read(lay.install_json)
-            m = backup.create_backup(lay, cfg, kind='scheduled', include_media=True, actor='scheduler')
-            deleted = backup.apply_retention(lay)
-            log.info('scheduled database backup %s verified=%s; retention removed %d', m['name'], m['verified'], len(deleted))
+            res = daily_backup.tick(daily_backup_engine(), startup=startup)
+            startup = False
+            if res.get('status') == 'failed':
+                log.error('daily backup (%s) failed: %s', res.get('decision'), res.get('error'))
+            elif res.get('status') not in ('idle', 'up_to_date'):
+                log.info('daily backup (%s): %s %s', res.get('decision'), res.get('status'), res.get('file'))
         except Exception as exc:
-            log.error('scheduled database backup failed: %s', exc)
-            try:
-                from gtrade_ctl import backup as b
-                from gtrade_ctl.paths import layout as lay_fn
-                b.write_index(lay_fn(), last_error=f'{dt.datetime.now().isoformat()}: {exc}')
-            except Exception:
-                pass
+            log.error('daily backup check failed: %s', exc)
+
+
+def final_backup_on_stop():
+    """Service stop (Windows shutdown / restart): refresh the day's file only if it fits the time
+    Windows allows; otherwise it runs at the first check after the next start."""
+    if os.environ.get('GTRADE_DB_BACKUP_SCHEDULER', '1') == '0':
+        return None
+    try:
+        from gtrade_ctl import daily_backup
+        budget = float(os.environ.get('GTRADE_SHUTDOWN_BACKUP_SECONDS', '8'))
+        res = daily_backup.shutdown_flush(daily_backup_engine(), budget)
+        log.info('daily backup at service stop: %s', res.get('status'))
+        return res
+    except Exception as exc:
+        log.error('daily backup at service stop failed: %s', exc)
+        return None
 
 
 def start_background_jobs():
@@ -197,7 +202,7 @@ def start_background_jobs():
             log.error('backup scheduler did not start: %s', exc)
     if os.environ.get('GTRADE_DB_BACKUP_SCHEDULER', '1') != '0':
         stop = threading.Event()
-        threading.Thread(target=_db_backup_loop, args=(stop,), name='gtrade-db-backup', daemon=True).start()
+        threading.Thread(target=_daily_backup_loop, args=(stop,), name='gtrade-daily-backup', daemon=True).start()
         return stop
     return None
 
@@ -245,7 +250,7 @@ def serve(argv=None) -> int:
         print(json.dumps({'database': 'ok', 'schema_current': ok, 'pending': application.pending}))
         return 0 if ok else 1
 
-    start_background_jobs()
+    background = start_background_jobs()
 
     from waitress.server import create_server
     server = create_server(
@@ -283,6 +288,9 @@ def serve(argv=None) -> int:
             server.task_dispatcher.shutdown(timeout=20)  # let in-flight requests finish
         except Exception:
             pass
+        if background is not None:
+            background.set()
+        final_backup_on_stop()
         from django.db import connections
         connections.close_all()
         log.info('G-TRADE application server stopped')

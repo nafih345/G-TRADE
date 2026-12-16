@@ -12,6 +12,7 @@ import DesktopStatus from './components/DesktopStatus';
 import LicenseBanner from './components/LicenseBanner';
 import { IS_LOCAL_EDITION } from './utils/edition';
 import EditPermissionHost from './components/EditPermissionHost';
+import DeleteManagerHost from './components/DeleteManagerHost';
 import ReauthDialogHost from './components/security/ReauthDialogHost';
 import SessionActivityMonitor from './components/security/SessionActivityMonitor';
 import { loadBusinessPrefs } from './utils/businessPrefs';
@@ -42,6 +43,7 @@ const WholesaleOrderStatus = lazy(() => import('./pages/WholesaleOrderStatus'));
 const AccountsCOA = lazy(() => import('./pages/AccountsCOA'));
 const AccountsVouchers = lazy(() => import('./pages/AccountsVouchers'));
 const AccountsProfitLoss = lazy(() => import('./pages/AccountsProfitLoss'));
+const AccountsOpeningEntries = lazy(() => import('./pages/AccountsOpeningEntries'));
 const FinancialManagement = lazy(() => import('./pages/FinancialManagement'));
 const OpticalServices = lazy(() => import('./pages/OpticalServices'));
 const Appointments = lazy(() => import('./pages/Appointments'));
@@ -59,6 +61,7 @@ const TenantManagement = lazy(() => import('./pages/TenantManagement'));
 const LicenceManagement = lazy(() => import('./pages/LicenceManagement'));
 const SoftwareUpdates = lazy(() => import('./pages/SoftwareUpdates'));
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
+const InstallationRequest = lazy(() => import('./pages/InstallationRequest'));
 // Phase 2 — multi-company
 const CompanySelect = lazy(() => import('./pages/CompanySelect'));
 const OrganizationCompanies = lazy(() => import('./pages/OrganizationCompanies'));
@@ -244,6 +247,8 @@ function MainLayout() {
                 Super Admin (authenticated against the installation's own database). */}
             <Route path="/super-admin/login" element={<Login key="super-admin" variant="superAdmin" />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
+            {/* Cloud only: a Windows Local customer asks the vendor to register their installation. */}
+            {!IS_LOCAL_EDITION && <Route path="/installation-request" element={<InstallationRequest />} />}
             <Route path="*" element={<Login key="staff" />} />
           </Routes>
         </Suspense>
@@ -373,6 +378,8 @@ function MainLayout() {
                 <Route path="/accounts/transactions" element={<AccountsVouchers />} />
                 <Route path="/accounts/statements" element={<AccountsVouchers />} />
                 <Route path="/accounts/profit-loss" element={<AccountsProfitLoss />} />
+                <Route path="/accounts/opening-entries" element={<AccountsOpeningEntries />} />
+                <Route path="/financial/opening-entries" element={<AccountsOpeningEntries />} />
                 <Route path="/accounts/receipts" element={<AccountsCOA />} />
                 <Route path="/accounts/payments" element={<AccountsCOA />} />
                 <Route path="/accounts/expenses" element={<AccountsCOA />} />
@@ -410,6 +417,7 @@ function MainLayout() {
                 <Route path="/admin/users" element={<Administration />} />
                 <Route path="/admin/doctors" element={<Administration />} />
                 <Route path="/admin/service-master" element={<Administration />} />
+                <Route path="/admin/eye-test-master" element={<Administration />} />
                 <Route path="/admin/branches" element={<Administration />} />
                 <Route path="/admin/excel-import" element={<Administration />} />
                 <Route path="/admin/barcode-settings" element={<Administration />} />
@@ -418,6 +426,7 @@ function MainLayout() {
                 <Route path="/admin/edit-requests" element={<Administration />} />
                 <Route path="/admin/permissions" element={<Administration />} />
                 <Route path="/admin/audit" element={<Administration />} />
+                <Route path="/admin/delete-management" element={<Administration />} />
                 <Route
                   path="/superadmin/tenants"
                   element={user.is_platform_admin ? <TenantManagement /> : <Navigate to="/" replace />}
@@ -479,6 +488,7 @@ function MainLayout() {
       <NotificationHost />
       <DesktopStatus />
       <EditPermissionHost />
+      <DeleteManagerHost />
       <ReauthDialogHost />
       <SessionActivityMonitor />
     </ThemeProvider>

@@ -14,6 +14,11 @@ from apps.masters.models import ProductCategory
 from apps.products.models import Product
 from apps.sales.models import Customer, Invoice, InvoiceItem
 
+def _delete_admin():
+    from django.contrib.auth import get_user_model
+    return get_user_model().objects.create_user(username='delete_admin', password='x', role='SUPER_ADMIN')
+
+
 
 class InvoiceTestMixin:
     url = '/api/sales/invoices/'
@@ -232,7 +237,11 @@ class TotalPaidAndStatusTests(InvoiceTestMixin, APITestCase):
         data = self._get(inv['id'])
         self.assertEqual((data['paid_amount'], data['payment_status'], data['status']), ('1000.00', 'PAID', 'PAID'))
 
-        self.assertEqual(self.client.delete(f"{self.payments_url}{receipt['id']}/").status_code, 204)
+        self.client.force_authenticate(_delete_admin())  # Delete Management needs a signed-in user
+        # A posted receipt is voided through Delete Management (reason required), never hard-deleted.
+        res = self.client.post('/api/deletions/execute/', {'doc_type': 'sales.payment', 'id': receipt['id'], 'action': 'void',
+                                                           'reason_code': 'INCORRECT'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
         data = self._get(inv['id'])
         self.assertEqual((data['paid_amount'], data['payment_status']), ('300.00', 'PARTIAL'))
 

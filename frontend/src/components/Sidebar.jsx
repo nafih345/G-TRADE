@@ -32,19 +32,35 @@ import GreensolLogo from './GreensolLogo';
 import { confirmLeave } from '../utils/navigationGuard';
 import { canOpenModule, canUseFeature } from '../utils/moduleAccess';
 import { fetchPendingEditCount } from '../utils/editPermissions';
+import { deleteApi } from '../utils/deleteManager';
 import { IS_LOCAL_EDITION } from '../utils/edition';
 
 const DRAWER_WIDTH = 280;
+
+// Sidebar visual hierarchy (typography only). Items opt in with `emphasis` in menuItems below;
+// everything else keeps the default weights (500, or 600/700 while active) and the muted
+// text.secondary colour. Emphasised items use the full-contrast text.primary colour (dark in light
+// mode, bright in dark mode) when idle; active/hover still switch to primary.main. 800 is the
+// heaviest weight the loaded fonts ship, so Optical Services also gets a slightly larger size.
+const NAV_EMPHASIS = {
+  primaryEmphasis: { className: 'nav-primary-emphasis', fontWeight: 800, fontSize: '0.92rem' }, // Optical Services
+  primaryBold: { className: 'nav-primary-bold', fontWeight: 800 },         // Sales, Purchase
+  submenuBold: { className: 'nav-submenu-bold', fontWeight: 700 },         // key submenu items
+};
+const navColor = (emphasis, active) => (active ? 'primary.main' : (emphasis ? 'text.primary' : 'text.secondary'));
+const navWeight = (emphasis, activeWeight, baseWeight) =>
+  Math.max(NAV_EMPHASIS[emphasis]?.fontWeight || baseWeight, activeWeight || baseWeight);
 
 const menuItems = [
   { text: 'Dashboard', icon: <DashboardIcon />, path: '/', roles: ['*'] },
   {
     text: 'Optical Services',
+    emphasis: 'primaryEmphasis',
     module: 'optical',
     icon: <VisibilityIcon />,
     roles: ['*'],
     subItems: [
-      { text: 'Eye Test', path: '/optical/eyetest' },
+      { text: 'Eye Test', path: '/optical/eyetest', emphasis: 'submenuBold' },
       { text: 'Appointment', path: '/optical/appointment' },
       { text: 'Patient History', path: '/optical/patient-history' }
     ]
@@ -52,18 +68,19 @@ const menuItems = [
 
   {
     text: 'Sales',
+    emphasis: 'primaryBold',
     module: 'sales',
     icon: <SalesIcon />,
     roles: ['*'],
     subItems: [
       { text: 'Dashboard', path: '/sales/dashboard' },
-      { text: 'New Sale', path: '/sales/new' },
+      { text: 'New Sale', path: '/sales/new', emphasis: 'submenuBold' },
       { text: 'POS Billing', path: '/sales/pos' },
-      { text: 'Orders', path: '/sales/orders' },
+      { text: 'Orders', path: '/sales/orders', emphasis: 'submenuBold' },
       { text: 'Customers', path: '/sales/customers' },
       { text: 'Payments', path: '/sales/payments' },
       { text: 'Sales Return', path: '/sales/returns' },
-      { text: 'Reports', path: '/sales/reports' }
+      { text: 'Reports', path: '/sales/reports', emphasis: 'submenuBold' }
     ]
   },
   {
@@ -98,13 +115,14 @@ const menuItems = [
   },
   {
     text: 'Purchase',
+    emphasis: 'primaryBold',
     module: 'purchase',
     icon: <PurchaseIcon />,
     roles: ['*'],
     subItems: [
-      { text: 'Purchase Entry', path: '/purchase/entry' },
+      { text: 'Purchase Entry', path: '/purchase/entry', emphasis: 'submenuBold' },
       { text: 'Suppliers', path: '/purchase/suppliers' },
-      { text: 'Purchase Orders', path: '/purchase/orders' },
+      { text: 'Purchase Orders', path: '/purchase/orders', emphasis: 'submenuBold' },
       { text: 'Lens Purchase Order', path: '/purchase/lens-orders' },
       { text: 'Barcode Printing', path: '/purchase/barcode-printing' },
       { text: 'Stock Receive', path: '/purchase/receive' },
@@ -136,6 +154,7 @@ const menuItems = [
       { text: 'Bank Book', path: '/financial/bankbook' },
       { text: 'Cheque Register', path: '/financial/cheques' },
       { text: 'Settlement Statement', path: '/financial/settlements', feature: 'bill_settlement' },
+      { text: 'Opening Entries', path: '/financial/opening-entries' },
       { text: 'Trial Balance', path: '/financial/trial-balance' },
       { text: 'Profit & Loss', path: '/financial/profit-loss' },
       { text: 'Balance Sheet', path: '/financial/balance-sheet' },
@@ -150,6 +169,7 @@ const menuItems = [
     icon: <AccountsIcon />,
     roles: ['*'],
     subItems: [
+      { text: 'Opening Entries', path: '/accounts/opening-entries' },
       { text: 'Payment Voucher', path: '/accounts/vouchers/payment' },
       { text: 'Receipt Voucher', path: '/accounts/vouchers/receipt' },
       { text: 'Contra Entry', path: '/accounts/vouchers/contra' },
@@ -188,12 +208,14 @@ const menuItems = [
       { text: 'Users', path: '/admin/users' },
       { text: 'Doctors Master', path: '/admin/doctors' },
       { text: 'Service Master', path: '/admin/service-master' },
+      { text: 'Eye Test Master', path: '/admin/eye-test-master' },
       { text: 'Branch Management', path: '/admin/branches', multiBranchOnly: true },
       { text: 'Excel Import Management', path: '/admin/excel-import' },
       { text: 'Barcode Settings', path: '/admin/barcode-settings' },
       { text: 'Roles', path: '/admin/roles' },
       { text: 'Permissions', path: '/admin/permissions' },
       { text: 'Edit Requests', path: '/admin/edit-requests', badgeKey: 'editRequests' },
+      { text: 'Delete Management', path: '/admin/delete-management', badgeKey: 'deleteRequests' },
       { text: 'Audit Logs', path: '/admin/audit' }
     ]
   },
@@ -230,7 +252,7 @@ const menuItems = [
   { text: 'Client Management', icon: <ClientsIcon />, path: '/superadmin/tenants', roles: ['*'], platformOnly: true },
   // Vendor licence console (customers' subscriptions, plans, signed keys): cloud console only. On
   // the Windows edition customer subscriptions live inside Client Management.
-  ...(IS_LOCAL_EDITION ? [] : [{ text: 'Licences & Plans', icon: <LicenceIcon />, path: '/superadmin/licences',
+  ...(IS_LOCAL_EDITION ? [] : [{ text: 'Windows Local Subscriptions', icon: <LicenceIcon />, path: '/superadmin/licences',
     roles: ['*'], platformOnly: true }]),
   // Software Updates: the release console on the cloud (platform owner); this installation's signed
   // updates on the Windows edition (administrators, installed from the desktop app).
@@ -255,7 +277,10 @@ export default function Sidebar({ open, toggleSidebar, isMobile = false }) {
   useEffect(() => {
     if (!isAdminStaff) return undefined;
     let alive = true;
-    const load = () => fetchPendingEditCount().then((n) => { if (alive) setBadges(b => ({ ...b, editRequests: n })); });
+    const load = () => {
+      fetchPendingEditCount().then((n) => { if (alive) setBadges(b => ({ ...b, editRequests: n })); });
+      deleteApi.pendingCount().then((n) => { if (alive) setBadges(b => ({ ...b, deleteRequests: n })); });
+    };
     load();
     const timer = setInterval(load, 60000);
     return () => { alive = false; clearInterval(timer); };
@@ -376,7 +401,7 @@ export default function Sidebar({ open, toggleSidebar, isMobile = false }) {
                     px: 2,
                     borderRadius: 2,
                     backgroundColor: isActive ? 'action.selected' : 'transparent',
-                    color: isActive ? 'primary.main' : 'text.secondary',
+                    color: navColor(item.emphasis, isActive),
                     '&:hover': {
                       backgroundColor: 'action.hover',
                       color: 'primary.main',
@@ -389,12 +414,13 @@ export default function Sidebar({ open, toggleSidebar, isMobile = false }) {
                       minWidth: 0,
                       mr: open ? 2 : 'auto',
                       justifyContent: 'center',
-                      color: isActive ? 'primary.main' : 'text.secondary',
+                      color: navColor(item.emphasis, isActive),
                     }}
                   >
                     {item.icon}
                   </ListItemIcon>
-                  {open && <ListItemText primary={item.text} primaryTypographyProps={{ fontSize: '0.875rem', fontWeight: isActive ? 600 : 500 }} />}
+                  {open && <ListItemText primary={item.text} className={NAV_EMPHASIS[item.emphasis]?.className}
+                    primaryTypographyProps={{ fontSize: NAV_EMPHASIS[item.emphasis]?.fontSize || '0.875rem', fontWeight: navWeight(item.emphasis, isActive ? 600 : 500, 500) }} />}
                   {open && hasSubItems && (isExpanded ? <ExpandLess sx={{ fontSize: 18 }} /> : <ExpandMore sx={{ fontSize: 18 }} />)}
                 </ListItemButton>
               </ListItem>
@@ -422,14 +448,15 @@ export default function Sidebar({ open, toggleSidebar, isMobile = false }) {
                               borderRadius: 1.5,
                               mb: 0.5,
                               backgroundColor: isSubActive && !hasChildren ? 'action.selected' : 'transparent',
-                              color: isSubActive ? 'primary.main' : 'text.secondary',
+                              color: navColor(sub.emphasis, isSubActive),
                               '&:hover': {
                                 backgroundColor: 'action.hover',
                                 color: 'primary.main',
                               },
                             }}
                           >
-                            <ListItemText primary={sub.text} primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: isSubActive ? 700 : 500 }} />
+                            <ListItemText primary={sub.text} className={NAV_EMPHASIS[sub.emphasis]?.className}
+                              primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: navWeight(sub.emphasis, isSubActive ? 700 : 500, 500) }} />
                             {sub.badgeKey && badges[sub.badgeKey] > 0 && (
                               <Box component="span" sx={{ ml: 1, px: 0.9, minWidth: 20, height: 20, borderRadius: 10, bgcolor: 'error.main',
                                 color: '#fff', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>

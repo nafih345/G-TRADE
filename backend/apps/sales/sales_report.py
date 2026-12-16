@@ -156,6 +156,20 @@ def _model_of(product):
     return model
 
 
+def line_stock_units(it):
+    """Stock units this line took off the shelf, the way stock_units_by_product counts them, but
+    per line and unrounded (two single lenses of a pair-stocked product cost one pair)."""
+    from .lens_units import PIECE, SELLING_UNITS, physical_quantity
+
+    qty = Decimal(str(it.quantity or 0))
+    if (it.selling_unit or '') in SELLING_UNITS:
+        pieces = Decimal(it.physical_quantity if it.physical_quantity is not None
+                         else physical_quantity(it.selling_unit, int(qty)))
+        unit = str((it.lens_details or {}).get('stock_unit') or 'PAIR').upper()
+        return pieces if unit == PIECE else pieces / 2
+    return qty
+
+
 def _line(it, kind):
     from .views import _item_display_name, _product_colour
 
@@ -246,7 +260,31 @@ def _payment(inv):
 # Rows
 # ---------------------------------------------------------------------------
 
-def build_sales_report(invoices):
+def _apply_costs(lines, items, net, tax):
+    """Cost and profit per line and for the bill (Sale Items Profit / Bill wise Profit). A line's
+    revenue is its share of the bill's value after discount and before tax, so a bill-level
+    discount lowers every line's profit in proportion. Cost = the product's cost price × the stock
+    units the line used; lines with no product (services, custom charges) cost nothing."""
+    revenue_total = max(net - tax, Decimal('0'))
+    weights = [max(Decimal(str(it.subtotal or 0)), Decimal('0')) for it in items]
+    weight_sum = sum(weights)
+    cost_total = Decimal('0')
+    for line, it, weight in zip(lines, items, weights):
+        product = it.product if it.product_id else None
+        unit_cost = Decimal(str(product.cost_price or 0)) if product is not None else Decimal('0')
+        cost = (unit_cost * line_stock_units(it)).quantize(_CENT)
+        revenue = (revenue_total * weight / weight_sum).quantize(_CENT) if weight_sum else Decimal('0')
+        line.update({'unit_cost': _money(unit_cost), 'cost': _money(cost),
+                     'revenue': _money(revenue), 'profit': _money(revenue - cost),
+                     'cost_missing': product is not None and unit_cost <= 0})
+        cost_total += cost
+    return {'revenue': _money(revenue_total), 'cost': _money(cost_total),
+            'profit': _money(revenue_total - cost_total)}
+
+
+def build_sales_report(invoices, show_cost=False):
+    """`show_cost`: add cost / profit figures (Settings → Pricing Rules → Show Cost Price); left
+    out of the payload entirely for users who may not see cost."""
     from .views import InvoiceSerializer
     from .models import derive_payment_status, is_real_customer_name
 
@@ -279,6 +317,8 @@ def build_sales_report(invoices):
         paid = Decimal(str(inv.paid_amount or 0))
         created = timezone.localtime(inv.created_at) if inv.created_at else None
         name = inv.customer_name if is_real_customer_name(inv.customer_name) else (customer.name if customer else '')
+        costing = _apply_costs(lines, items_of[inv.pk], net, Decimal(str(inv.tax_amount or 0))) \
+            if show_cost else None
         rows.append({
             'id': str(inv.pk),
             'invoice_number': inv.invoice_number,
@@ -320,6 +360,7 @@ def build_sales_report(invoices):
                 'paid': _money(paid),
                 'balance': _money(max(net - paid, Decimal('0'))),
             },
+            **({'costing': costing} if costing is not None else {}),
             'payment': _payment(inv),
             'salesman': inv.salesman or '',
             'created_by': (inv.created_by.get_full_name() or inv.created_by.username)

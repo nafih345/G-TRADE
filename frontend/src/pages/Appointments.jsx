@@ -4,14 +4,17 @@ import { readCachedProfile } from '../utils/storeProfile';
 import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { fetchAllPages } from '../utils/fetchAllPages';
+import { cachedProfessionalOptions, loadProfessionalOptions } from '../utils/professionals';
+import { DOCTOR } from '../utils/professionalNames';
 import QuickDatePickerField from '../components/common/QuickDatePickerField';
+import DeleteActionButton from '../components/common/DeleteActionButton';
 import { 
   Box, Card, CardContent, Typography, Button, Grid, 
   Table, TableBody, TableCell, TableContainer, TableHead, 
   TableRow, Paper, Chip, Dialog, DialogTitle, DialogContent, 
   DialogActions, TextField, MenuItem, Stack, IconButton,
   Autocomplete, FormControlLabel, Checkbox, InputAdornment, Tooltip,
-  Snackbar, Alert
+  Snackbar, Alert, ListSubheader
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -140,6 +143,8 @@ export default function Appointments() {
   const [appointments, setAppointments] = useState([]);
   const [dbPatients, setDbPatients] = useState([]);
   const [registeredDoctors, setRegisteredDoctors] = useState([]);
+  // Doctor & Optometrist Master picker groups (display name -> 'Doctors' / 'Optometrists' / 'Other').
+  const [doctorGroups, setDoctorGroups] = useState({});
   const [searchQuery, setSearchQuery] = useState('');
   const [filterDoctor, setFilterDoctor] = useState('All');
 
@@ -216,7 +221,9 @@ export default function Appointments() {
     const applyPools = (aptList, custPool, docPool) => {
       const uniqueApts = Array.from(new Map(aptList.map(a => [a.id, a])).values());
       const uniqueCust = Array.from(new Map(custPool.map(c => [c.name || c.phone, c])).values());
-      const uniqueDocs = Array.from(new Set(docPool.filter(Boolean)));
+      // docPool is already grouped + ordered by loadProfessionalOptions / cachedProfessionalOptions.
+      const uniqueDocs = docPool.map(o => o.name);
+      setDoctorGroups(Object.fromEntries(docPool.map(o => [o.name, o.group])));
 
       setAppointments(uniqueApts);
       setDbPatients(uniqueCust);
@@ -227,18 +234,20 @@ export default function Appointments() {
       let aptList = [];
       let custPool = [];
       let docPool = [];
+      let localDocNames = [];
+      const docOptions = { first: DOCTOR };
 
       // Local storage reads
       try {
         const localApts = JSON.parse(localStorage.getItem('optical_appointments') || '[]');
         const localCust = JSON.parse(localStorage.getItem('optical_sales_customers') || '[]');
-        const localDocs = JSON.parse(localStorage.getItem('optical_doctors') || '[]');
-        const adminDocs = JSON.parse(localStorage.getItem('optical_doctors_db') || '[]');
-        const adminDocNames = adminDocs.filter(d => d.status === 'Active').map(d => d.name);
+        localDocNames = JSON.parse(localStorage.getItem('optical_doctors') || '[]');
         aptList = [...localApts];
         custPool = [...localCust];
-        docPool = [...localDocs, ...adminDocNames];
       } catch (e) {}
+      // Registered Doctors & Optometrists (server master, utils/professionals.js) + names typed
+      // on earlier appointments.
+      docPool = cachedProfessionalOptions(localDocNames, docOptions);
 
       // Paint instantly from whatever is already cached on this device — no need to wait on
       // the network round-trip for data the browser already has.
@@ -251,7 +260,8 @@ export default function Appointments() {
       // newest rows, so every page is read.
       const aptsReq = fetchAllPages('/api/sales/appointments/');
       const custReq = fetchAllPages('/api/sales/customers/');
-      [aptsReq, custReq].forEach((req) => req.catch(() => {})); // awaited below
+      const docsReq = loadProfessionalOptions(localDocNames, docOptions);
+      [aptsReq, custReq, docsReq].forEach((req) => req.catch(() => {})); // awaited below
 
       try {
         const aptData = await aptsReq;
@@ -260,6 +270,10 @@ export default function Appointments() {
 
       try {
         custPool = [...custPool, ...(await custReq)];
+      } catch (e) {}
+
+      try {
+        docPool = await docsReq;
       } catch (e) {}
 
 
@@ -547,7 +561,7 @@ Thank you for choosing *${storeName}*. We look forward to seeing you!`;
       if (!localDocs.includes(newApt.doctor)) {
         const updatedDocs = [...localDocs, newApt.doctor];
         localStorage.setItem('optical_doctors', JSON.stringify(updatedDocs));
-        setRegisteredDoctors(Array.from(new Set(updatedDocs)));
+        setRegisteredDoctors(prev => Array.from(new Set([...prev, newApt.doctor])));
       }
     }
 
@@ -665,6 +679,16 @@ Thank you for choosing *${storeName}*. We hope to serve you again soon!`;
     setSelectedAptId(apt.id);
     setIsEditing(true);
     setOpen(true);
+  };
+
+  // After a confirmed delete (server row) or local-only delete: drop it from the list and
+  // the offline cache so the next cache-first render cannot bring it back.
+  const removeAppointment = (id) => {
+    setAppointments(prev => {
+      const next = prev.filter(a => a.id !== id);
+      try { localStorage.setItem('optical_appointments', JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
   };
 
   const handleCancelApt = (aptTarget) => {
@@ -818,6 +842,15 @@ Thank you for choosing *${storeName}*. We hope to serve you again soon!`;
               <CancelIcon fontSize="small" />
             </IconButton>
           )}
+          <DeleteActionButton
+            docType="optical.appointment"
+            id={row.id}
+            label="Appointment"
+            number={[row.date, row.time].filter(Boolean).join(' ') || 'Appointment'}
+            party={row.patient}
+            onDone={() => removeAppointment(row.id)}
+            onLocalDelete={() => removeAppointment(row.id)}
+          />
         </Stack>
       </TableCell>
     </TableRow>
@@ -932,15 +965,20 @@ Thank you for choosing *${storeName}*. We hope to serve you again soon!`;
               select
               fullWidth
               size="small"
-              label="Filter by Attending Doctor"
+              label="Filter by Doctor / Optometrist"
               value={filterDoctor}
               onChange={(e) => setFilterDoctor(e.target.value)}
               sx={{ borderRadius: 2 }}
             >
               <MenuItem value="All">All Doctors / Optometrists</MenuItem>
-              {registeredDoctors.map(doc => (
-                <MenuItem key={doc} value={doc}>{doc}</MenuItem>
-              ))}
+              {registeredDoctors.flatMap((doc, i) => {
+                const group = doctorGroups[doc] || 'Other';
+                const header = i === 0 || (doctorGroups[registeredDoctors[i - 1]] || 'Other') !== group;
+                return [
+                  header && <ListSubheader key={`h-${group}`} sx={{ fontWeight: 800, lineHeight: '28px' }}>{group}</ListSubheader>,
+                  <MenuItem key={doc} value={doc}>{doc}</MenuItem>,
+                ].filter(Boolean);
+              })}
             </TextField>
           </Grid>
         </Grid>
@@ -1129,6 +1167,7 @@ Thank you for choosing *${storeName}*. We hope to serve you again soon!`;
               <Autocomplete
                 freeSolo
                 options={registeredDoctors}
+                groupBy={(option) => doctorGroups[option] || 'Other'}
                 value={newApt.doctor}
                 onInputChange={(e, val) => setNewApt(prev => ({ ...prev, doctor: val || '' }))}
                 onChange={(e, val) => setNewApt(prev => ({ ...prev, doctor: val || '' }))}

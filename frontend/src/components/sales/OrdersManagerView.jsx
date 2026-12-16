@@ -5,7 +5,7 @@ import {
   TableRow, Paper, Chip, TextField, MenuItem, Stack,
   InputAdornment, LinearProgress, Divider, Avatar, Tooltip,
   IconButton, Dialog, DialogTitle, DialogContent, DialogActions,
-  Stepper, Step, StepLabel, Tab, Tabs, Checkbox
+  Stepper, Step, StepLabel, Tab, Tabs, Checkbox, Alert
 } from '@mui/material';
 import {
   LocalShipping as DeliveryIcon,
@@ -37,7 +37,15 @@ import {
 import { printSalesInvoiceReceipt, downloadPdfInvoice } from '../../utils/printInvoice';
 import SalesWhatsAppDialog from './SalesWhatsAppDialog';
 import UpdateDocumentDialog from './UpdateDocumentDialog';
+import axios from 'axios';
 import LensOrdersQueue from './LensOrdersQueue';
+import { LENS_QUEUE_API } from '../../utils/lensOrderQueue';
+import { savedOrderIndicator } from '../../utils/spectacleOrder';
+import { printSavedOrder } from '../../utils/printOrderRx';
+import OrderPrintActions from './OrderPrintActions';
+import { notify } from '../../utils/notify';
+import DeleteActionButton from '../common/DeleteActionButton';
+import { confirmBulkDelete, confirmLocalDelete, isServerId } from '../../utils/deleteManager';
 import {
   rowPayment, rowCustomerName, rowFrameLens, deliveryStatusOf, PAYMENT_STATUSES
 } from '../../utils/salesDocStatus';
@@ -105,7 +113,11 @@ export default function OrdersManagerView({
   onCreateLensPurchase,
   onReceiveLensPO,
   onStockLensPO,
-  onBillLensOrder
+  onBillLensOrder,
+  // Confirm / Update Order Status from a row's Order / Rx menu: (updatedApiInvoice) => void.
+  onOrderStatusChanged,
+  // Delete Management: [{ id, removed, new_status, serverChanged }] after a delete / void.
+  onDocumentsDeleted
 }) {
   const [docView, setDocView] = useState('ORDER'); // 'ORDER' | 'INVOICE' | 'QUOTATION'
   // Inside Orders: 'FRAME' = the spectacle / lab job list, 'LENS' = the lens special-order queue.
@@ -190,6 +202,16 @@ export default function OrdersManagerView({
   // Map the active document view to a Bill Designer document type so each prints with
   // its own assigned template.
   const billDocType = { ORDER: 'ORDER_BILL', QUOTATION: 'QUOTATION', INVOICE: 'SALES_INVOICE' }[docView] || 'SALES_INVOICE';
+  // "Print Order / Rx": straight to the print window (no preview step) with the server's copy of
+  // the order — every line, the Prescription box and the payment summary, same on any device.
+  // Local-only rows print what is on screen.
+  const printOrderRx = (ord) => {
+    if (!isUuid(ord?.id)) { printSalesInvoiceReceipt(ord, undefined, billDocType); return; }
+    printSavedOrder(ord.id, {
+      documentType: billDocType, fallbackDoc: ord,
+      onError: () => notify('Could not load the saved order from the server — printing the copy on screen.', 'warning'),
+    });
+  };
 
   // Counts across ALL rows, for the top document-type switcher badges
   const totalByType = {
@@ -204,12 +226,49 @@ export default function OrdersManagerView({
   const scopedList = orders.filter(o => docTypeOf(o) === docView && !(docView === 'ORDER' && isLensOnlyOrder(o)));
   const showLensQueue = docView === 'ORDER' && orderCategory === 'LENS';
 
+  // The Lenses queue rows (server) carry each order's frame status after the shelf is shared
+  // first-come between open orders, so the Frames list never calls a frame "ready" that another,
+  // older order already holds. Keyed by order id; refreshed when the list changes.
+  const [queueById, setQueueById] = useState({});
+  const orderIdsKey = docView === 'ORDER' ? orders.filter(o => docTypeOf(o) === 'ORDER').map(o => o.id).join(',') : '';
+  useEffect(() => {
+    if (!orderIdsKey) return undefined;
+    let alive = true;
+    axios.get(LENS_QUEUE_API)
+      .then((res) => { if (alive && Array.isArray(res.data)) setQueueById(Object.fromEntries(res.data.map(r => [String(r.id), r]))); })
+      .catch(() => { /* offline: the chip falls back to the order's own lines */ });
+    return () => { alive = false; };
+  }, [orderIdsKey]);
+  const mixFor = (ord) => savedOrderIndicator(ord, queueById[String(ord?.id)] || null);
+
   const switchDocView = (next) => {
     setDocView(next);
     setActiveTab('all');
     setStatusFilter('All');
     setPaymentFilter('All');
     setSelectedIds(new Set());
+  };
+
+  // Multi-select Delete: server rows go through the bulk confirmation (drafts / unposted only —
+  // the dialog lists what is blocked and why); rows that only exist in this browser are
+  // confirmed separately and simply dropped from the local copy.
+  const runBulkDelete = async () => {
+    const rows = scopedList.filter(o => selectedIds.has(o.id));
+    const server = rows.filter(o => isServerId(String(o.id)));
+    const local = rows.filter(o => !isServerId(String(o.id)));
+    const changes = [];
+    if (server.length) {
+      const res = await confirmBulkDelete(server.map(o => ({ docType: 'sales.document', id: o.id })));
+      (res?.results || []).filter(r => r.ok).forEach(r => changes.push({ id: r.record_id, removed: true }));
+    }
+    if (local.length && await confirmLocalDelete({ label: `${local.length} offline record(s)`,
+      number: local.map(o => o.invoiceNumber || o.id).join(', ') })) {
+      local.forEach(o => changes.push({ id: o.id, removed: true, serverChanged: false }));
+    }
+    if (changes.length) {
+      onDocumentsDeleted?.(changes);
+      setSelectedIds(new Set());
+    }
   };
 
   const runBulk = (patch) => {
@@ -551,6 +610,10 @@ export default function OrdersManagerView({
               Mark Delivered
             </Button>
           )}
+          <Button size="small" variant="outlined" color="error" onClick={runBulkDelete} data-bulk-delete
+            sx={{ textTransform: 'none', fontWeight: 700 }}>
+            Delete Selected
+          </Button>
           <Button size="small" onClick={() => setSelectedIds(new Set())} sx={{ textTransform: 'none', fontWeight: 700 }}>
             Clear
           </Button>
@@ -649,6 +712,9 @@ export default function OrdersManagerView({
                       </TableCell>
                       <TableCell sx={{ fontWeight: 800, color: 'primary.main' }}>
                         {ord.invoiceNumber || ord.id}
+                        {ord.docStatus === 'CANCELLED' && (
+                          <Chip size="small" color="error" variant="outlined" label="Cancelled" sx={{ ml: 1, fontWeight: 700 }} />
+                        )}
                       </TableCell>
                       <TableCell sx={{ fontSize: '0.85rem' }}>{ord.date}</TableCell>
                       <TableCell>
@@ -701,6 +767,14 @@ export default function OrdersManagerView({
                                 {summary || 'No frame / lens'}
                               </Typography>
                             )}
+                            {docView === 'ORDER' && !isDelivered && (() => {
+                              const mix = mixFor(ord);
+                              return mix && (
+                                <Chip size="small" color={mix.tone} variant="outlined" data-mixed-order={ord.id}
+                                  label={mix.tone === 'success' ? 'Frame + Lens ready' : mix.tone === 'warning' ? 'Frame out of stock · Lens on order' : 'Frame ready · Lens on order'}
+                                  title={mix.message} sx={{ mt: 0.4, height: 18, fontSize: '0.62rem', fontWeight: 800 }} />
+                              );
+                            })()}
                           </Box>
                         </Tooltip>
                       </TableCell>
@@ -804,14 +878,26 @@ export default function OrdersManagerView({
                             </IconButton>
                           </Tooltip>
 
-                          <Tooltip title={docView === 'QUOTATION' ? 'Print Quotation' : docView === 'ORDER' ? 'Print Lab Job Work Slip' : 'Print Invoice'}>
-                            <IconButton size="small" color="inherit" onClick={() => {
-                              if (onPrintInvoice) onPrintInvoice(ord);
-                              printSalesInvoiceReceipt(ord, undefined, billDocType);
-                            }}>
-                              <PrintIcon fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
+                          {docView === 'ORDER' ? (
+                            <Tooltip title="Print Order / Rx — order bill with frame + lens, prescription and payment summary">
+                              <IconButton size="small" color="primary" data-print-order-rx={ord.id} aria-label="Print Order / Rx" onClick={() => printOrderRx(ord)}>
+                                <PrintIcon fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          ) : (
+                            <Tooltip title={docView === 'QUOTATION' ? 'Print Quotation' : 'Print Invoice'}>
+                              <IconButton size="small" color="inherit" onClick={() => {
+                                if (onPrintInvoice) onPrintInvoice(ord);
+                                printSalesInvoiceReceipt(ord, undefined, billDocType);
+                              }}>
+                                <PrintIcon fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+
+                          {docView !== 'QUOTATION' && (
+                            <OrderPrintActions order={ord} onChanged={onOrderStatusChanged} showChip={docView === 'ORDER'} />
+                          )}
 
                           <Tooltip title="Download PDF">
                             <IconButton size="small" color="error" onClick={() => downloadPdfInvoice(ord, billDocType)}>
@@ -824,6 +910,14 @@ export default function OrdersManagerView({
                               <WhatsAppIcon fontSize="small" />
                             </IconButton>
                           </Tooltip>
+
+                          <DeleteActionButton
+                            docType="sales.document" id={String(ord.id)} number={ord.invoiceNumber || ''}
+                            party={custName || ''} label={cfg.label.replace(/s$/, '')}
+                            title={ord.docStatus === 'CANCELLED' ? 'Delete (cancelled)' : 'Delete / Void'}
+                            onDone={(res) => onDocumentsDeleted?.([{ id: ord.id, removed: res.removed, new_status: res.new_status }])}
+                            onLocalDelete={() => onDocumentsDeleted?.([{ id: ord.id, removed: true, serverChanged: false }])}
+                          />
                         </Stack>
                       </TableCell>
                     </TableRow>
@@ -901,6 +995,20 @@ export default function OrdersManagerView({
                 </Card>
               </Grid>
             </Grid>
+
+            {/* Frame from stock + lens on order: one order now, one invoice when the lens is in. */}
+            {docView === 'ORDER' && (() => {
+              const mix = mixFor(selectedOrder);
+              return mix && (
+                <Alert severity={mix.tone} sx={{ mb: 2.5, borderRadius: 2 }} data-mixed-order-indicator>
+                  <Typography variant="body2" fontWeight={800}>{mix.message}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    The frame is held from stock (not deducted yet); only the lens is ordered from the supplier.
+                    Convert to Invoice bills both on one invoice, deducts the stock and carries the advance forward.
+                  </Typography>
+                </Alert>
+              );
+            })()}
 
             {/* Convert / Advance Controls */}
             {docView === 'ORDER' && (
@@ -995,8 +1103,9 @@ export default function OrdersManagerView({
                 Edit in New Sale
               </Button>
             )}
-            <Button variant="outlined" onClick={() => printSalesInvoiceReceipt(selectedOrder, undefined, billDocType)} startIcon={<PrintIcon />}>
-              Print {docView === 'QUOTATION' ? 'Quotation' : docView === 'ORDER' ? 'Job Slip' : 'Invoice'}
+            <Button variant="outlined" startIcon={<PrintIcon />}
+              onClick={() => (docView === 'ORDER' ? printOrderRx(selectedOrder) : printSalesInvoiceReceipt(selectedOrder, undefined, billDocType))}>
+              Print {docView === 'QUOTATION' ? 'Quotation' : docView === 'ORDER' ? 'Order / Rx' : 'Invoice'}
             </Button>
             <Button variant="contained" onClick={() => setDetailModalOpen(false)}>
               Close

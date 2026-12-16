@@ -6,16 +6,21 @@ import {
 } from '@mui/material';
 import { Build as ServiceIcon } from '@mui/icons-material';
 import { getCurrencySymbol } from '../../utils/localeFormat.js';
+import { mapServiceRecord } from '../../utils/billMath.js';
+import { taxRateList } from '../../utils/taxRates.js';
 
-const TAX_OPTIONS = ['0', '5', '12', '18', '28'];
-
+// Tax is OFF / 0% for every service until the administrator switches it on for that service —
+// no rate is ever assumed (the server enforces the same: OFF always bills at 0%).
 const blankService = () => ({
   id: null,
   service_code: '',
   name: '',
+  category: '',
   description: '',
   default_price: '',
-  tax_percentage: '18',
+  tax_applicable: false,
+  tax_percentage: '',
+  tax_type: 'EXCLUSIVE',
   is_active: true,
 });
 
@@ -34,13 +39,17 @@ export default function ServiceMasterDialog({ open, onClose, service = null, onS
   useEffect(() => {
     if (!open) return;
     if (service) {
+      const applicable = Boolean(service.taxApplicable);
       setS({
         id: service.id,
         service_code: service.code && service.code !== '—' ? service.code : '',
         name: service.name && service.name !== '—' ? service.name : '',
+        category: service.category || '',
         description: service.description || '',
         default_price: service.price ?? service.defaultPrice ?? '',
-        tax_percentage: String(service.taxRate ?? service.taxPercentage ?? '18'),
+        tax_applicable: applicable,
+        tax_percentage: applicable ? String(service.taxRate ?? '') : '',
+        tax_type: service.taxType || 'EXCLUSIVE',
         is_active: service.isActive !== false,
       });
     } else {
@@ -53,13 +62,25 @@ export default function ServiceMasterDialog({ open, onClose, service = null, onS
       alert('Please enter the Service Name.');
       return;
     }
+    const rate = parseFloat(s.tax_percentage);
+    if (s.tax_applicable && !(rate > 0 && rate <= 100)) {
+      alert('Enter the tax rate for this service, or switch Tax Applicable OFF.');
+      return;
+    }
+    if ((parseFloat(s.default_price) || 0) < 0) {
+      alert('Service price cannot be negative.');
+      return;
+    }
     setSaving(true);
 
     const payload = {
       name: s.name.trim(),
+      category: (s.category || '').trim(),
       description: s.description || '',
       default_price: parseFloat(s.default_price) || 0,
-      tax_percentage: parseFloat(s.tax_percentage) || 0,
+      tax_applicable: !!s.tax_applicable,
+      tax_percentage: s.tax_applicable ? rate : 0,
+      tax_type: s.tax_applicable ? s.tax_type : 'EXCLUSIVE',
       is_active: !!s.is_active,
     };
     if (s.service_code.trim()) payload.service_code = s.service_code.trim();
@@ -72,21 +93,15 @@ export default function ServiceMasterDialog({ open, onClose, service = null, onS
       saved = res.data;
     } catch (err) {
       setSaving(false);
-      alert(`Could not save service: ${err?.response?.data?.detail || err.message}`);
+      const d = err?.response?.data;
+      const fieldMsg = d && typeof d === 'object' ? Object.values(d).flat().filter(v => typeof v === 'string')[0] : '';
+      alert(`Could not save service: ${d?.detail || fieldMsg || err.message}`);
       return;
     }
 
     setSaving(false);
 
-    const record = {
-      id: String(saved.id),
-      code: saved.service_code || '',
-      name: saved.name || payload.name,
-      description: saved.description || '',
-      price: parseFloat(saved.default_price || 0),
-      taxRate: parseFloat(saved.tax_percentage || 0),
-      isActive: saved.is_active !== false,
-    };
+    const record = mapServiceRecord({ ...saved, name: saved.name || payload.name });
     onSaved?.(record);
     onClose?.();
   };
@@ -117,7 +132,15 @@ export default function ServiceMasterDialog({ open, onClose, service = null, onS
               inputProps={{ style: { fontWeight: 700 } }}
             />
           </Grid>
-          <Grid item xs={12}>
+          <Grid item xs={12} sm={5}>
+            <TextField
+              fullWidth size="small" label="Service Category"
+              value={s.category}
+              onChange={(e) => set({ category: e.target.value })}
+              placeholder="e.g. Repair, Fitting"
+            />
+          </Grid>
+          <Grid item xs={12} sm={7}>
             <TextField
               fullWidth size="small" label="Description" multiline rows={2}
               value={s.description}
@@ -127,7 +150,7 @@ export default function ServiceMasterDialog({ open, onClose, service = null, onS
           </Grid>
           <Grid item xs={12} sm={4}>
             <TextField
-              fullWidth size="small" label={`Default Price (${getCurrencySymbol()})`} type="number"
+              fullWidth size="small" label={`Service Price (${getCurrencySymbol()})`} type="number"
               value={s.default_price}
               onChange={(e) => set({ default_price: e.target.value })}
               placeholder="0.00"
@@ -135,13 +158,49 @@ export default function ServiceMasterDialog({ open, onClose, service = null, onS
               inputProps={{ style: { fontWeight: 800 } }}
             />
           </Grid>
-          <Grid item xs={12} sm={4}>
+          <Grid item xs={12} sm={8}>
+            <FormControlLabel
+              control={(
+                <Switch
+                  checked={!!s.tax_applicable}
+                  inputProps={{ 'data-field': 'tax_applicable' }}
+                  onChange={(e) => set(e.target.checked
+                    ? { tax_applicable: true }
+                    : { tax_applicable: false, tax_percentage: '', tax_type: 'EXCLUSIVE' })}
+                  color="warning"
+                />
+              )}
+              label={<Typography variant="body2" fontWeight={800}>Tax Applicable: {s.tax_applicable ? 'ON' : 'OFF'}</Typography>}
+            />
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: -0.5 }}>
+              {s.tax_applicable ? 'Tax is charged on this service at the rate below.' : 'No tax is charged on this service (0%).'}
+            </Typography>
+          </Grid>
+          <Grid item xs={6} sm={4}>
             <TextField
-              select fullWidth size="small" label="Tax Percentage"
-              value={s.tax_percentage}
+              select fullWidth size="small" label="Tax Rate"
+              value={s.tax_applicable ? String(s.tax_percentage) : '0'}
+              disabled={!s.tax_applicable}
               onChange={(e) => set({ tax_percentage: e.target.value })}
+              SelectProps={{ inputProps: { 'data-field': 'tax_percentage' } }}
             >
-              {TAX_OPTIONS.map(t => <MenuItem key={t} value={t}>{t}%</MenuItem>)}
+              {!s.tax_applicable && <MenuItem value="0">0%</MenuItem>}
+              {s.tax_applicable && <MenuItem value="" disabled>Select rate</MenuItem>}
+              {s.tax_applicable && [...new Set([...taxRateList().map(Number).filter(r => r > 0),
+                ...(parseFloat(s.tax_percentage) > 0 ? [parseFloat(s.tax_percentage)] : [])])]
+                .sort((a, b) => a - b)
+                .map(t => <MenuItem key={t} value={String(t)}>{t}%</MenuItem>)}
+            </TextField>
+          </Grid>
+          <Grid item xs={6} sm={4}>
+            <TextField
+              select fullWidth size="small" label="Tax Type"
+              value={s.tax_type}
+              disabled={!s.tax_applicable}
+              onChange={(e) => set({ tax_type: e.target.value })}
+            >
+              <MenuItem value="EXCLUSIVE">Exclusive (added to price)</MenuItem>
+              <MenuItem value="INCLUSIVE">Inclusive (price includes tax)</MenuItem>
             </TextField>
           </Grid>
           <Grid item xs={12} sm={4}>

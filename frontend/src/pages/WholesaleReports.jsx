@@ -27,14 +27,17 @@ import {
 } from '@mui/icons-material';
 import { ensureEditAccess } from '../utils/editPermissions';
 import { notify } from '../utils/notify';
+import DeleteActionButton from '../components/common/DeleteActionButton';
 import axios from 'axios';
 import {
-  LS_KEYS, WHOLESALE_API, readLS, fetchAllPages, mapDealerFromApi, syncWholesaleInvoices,
+  LS_KEYS, WHOLESALE_API, readLS, writeLS, fetchAllPages, mapDealerFromApi, syncWholesaleInvoices,
 } from './wholesale/wholesaleConstants';
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer
 } from 'recharts';
 import { formatCurrency, getTaxLabel, getTaxRegLabel, isGstSplit } from '../utils/localeFormat.js';
+import { DateRangeBar } from '../components/reports/reportUi';
+import { monthStartYmd, todayYmd } from '../utils/salesReportMath.js';
 
 // ---- Report sections available in this hub ----
 const REPORT_TABS = [
@@ -45,34 +48,9 @@ const REPORT_TABS = [
   { id: 'outstanding', name: 'Outstanding / Receivables', icon: <OutstandingIcon /> }
 ];
 
-const DATE_RANGES = ['Today', 'This Week', 'This Month', 'This Quarter', 'This Year', 'All Time'];
 
 const inr = (n) => `${formatCurrency(parseFloat(n) || 0)}`;
 const inr0 = (n) => `${formatCurrency(Math.round(parseFloat(n) || 0))}`;
-
-// Resolve the start Date for a named range (end is always "now").
-function rangeStart(range) {
-  const now = new Date();
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  switch (range) {
-    case 'Today':
-      return d;
-    case 'This Week': {
-      const day = (d.getDay() + 6) % 7; // Monday = 0
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - day);
-    }
-    case 'This Month':
-      return new Date(d.getFullYear(), d.getMonth(), 1);
-    case 'This Quarter': {
-      const q = Math.floor(d.getMonth() / 3) * 3;
-      return new Date(d.getFullYear(), q, 1);
-    }
-    case 'This Year':
-      return new Date(d.getFullYear(), 0, 1);
-    default:
-      return null; // All Time
-  }
-}
 
 // Normalise a stored wholesale invoice into a flat shape the reports use.
 function normaliseInvoice(raw) {
@@ -93,6 +71,7 @@ function normaliseInvoice(raw) {
     salesExec: raw.customer?.salesExec || '—',
     payMode: raw.payMode || 'Cash',
     refNo: raw.refNo || '',
+    linkedOrder: raw.linkedOrder?.orderNumber || raw.details?.linkedOrder?.orderNumber || '',
     items,
     totalQty: s.totalQty ?? items.reduce((a, it) => a + (parseFloat(it.qty) || 0), 0),
     lineCount: items.length,
@@ -140,10 +119,35 @@ export default function WholesaleReports() {
       </span>
     </Tooltip>
   );
+  // Delete / Void through the central Delete Management dialog. The server decides: an
+  // unbilled invoice is deleted, a billed one is voided (stock restored, journal reversed).
+  // Either way it leaves this register, and the local cache is purged so it cannot reappear.
+  const dropInvoice = (inv) => {
+    const raw = inv.raw || inv;
+    const keep = (r) => !((raw.backendId && r.backendId === raw.backendId) || (r.invoiceNo && r.invoiceNo === inv.invoiceNo));
+    setInvoicesRaw(prev => prev.filter(keep));
+    writeLS(LS_KEYS.invoices, readLS(LS_KEYS.invoices, []).filter(keep));
+    if (detailInvoice && detailInvoice.invoiceNo === inv.invoiceNo) setDetailInvoice(null);
+    window.dispatchEvent(new Event('optical_stock_updated'));
+  };
+  const deleteButton = (inv) => (
+    <span onClick={(e) => e.stopPropagation()}>
+      <DeleteActionButton
+        docType="wholesale.invoice"
+        id={(inv.raw || inv).backendId}
+        label="Wholesale Invoice"
+        number={inv.invoiceNo}
+        party={inv.customerName}
+        onDone={() => dropInvoice(inv)}
+        onLocalDelete={() => dropInvoice(inv)}
+      />
+    </span>
+  );
   const [customers, setCustomers] = useState([]);
 
   const [activeTab, setActiveTab] = useState('sales-register');
-  const [dateRange, setDateRange] = useState('This Month');
+  const [range, setRange] = useState(() => ({ from: monthStartYmd(), to: todayYmd() }));
+  const rangeLabel = range.from === range.to ? range.from : `${range.from} → ${range.to}`;
   const [payModeFilter, setPayModeFilter] = useState('All');
   const [customerFilter, setCustomerFilter] = useState('All');
   const [search, setSearch] = useState('');
@@ -186,13 +190,11 @@ export default function WholesaleReports() {
 
   // ---- Apply global filters ----
   const invoices = useMemo(() => {
-    const start = rangeStart(dateRange);
     const q = search.trim().toLowerCase();
     return allInvoices.filter(inv => {
-      if (start) {
-        const d = new Date(inv.date);
-        if (isNaN(d) ? false : d < start) return false;
-      }
+      const day = String(inv.date || '').slice(0, 10);
+      if (range.from && day < range.from) return false;
+      if (range.to && day > range.to) return false;
       if (payModeFilter !== 'All' && inv.payMode !== payModeFilter) return false;
       if (customerFilter !== 'All' && inv.customerName !== customerFilter) return false;
       if (q) {
@@ -201,7 +203,7 @@ export default function WholesaleReports() {
       }
       return true;
     });
-  }, [allInvoices, dateRange, payModeFilter, customerFilter, search]);
+  }, [allInvoices, range, payModeFilter, customerFilter, search]);
 
   // ---- KPI roll-up ----
   const kpi = useMemo(() => {
@@ -211,8 +213,11 @@ export default function WholesaleReports() {
     const discount = invoices.reduce((a, i) => a + i.discount, 0);
     const units = invoices.reduce((a, i) => a + i.totalQty, 0);
     const due = invoices.reduce((a, i) => a + i.due, 0);
+    const paid = invoices.reduce((a, i) => a + i.paid, 0);
+    const byMode = {};
+    invoices.forEach(i => { if (i.paid > 0) byMode[i.payMode] = (byMode[i.payMode] || 0) + i.paid; });
     return {
-      revenue, taxable, gst, discount, units, due,
+      revenue, taxable, gst, discount, units, due, paid, byMode,
       count: invoices.length,
       avgTicket: invoices.length ? revenue / invoices.length : 0
     };
@@ -235,10 +240,12 @@ export default function WholesaleReports() {
     invoices.forEach(i => {
       const cur = map.get(i.customerName) || {
         customerName: i.customerName, customerCode: i.customerCode, salesExec: i.salesExec,
-        invoices: 0, qty: 0, taxable: 0, gst: 0, total: 0, due: 0
+        invoices: 0, qty: 0, taxable: 0, gst: 0, total: 0, due: 0, discount: 0, paid: 0
       };
       cur.invoices += 1;
       cur.qty += i.totalQty;
+      cur.discount += i.discount;
+      cur.paid += i.paid;
       cur.taxable += i.taxable;
       cur.gst += i.gst;
       cur.total += i.grandTotal;
@@ -319,14 +326,17 @@ export default function WholesaleReports() {
     let headers = [];
     let rows = [];
     if (activeTab === 'sales-register') {
-      headers = ['Invoice No', 'Date', 'Customer', 'Code', 'Items', 'Qty', 'Taxable', 'Discount', getTaxLabel(), 'Grand Total', 'Paid', 'Due', 'Pay Mode', 'Status'];
-      rows = invoices.map(i => [i.invoiceNo, i.date, i.customerName, i.customerCode, i.lineCount, i.totalQty, i.taxable.toFixed(2), i.discount.toFixed(2), i.gst.toFixed(2), i.grandTotal.toFixed(2), i.paid.toFixed(2), i.due.toFixed(2), i.payMode, i.status]);
+      headers = ['Document', 'Invoice No', 'Linked Order', 'Date', 'Customer', 'Code', 'Items', 'Qty', 'Discount', 'Bill Amount', 'Paid', 'Due', 'Pay Mode', 'Status'];
+      rows = invoices.map(i => ['Invoice', i.invoiceNo, i.linkedOrder, i.date, i.customerName, i.customerCode, i.lineCount, i.totalQty, i.discount.toFixed(2), i.grandTotal.toFixed(2), i.paid.toFixed(2), i.due.toFixed(2), i.payMode, i.status]);
+      rows.push(['Gross Total', `${invoices.length} bills`, '', '', '', '', '', kpi.units, kpi.discount.toFixed(2), kpi.revenue.toFixed(2), kpi.paid.toFixed(2), kpi.due.toFixed(2), '', '']);
     } else if (activeTab === 'customer-summary') {
-      headers = ['Customer', 'Code', 'Sales Exec', 'Invoices', 'Qty', 'Taxable', getTaxLabel(), 'Total', 'Due'];
-      rows = customerSummary.map(c => [c.customerName, c.customerCode, c.salesExec, c.invoices, c.qty, c.taxable.toFixed(2), c.gst.toFixed(2), c.total.toFixed(2), c.due.toFixed(2)]);
+      headers = ['Customer', 'Code', 'Sales Exec', 'Invoices', 'Qty', 'Discount', 'Total Business', 'Paid', 'Due'];
+      rows = customerSummary.map(c => [c.customerName, c.customerCode, c.salesExec, c.invoices, c.qty, c.discount.toFixed(2), c.total.toFixed(2), c.paid.toFixed(2), c.due.toFixed(2)]);
+      rows.push(['Gross Total', '', '', kpi.count, kpi.units, kpi.discount.toFixed(2), kpi.revenue.toFixed(2), kpi.paid.toFixed(2), kpi.due.toFixed(2)]);
     } else if (activeTab === 'product-movement') {
-      headers = ['Code', 'Product', 'Brand', 'Category', 'Qty Sold', 'Gross', getTaxLabel(), 'Total'];
-      rows = productMovement.map(p => [p.code, p.name, p.brand, p.category, p.qty, p.gross.toFixed(2), p.gst.toFixed(2), p.total.toFixed(2)]);
+      headers = ['Code', 'Product', 'Brand', 'Category', 'Qty Sold', 'Sales Value'];
+      rows = productMovement.map(p => [p.code, p.name, p.brand, p.category, p.qty, p.total.toFixed(2)]);
+      rows.push(['Gross Total', '', '', '', productMovement.reduce((a, p) => a + p.qty, 0), productMovement.reduce((a, p) => a + p.total, 0).toFixed(2)]);
     } else if (activeTab === 'gst-summary') {
       headers = isGstSplit() ? ['GST Rate %', 'Taxable Value', 'CGST', 'SGST', 'Total Tax'] : [`${getTaxLabel()} Rate %`, 'Taxable Value', 'Total Tax'];
       rows = gstSummary.map(g => [g.rate, g.taxable.toFixed(2), g.cgst.toFixed(2), g.sgst.toFixed(2), g.total.toFixed(2)]);
@@ -369,7 +379,7 @@ export default function WholesaleReports() {
               Wholesale Reports & Analytics
             </Typography>
             <Typography variant="caption" color="text.secondary" fontWeight={600}>
-              B2B Sales Register, Customer Ledger, Stock Movement, {getTaxLabel()} & Receivables
+              B2B Sales Register, Customer Ledger, Product Movement & Receivables ({getTaxLabel()} in its own tab)
             </Typography>
           </Box>
         </Stack>
@@ -389,6 +399,7 @@ export default function WholesaleReports() {
 
       {/* FILTER TOOLBAR */}
       <Card variant="outlined" sx={{ p: 2, mb: 2.5, borderRadius: 4, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
+        <DateRangeBar from={range.from} to={range.to} onChange={setRange} />
         <Grid container spacing={2} alignItems="center">
           <Grid item xs={12} sm={6} md={4}>
             <TextField
@@ -415,26 +426,17 @@ export default function WholesaleReports() {
               {payModes.map(p => <MenuItem key={p} value={p}>{p === 'All' ? 'All Modes' : p}</MenuItem>)}
             </TextField>
           </Grid>
-          <Grid item xs={12} sm={3} md={3}>
-            <TextField
-              fullWidth select size="small" label="Reporting Period" value={dateRange}
-              onChange={(e) => setDateRange(e.target.value)}
-              InputProps={{ startAdornment: <CalendarIcon color="action" sx={{ mr: 1, fontSize: 18 }} /> }}
-            >
-              {DATE_RANGES.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
-            </TextField>
-          </Grid>
         </Grid>
       </Card>
 
       {/* KPI SCORECARDS */}
       <Grid container spacing={2} sx={{ mb: 2.5 }}>
         {[
-          { label: 'WHOLESALE REVENUE', value: inr0(kpi.revenue), sub: `${kpi.count} invoices`, color: '#2563eb' },
+          { label: 'GROSS TOTAL SALES', value: inr(kpi.revenue), sub: `${kpi.count} invoice(s)`, color: '#2563eb' },
           { label: 'UNITS DISPATCHED', value: kpi.units.toLocaleString('en-IN'), sub: `Avg ticket ${inr0(kpi.avgTicket)}`, color: '#0891b2' },
-          { label: `${getTaxLabel().toUpperCase()} COLLECTED`, value: inr0(kpi.gst), sub: `Taxable ${inr0(kpi.taxable)}`, color: '#d97706' },
-          { label: 'DISCOUNT GIVEN', value: inr0(kpi.discount), sub: 'On wholesale rates', color: '#7c3aed' },
-          { label: 'OUTSTANDING DUE', value: inr0(kpi.due), sub: 'Unpaid on filtered bills', color: '#dc2626' }
+          { label: 'TOTAL PAID', value: inr(kpi.paid), sub: Object.entries(kpi.byMode).map(([m, v]) => `${m} ${inr0(v)}`).join(' · ') || '—', color: '#059669' },
+          { label: 'DISCOUNT GIVEN', value: inr(kpi.discount), sub: 'On wholesale rates', color: '#7c3aed' },
+          { label: 'OUTSTANDING DUE', value: inr(kpi.due), sub: 'Unpaid on filtered bills', color: '#dc2626' }
         ].map((c) => (
           <Grid item xs={12} sm={6} md={2.4} key={c.label}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 0, borderLeft: `4px solid ${c.color}`, bgcolor: '#ffffff', height: '100%' }}>
@@ -451,7 +453,7 @@ export default function WholesaleReports() {
         <Card variant="outlined" sx={{ p: 2, mb: 2.5, borderRadius: 4, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
           <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
             <TrendingUpIcon sx={{ color: 'primary.main', fontSize: 18 }} />
-            <Typography variant="subtitle2" fontWeight={850} color="#0f172a">Revenue Trend ({dateRange})</Typography>
+            <Typography variant="subtitle2" fontWeight={850} color="#0f172a">Revenue Trend ({rangeLabel})</Typography>
           </Stack>
           <Box sx={{ width: '100%', height: 220 }}>
             <ResponsiveContainer>
@@ -497,7 +499,7 @@ export default function WholesaleReports() {
             {activeReport.icon} {activeReport.name}
           </Typography>
           <Typography variant="caption" sx={{ color: '#94a3b8' }}>
-            {dateRange} • {invoices.length} invoice(s) matched
+            {rangeLabel} • {invoices.length} invoice(s) matched
           </Typography>
         </Box>
 
@@ -516,15 +518,14 @@ export default function WholesaleReports() {
               <Table size="small" sx={{ minWidth: 1050 }}>
                 <TableHead sx={{ '& th': { bgcolor: '#f1f5f9', fontWeight: 850, whiteSpace: 'nowrap' } }}>
                   <TableRow>
-                    <TableCell>Invoice No</TableCell>
+                    <TableCell>Document</TableCell>
                     <TableCell>Date</TableCell>
                     <TableCell>Customer</TableCell>
                     <TableCell align="center">Items</TableCell>
                     <TableCell align="center">Qty</TableCell>
-                    <TableCell align="right">Taxable</TableCell>
                     <TableCell align="right">Discount</TableCell>
-                    <TableCell align="right">{getTaxLabel()}</TableCell>
-                    <TableCell align="right">Grand Total</TableCell>
+                    <TableCell align="right">Bill Amount</TableCell>
+                    <TableCell align="right">Paid</TableCell>
                     <TableCell align="right">Due</TableCell>
                     <TableCell>Pay Mode</TableCell>
                     <TableCell align="center">Status</TableCell>
@@ -534,7 +535,11 @@ export default function WholesaleReports() {
                 <TableBody>
                   {invoices.map((i) => (
                     <TableRow key={i.invoiceNo} hover sx={{ cursor: 'pointer' }} onClick={() => setDetailInvoice(i)}>
-                      <TableCell sx={{ fontWeight: 800, color: 'primary.main' }}>{i.invoiceNo}</TableCell>
+                      <TableCell>
+                        <Chip label="Invoice" size="small" color="primary" variant="outlined" sx={{ height: 20, fontWeight: 800, mr: 0.75 }} />
+                        <Typography component="span" variant="body2" sx={{ fontWeight: 800, color: 'primary.main' }}>{i.invoiceNo}</Typography>
+                        {i.linkedOrder && <Typography variant="caption" color="text.secondary" display="block">From order {i.linkedOrder}</Typography>}
+                      </TableCell>
                       <TableCell>{i.date}</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>
                         {i.customerName}
@@ -542,10 +547,9 @@ export default function WholesaleReports() {
                       </TableCell>
                       <TableCell align="center">{i.lineCount}</TableCell>
                       <TableCell align="center">{i.totalQty}</TableCell>
-                      <TableCell align="right">{inr(i.taxable)}</TableCell>
-                      <TableCell align="right" sx={{ color: '#dc2626' }}>−{inr(i.discount)}</TableCell>
-                      <TableCell align="right" sx={{ color: '#b45309' }}>{inr(i.gst)}</TableCell>
+                      <TableCell align="right" sx={{ color: '#7c3aed' }}>{i.discount ? inr(i.discount) : '—'}</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 850, color: 'primary.main' }}>{inr(i.grandTotal)}</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, color: '#059669' }}>{inr(i.paid)}</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700, color: i.due > 0 ? '#dc2626' : '#059669' }}>{inr(i.due)}</TableCell>
                       <TableCell>{i.payMode}</TableCell>
                       <TableCell align="center">
@@ -559,18 +563,18 @@ export default function WholesaleReports() {
                       <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
                         <Tooltip title="Show bill"><IconButton size="small" aria-label={`Show bill ${i.invoiceNo}`} onClick={(e) => { e.stopPropagation(); setDetailInvoice(i); }}><ViewIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>
                         {editButton(i)}
+                        {deleteButton(i)}
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
                 <TableFooter>
-                  <TableRow sx={{ '& td': { fontWeight: 900, color: '#0f172a', borderTop: '2px solid #e2e8f0', fontSize: '0.85rem' } }}>
-                    <TableCell colSpan={4}>TOTAL</TableCell>
+                  <TableRow sx={{ '& td': { fontWeight: 900, color: '#0f172a', bgcolor: '#e2e8f0', borderTop: '2px solid #0f172a', fontSize: '0.9rem' } }}>
+                    <TableCell colSpan={4}>Gross Total — {kpi.count} bill(s)</TableCell>
                     <TableCell align="center">{kpi.units}</TableCell>
-                    <TableCell align="right">{inr(kpi.taxable)}</TableCell>
-                    <TableCell align="right" sx={{ color: '#dc2626' }}>−{inr(kpi.discount)}</TableCell>
-                    <TableCell align="right" sx={{ color: '#b45309' }}>{inr(kpi.gst)}</TableCell>
+                    <TableCell align="right" sx={{ color: '#7c3aed' }}>{inr(kpi.discount)}</TableCell>
                     <TableCell align="right" sx={{ color: 'primary.main' }}>{inr(kpi.revenue)}</TableCell>
+                    <TableCell align="right" sx={{ color: '#059669' }}>{inr(kpi.paid)}</TableCell>
                     <TableCell align="right" sx={{ color: '#dc2626' }}>{inr(kpi.due)}</TableCell>
                     <TableCell colSpan={3} />
                   </TableRow>
@@ -587,9 +591,9 @@ export default function WholesaleReports() {
                     <TableCell>Sales Exec</TableCell>
                     <TableCell align="center">Invoices</TableCell>
                     <TableCell align="center">Qty</TableCell>
-                    <TableCell align="right">Taxable</TableCell>
-                    <TableCell align="right">{getTaxLabel()}</TableCell>
+                    <TableCell align="right">Discount</TableCell>
                     <TableCell align="right">Total Business</TableCell>
+                    <TableCell align="right">Paid</TableCell>
                     <TableCell align="right">Outstanding</TableCell>
                   </TableRow>
                 </TableHead>
@@ -612,9 +616,9 @@ export default function WholesaleReports() {
                       <TableCell>{c.salesExec}</TableCell>
                       <TableCell align="center">{c.invoices}</TableCell>
                       <TableCell align="center">{c.qty}</TableCell>
-                      <TableCell align="right">{inr(c.taxable)}</TableCell>
-                      <TableCell align="right" sx={{ color: '#b45309' }}>{inr(c.gst)}</TableCell>
+                      <TableCell align="right" sx={{ color: '#7c3aed' }}>{c.discount ? inr(c.discount) : '—'}</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 850, color: 'primary.main' }}>{inr(c.total)}</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, color: '#059669' }}>{inr(c.paid)}</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700, color: c.due > 0 ? '#dc2626' : '#059669' }}>{inr(c.due)}</TableCell>
                     </TableRow>
                     {open && (
@@ -646,6 +650,7 @@ export default function WholesaleReports() {
                                   <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
                                     <Tooltip title="Show bill"><IconButton size="small" aria-label={`Show bill ${b.invoiceNo}`} onClick={() => setDetailInvoice(b)}><ViewIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>
                                     {editButton(b)}
+                                    {deleteButton(b)}
                                   </TableCell>
                                 </TableRow>
                               ))}
@@ -658,6 +663,17 @@ export default function WholesaleReports() {
                     );
                   })}
                 </TableBody>
+                <TableFooter>
+                  <TableRow sx={{ '& td': { fontWeight: 900, color: '#0f172a', bgcolor: '#e2e8f0', borderTop: '2px solid #0f172a', fontSize: '0.9rem' } }}>
+                    <TableCell colSpan={2}>Gross Total — {customerSummary.length} customer(s)</TableCell>
+                    <TableCell align="center">{kpi.count}</TableCell>
+                    <TableCell align="center">{kpi.units}</TableCell>
+                    <TableCell align="right" sx={{ color: '#7c3aed' }}>{inr(kpi.discount)}</TableCell>
+                    <TableCell align="right" sx={{ color: 'primary.main' }}>{inr(kpi.revenue)}</TableCell>
+                    <TableCell align="right" sx={{ color: '#059669' }}>{inr(kpi.paid)}</TableCell>
+                    <TableCell align="right" sx={{ color: '#dc2626' }}>{inr(kpi.due)}</TableCell>
+                  </TableRow>
+                </TableFooter>
               </Table>
             )}
 
@@ -671,9 +687,7 @@ export default function WholesaleReports() {
                     <TableCell>Brand</TableCell>
                     <TableCell>Category</TableCell>
                     <TableCell align="center">Qty Sold</TableCell>
-                    <TableCell align="right">Gross</TableCell>
-                    <TableCell align="right">{getTaxLabel()}</TableCell>
-                    <TableCell align="right">Total</TableCell>
+                    <TableCell align="right">Sales Value</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -684,12 +698,17 @@ export default function WholesaleReports() {
                       <TableCell>{p.brand}</TableCell>
                       <TableCell>{p.category}</TableCell>
                       <TableCell align="center" sx={{ fontWeight: 800 }}>{p.qty}</TableCell>
-                      <TableCell align="right">{inr(p.gross)}</TableCell>
-                      <TableCell align="right" sx={{ color: '#b45309' }}>{inr(p.gst)}</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 850, color: 'primary.main' }}>{inr(p.total)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
+                <TableFooter>
+                  <TableRow sx={{ '& td': { fontWeight: 900, color: '#0f172a', bgcolor: '#e2e8f0', borderTop: '2px solid #0f172a', fontSize: '0.9rem' } }}>
+                    <TableCell colSpan={4}>Gross Total — {productMovement.length} product(s)</TableCell>
+                    <TableCell align="center">{productMovement.reduce((a, p) => a + p.qty, 0)}</TableCell>
+                    <TableCell align="right" sx={{ color: 'primary.main' }}>{inr(productMovement.reduce((a, p) => a + p.total, 0))}</TableCell>
+                  </TableRow>
+                </TableFooter>
               </Table>
             )}
 
@@ -768,7 +787,7 @@ export default function WholesaleReports() {
                 </TableBody>
                 <TableFooter>
                   <TableRow sx={{ '& td': { fontWeight: 900, color: '#0f172a', borderTop: '2px solid #e2e8f0', fontSize: '0.85rem' } }}>
-                    <TableCell colSpan={4}>TOTAL RECEIVABLE</TableCell>
+                    <TableCell colSpan={4}>Gross Total Receivable</TableCell>
                     <TableCell align="right" sx={{ color: '#dc2626' }}>{inr(outstanding.reduce((a, o) => a + o.outstanding, 0))}</TableCell>
                     <TableCell colSpan={2} />
                   </TableRow>

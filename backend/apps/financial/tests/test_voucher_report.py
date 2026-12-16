@@ -47,7 +47,9 @@ class VoucherReportTests(APITestCase):
 
     def test_payment_voucher_row(self):
         saved = self.voucher(reference='BILL-77', pay='UPI')
-        self.assertEqual(saved['metadata'], {'reference': 'BILL-77'})
+        self.assertEqual(saved['metadata']['reference'], 'BILL-77')
+        # The (masked) bank the voucher was paid from is kept with it.
+        self.assertEqual([b['code'] for b in saved['metadata']['bank_accounts']], ['1002'])
         data = self.report(voucher='PV')
         row, = data['rows']
         self.assertEqual((row['voucher_no'], row['party'], row['reference'], row['origin']),

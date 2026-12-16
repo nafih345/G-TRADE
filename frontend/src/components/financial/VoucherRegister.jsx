@@ -8,10 +8,11 @@ import {
 } from '@mui/material';
 import {
   ExpandMore as ExpandMoreIcon, ChevronRight as ChevronRightIcon, Undo as ReverseIcon, Refresh as RefreshIcon,
-  CheckCircle as CheckIcon, Delete as DeleteIcon,
+  CheckCircle as CheckIcon,
 } from '@mui/icons-material';
-import { apiError, finDelete, finGet, finPost, inr, sourceLabel } from './financialApi';
+import { apiError, finGet, finPost, inr, sourceLabel } from './financialApi';
 import { ensureEditAccess } from '../../utils/editPermissions';
+import DeleteActionButton from '../common/DeleteActionButton';
 
 const head = { fontWeight: 700 };
 const TYPE_COLORS = { RV: 'success', PV: 'error', CV: 'info', JV: 'secondary' };
@@ -171,10 +172,8 @@ export default function VoucherRegister({ showToast, onChanged, refreshKey }) {
                               onClick={() => act(() => finPost(`journals/${j.id}/post/`), `${j.entry_number} posted.`)}
                               sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem' }}>Post</Button>
                           </Tooltip>
-                          <IconButton size="small" color="error" title="Delete draft"
-                            onClick={() => window.confirm(`Delete draft ${j.entry_number}?`) && act(() => finDelete(`journals/${j.id}/`), 'Draft deleted.')}>
-                            <DeleteIcon fontSize="small" />
-                          </IconButton>
+                          <DeleteActionButton docType="financial.journal" id={j.id} label={`${code} draft`}
+                            number={j.entry_number} party={sourceLabel(j)} title="Delete draft" onDone={load} />
                         </>)}
                         {j.status === 'POSTED' && !j.is_reversal && (
                           <Tooltip title={j.source_module && j.source_module !== 'financial'

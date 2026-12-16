@@ -24,13 +24,22 @@
 //   receipt  {amount, invoiceNumber}
 //   return   {reason, originalInvoice, action}
 //   footer   {notes, terms}  (legacy renderer)
-import { canonicalDocType } from './billFields.js';
+//   prescription {re, le, pd, lens, remarks, source} | null — Sales Orders / Invoices only
+//             (prescriptionBox.js); null = the document prints no Prescription box
+//   patient  {name, id, phone, email, address, age, gender} — clinical prints (Eye Test, Rx)
+//   exam     {fields:{number, date, time, type, examiner, diagnosis, observations, notes,
+//             recommendations, advice, nextReview, complaints}, va, autoRef, retinoscopy,
+//             keratometry, previousGlasses, history:[[label, value]], findings:[[label, value]],
+//             clinical:{diagnosis, advice, nextReview, …}} — read by billing/clinicalBlock.js
+import { canonicalDocType, CLINICAL_FAMILY } from './billFields.js';
+import { reportFromExam } from '../utils/eyeTestReport.js';
 import { getCurrencySymbol } from '../utils/localeFormat.js';
 import { qtyLabel, unitWord } from '../utils/lensUnits.js';
 import { purchaseGroupTotals } from '../utils/purchaseGroups.js';
 import {
   ORDER_PLACED_NOTICE, ORDER_PLACED_STATUS, SALES_RECEIPT_TITLES, isDeliveredDoc, salesDocKind,
 } from '../utils/salesReceipt.js';
+import { prescriptionFromDoc, wantsPrescriptionBox } from './prescriptionBox.js';
 
 // Bill Designer document types that print a retail sales receipt (New Sale / Orders). The lab
 // job slip (ORDER_BILL), wholesale bills and returns keep their own titles.
@@ -128,13 +137,29 @@ export function autoTitle(documentType) {
     PURCHASE_RETURN: 'PURCHASE RETURN / DEBIT NOTE',
     QUOTATION: 'QUOTATION RECEIPT',
     PAYMENT_RECEIPT: 'PAYMENT RECEIPT',
+    LENS_ORDER: 'LENS ORDER CONFIRMATION',
+    ORDER_RX: 'ORDER & PRESCRIPTION',
+    PRESCRIPTION: 'PRESCRIPTION',
+    EYE_TEST_REPORT: 'EYE TEST REPORT',
+    CLINICAL_EXAM: 'CLINICAL EXAMINATION REPORT',
+    EYE_TEST_RX: 'EYE TEST & PRESCRIPTION',
   })[canonicalDocType(documentType)] || 'INVOICE';
 }
 
 const PARTY_LABEL = {
   PURCHASE_BILL: 'Supplier', PURCHASE_RETURN: 'Supplier', PAYMENT_RECEIPT: 'Received From',
   QUOTATION: 'Prepared For', SALES_RETURN: 'Customer',
+  LENS_ORDER: 'Customer', ORDER_RX: 'Customer', PRESCRIPTION: 'Patient',
+  EYE_TEST_REPORT: 'Patient', CLINICAL_EXAM: 'Patient', EYE_TEST_RX: 'Patient',
 };
+
+// Invoice.order_status (backend sales/order_status.py) → the printed label.
+const ORDER_STATUS_LABELS = {
+  DRAFT: 'Draft', ORDER_CONFIRMED: 'Order Confirmed', STOCK_ORDERED: 'Stock Ordered',
+  PARTIALLY_RECEIVED: 'Partially Received', FULLY_RECEIVED: 'Fully Received',
+  READY_FOR_DELIVERY: 'Ready for Delivery', COMPLETED: 'Completed', CANCELLED: 'Cancelled',
+};
+export const orderStatusLabel = (v) => ORDER_STATUS_LABELS[String(v || '').toUpperCase()] || '';
 const partyLabel = (t) => PARTY_LABEL[canonicalDocType(t)] || 'Bill To';
 
 function variantOf(it) {
@@ -171,7 +196,11 @@ function finishParty(party, documentType) {
 function salesLine(it) {
   const qty = numOrNull(it.qty, it.quantity);
   const rate = numOrNull(it.price, it.unit_price, it.rate, it.unitPrice);
-  const discount = numOrNull(it.discount_amount, it.discountAmount, it.disc, it.discount);
+  // A saved line's subtotal is net of its own discount AND its share of the bill-level discount
+  // (bill_discount_share), so the printed Discount carries both and the row adds up.
+  const ownDiscount = numOrNull(it.discount_amount, it.discountAmount, it.disc, it.discount);
+  const billShare = numOrNull(it.bill_discount_share);
+  const discount = ownDiscount !== null && billShare ? Math.round((ownDiscount + billShare) * 100) / 100 : ownDiscount;
   const taxAmount = numOrNull(it.taxAmount, it.tax_amount, it.tax);
   let total = numOrNull(it.total, it.subtotal, it.line_total, it.amount);
   if (total === null && rate !== null && discount === null && taxAmount === null
@@ -274,6 +303,7 @@ function adaptSalesLike(doc, documentType) {
       status: str(doc.document_status, doc.docStatus) || (openOrder ? ORDER_PLACED_STATUS : ''),
       paymentStatus: status,
       fulfillmentStatus: str(doc.fulfillment_status, typeof doc.status === 'string' && !/^(paid|unpaid|partial|draft|cancelled)$/i.test(doc.status) ? doc.status : ''),
+      orderStatus: str(doc.order_status_label, orderStatusLabel(doc.order_status), orderStatusLabel(doc.orderStatus)),
       salesperson: str(doc.salesman, doc.salesperson, doc.doctor, doc.optometrist),
       branch: str(doc.branch_name, typeof doc.branch === 'string' && !/^[0-9a-f-]{36}$/i.test(doc.branch) ? doc.branch : ''),
       preparedBy: str(doc.preparedBy, doc.created_by_name, doc.createdBy),
@@ -607,9 +637,148 @@ function adaptPaymentReceipt(doc, documentType) {
 // A wholesale document (POS shape) has `summary` / `invoiceNo`; a retail one does not.
 const isWholesaleShape = (doc) => !!(doc && (doc.summary || doc.invoiceNo || doc.payMode));
 
+// Prescription / Rx: either a saved CustomerPrescription (Prescription History) or a sales
+// document whose Rx is printed. No line items and no money — only the customer and the Rx.
+function adaptPrescription(doc, documentType) {
+  const isRecord = !!(doc && doc.re && doc.le && (doc.prescription_date || doc.kind));
+  const base = adaptSalesLike(isRecord ? {
+    customer_name: doc.customer_name, customer_code: doc.customer_code, customer_phone: doc.customer_phone,
+    customer_address: doc.customer_address, customer_email: doc.customer_email,
+    invoice_number: doc.invoice_number || '', invoice_date: doc.prescription_date, items: [], notes: '',
+  } : { ...doc, items: [] }, documentType);
+  const rx = isRecord ? doc : (doc.prescription || {});
+  base.document = {
+    ...base.document,
+    title: autoTitle(documentType),
+    date: str(rx.prescription_date, doc.prescription_date, base.document.date),
+    salesperson: str(rx.doctor_name, doc.doctor_name, base.document.salesperson),
+    notes: '',
+    deliveryDate: '',
+    paymentStatus: '',
+    status: '',
+  };
+  base.items = [];
+  Object.keys(base.totals || {}).forEach((k) => { base.totals[k] = null; });
+  prescriptionExtras(base, doc, rx);
+  return base;
+}
+
+// ---------------------------------------------------------------------------
+// Eye examination visits (Eye Test Report, Clinical Examination, Rx, combined)
+// ---------------------------------------------------------------------------
+
+// A saved eye-test visit in any shape reportFromExam reads: a backend EyeExamination row, a
+// Recent Examination Directory snapshot or a Patient History row. Callers mark it `__exam`.
+export const isExamShape = (doc) => !!(doc && (doc.__exam || doc.raw_data || doc.subjectiveRefraction
+  || doc.diagnosisData || doc.sub_sph_od !== undefined));
+
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const pickStr = (...vals) => {
+  const v = vals.find((x) => x !== undefined && x !== null && String(x).trim() !== '' && !/^[-–—]+$/.test(String(x).trim()));
+  return v === undefined ? '' : String(v).trim();
+};
+const CLINICAL_LABEL_KEYS = {
+  'Primary Diagnosis': 'diagnosis', 'ICD Code': 'icd', 'Ocular Assessment': 'assessment',
+  'Clinical Remarks': 'observations', Procedure: 'procedure', Medicine: 'medicine', Advice: 'advice',
+  'Ergonomics Advice': 'ergonomics', 'Lens Recommendation': 'lensRec', 'Frame Recommendation': 'frameRec',
+  'Contact Lens Advice': 'clAdvice', 'Dispensing Remarks': 'dispensing', 'Next Review': 'nextReview',
+  'Follow-up Interval': 'followUp',
+};
+
+/** {patient, exam, prescription} of one visit — that visit's own saved values only. */
+export function examParts(doc = {}) {
+  const r = reportFromExam(doc, doc.__billing || null);
+  const raw = Object.keys(obj(doc.raw_data)).length ? doc.raw_data : doc;
+  const sub = obj(raw.subjectiveRefraction || doc.subjectiveRefraction);
+  const diag = obj(raw.diagnosisData || doc.diagnosisData);
+  const clinical = {};
+  r.clinical.forEach(([label, value]) => { const k = CLINICAL_LABEL_KEYS[label]; if (k) clinical[k] = value; });
+  clinical.notes = pickStr(diag.notes, diag.examNotes, diag.clinicalNotes);
+  const prismOd = pickStr(obj(sub.od).prism, doc.sub_prism_od);
+  const prismOs = pickStr(obj(sub.os).prism, doc.sub_prism_os);
+  const eye = (e, prism, base) => ({ sph: e.sph, cyl: e.cyl, axis: e.axis, add: e.add, va: e.va, nva: e.nearVa, prism, base, pd: '' });
+  const prescription = {
+    re: eye(r.rx.od, prismOd, pickStr(obj(sub.od).base)),
+    le: eye(r.rx.os, prismOs, pickStr(obj(sub.os).base)),
+    pd: r.rx.pd, nearPd: r.rx.nearPd, lens: '',
+    // One prism recorded for both eyes (older form) goes in the remarks rather than being split.
+    remarks: !prismOd && !prismOs && r.rx.prism ? `Prism: ${r.rx.prism}` : '',
+    source: 'EYE_TEST',
+  };
+  const h = r.history;
+  const history = [
+    ['Chief Complaints', h.complaints], ['Duration', h.duration], ['Glasses Usage', h.glassesUsage],
+    ['Medical History', h.medical], ['Ocular History', h.ocular], ['Previous Surgery', h.surgery],
+    ['Current Medication', h.medication], ['Allergies', h.allergies], ['Family History', h.family],
+    ['Contact Lens History', h.contactLens], ['Lifestyle', h.lifestyle], ['Conditions', h.flags], ['Notes', h.notes],
+  ].filter(([, v]) => pickStr(v));
+  const join = (...v) => v.filter((x) => pickStr(x)).join('\n');
+  return {
+    patient: { ...r.patient },
+    exam: {
+      fields: {
+        number: r.visit.testNo, date: r.visit.date, time: r.visit.time, type: r.visit.testType,
+        examiner: r.visit.optometrist, diagnosis: clinical.diagnosis || '', observations: clinical.observations || '',
+        notes: clinical.notes || '', recommendations: join(clinical.lensRec, clinical.frameRec, clinical.clAdvice),
+        advice: join(clinical.advice, clinical.ergonomics), nextReview: clinical.nextReview || '',
+        complaints: h.complaints,
+      },
+      va: r.visualAcuity, autoRef: r.autoRefraction, retinoscopy: r.retinoscopy, keratometry: r.keratometry,
+      previousGlasses: r.previousGlasses, history, findings: r.findings, clinical,
+    },
+    prescription,
+  };
+}
+
+function adaptEyeExam(doc, documentType) {
+  const parts = examParts(doc);
+  const base = adaptSalesLike({ items: [] }, documentType);
+  const p = parts.patient;
+  base.document = {
+    ...base.document,
+    title: autoTitle(documentType), number: parts.exam.fields.number, date: parts.exam.fields.date,
+    salesperson: parts.exam.fields.examiner, branch: pickStr(doc.branch, obj(doc.patientData).branch),
+    notes: '', deliveryDate: '', paymentStatus: '', status: '',
+  };
+  base.party = { ...base.party, label: 'Patient', name: p.name, code: p.id, phone: p.phone, email: p.email, address: p.address };
+  base.customer = base.party;
+  base.items = [];
+  Object.keys(base.totals || {}).forEach((k) => { base.totals[k] = null; });
+  base.patient = p;
+  base.exam = parts.exam;
+  base.prescription = parts.prescription;
+  return base;
+}
+
+// A Prescription print of a saved Rx record / order: the patient and exam fields it carries.
+function prescriptionExtras(model, doc, rx) {
+  const party = model.party || {};
+  model.patient = {
+    name: party.name || '', id: party.code || '', phone: party.phone || '', email: party.email || '',
+    address: party.address || '', age: pickStr(doc.customer_age, doc.age), gender: pickStr(doc.customer_gender, doc.gender),
+  };
+  const nextReview = pickStr(rx.next_review_date, doc.next_review_date);
+  const notes = pickStr(rx.notes, doc.notes && doc.re ? doc.notes : '');
+  const lens = pickStr(rx.lens_type, doc.lens_type);
+  model.exam = {
+    fields: {
+      number: pickStr(rx.test_no, doc.test_no), date: pickStr(rx.prescription_date, doc.prescription_date, model.document?.date),
+      examiner: pickStr(rx.doctor_name, doc.doctor_name, model.document?.salesperson), notes, nextReview,
+      recommendations: lens,
+    },
+    clinical: { notes, nextReview, lensRec: lens },
+  };
+}
+
 const ADAPTERS = {
   SALES_INVOICE: adaptSalesLike,
   ORDER_BILL: adaptSalesLike,
+  LENS_ORDER: adaptSalesLike,
+  ORDER_RX: adaptSalesLike,
+  PRESCRIPTION: adaptPrescription,
+  EYE_TEST_REPORT: adaptEyeExam,
+  CLINICAL_EXAM: adaptEyeExam,
+  EYE_TEST_RX: adaptEyeExam,
   QUOTATION: adaptSalesLike,
   SALES_RETURN: (doc, t) => (isWholesaleShape(doc) ? adaptWholesale(doc, t) : adaptSalesLike(doc, t)),
   PURCHASE_BILL: adaptPurchase,
@@ -620,7 +789,9 @@ const ADAPTERS = {
 
 export function toBillModel(rawDoc, documentType = 'SALES_INVOICE', ctx = {}) {
   const type = canonicalDocType(documentType);
-  const adapter = ADAPTERS[type] || adaptSalesLike;
+  // An eye-test visit printed as a Prescription (the Eye Test's Rx Print) reads the visit itself.
+  const fromExam = CLINICAL_FAMILY.includes(type) && isExamShape(rawDoc);
+  const adapter = fromExam ? adaptEyeExam : (ADAPTERS[type] || adaptSalesLike);
   const model = adapter(rawDoc || {}, type);
   model.company = resolveCompany(ctx);
   // The store's symbol; a rupee left on the profile after the base currency moved off INR is
@@ -633,6 +804,8 @@ export function toBillModel(rawDoc, documentType = 'SALES_INVOICE', ctx = {}) {
   if (ctx.user && !model.document.preparedBy) model.document.preparedBy = ctx.user;
   // A caller may pass an explicit title override (e.g. "PROFORMA INVOICE").
   if (rawDoc && rawDoc.__title) model.document.title = rawDoc.__title;
+  // Sales Orders / Invoices print the Prescription box (blank cells when no Rx is on record).
+  if (!fromExam) model.prescription = wantsPrescriptionBox(type, rawDoc || {}) ? prescriptionFromDoc(rawDoc || {}) : null;
   model.isSample = false;
   return model;
 }

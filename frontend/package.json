@@ -1,7 +1,7 @@
 {
   "name": "nova-erp-frontend",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,6 +17,7 @@
     "test:lens-po": "node --test src/utils/__tests__/lensPurchaseOrders.test.js",
     "test:eye-test": "node --test src/utils/__tests__/eyeTestBill.test.js",
     "test:eye-report": "node --test src/utils/__tests__/eyeTestReport.test.js",
+    "test:eye-test-types": "node --test src/utils/__tests__/eyeTestTypes.test.js",
     "test:cheques": "node --test src/utils/__tests__/cheques.test.js",
     "test:bill-settlement": "node --test src/utils/__tests__/billSettlement.test.js",
     "test:purchase-labels": "node --test src/utils/__tests__/purchaseLabels.test.js",
@@ -30,6 +31,7 @@
     "test:product-modes": "node --test src/utils/__tests__/productModes.test.js",
     "test:local-data-reset": "node --test src/utils/__tests__/localDataReset.test.js",
     "test:module-access": "node --test src/utils/__tests__/moduleAccess.test.js",
+    "test:opening-entries": "node --test src/utils/__tests__/openingEntries.test.js",
     "test:companies": "node --test src/utils/__tests__/companies.test.js",
     "test:write-guard": "node --import ./src/utils/__tests__/viteResolve.mjs --test src/utils/__tests__/apiWriteGuard.test.js",
     "test:network": "node --import ./src/utils/__tests__/viteResolve.mjs --test src/utils/__tests__/networkResilience.test.js",
@@ -44,7 +46,13 @@
     "test:offer-whatsapp": "node --test src/utils/__tests__/offerWhatsApp.test.js",
     "test:eye-test-whatsapp": "node --test src/utils/__tests__/eyeTestWhatsApp.test.js",
     "test:sales-whatsapp": "node --test src/utils/__tests__/salesWhatsApp.test.js",
-    "test:subscription-terms": "node --test src/utils/__tests__/subscriptionTerms.test.js"
+    "test:subscription-terms": "node --test src/utils/__tests__/subscriptionTerms.test.js",
+    "test:professionals": "node --test src/utils/__tests__/professionals.test.js",
+    "test:sales-reports": "node --test src/utils/__tests__/salesReportMath.test.js",
+    "test:spectacle-order": "node --test src/utils/__tests__/spectacleOrder.test.js",
+    "test:order-prints": "node --test src/utils/__tests__/orderPrints.test.js",
+    "test:bank-accounts": "node --test src/utils/__tests__/bankAccounts.test.js",
+    "test:bill-math": "node --test src/utils/__tests__/billMath.test.js"
   },
   "dependencies": {
     "@emotion/react": "^11.11.4",

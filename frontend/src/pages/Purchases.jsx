@@ -34,6 +34,11 @@ import {
 } from '@mui/icons-material';
 
 import axios from 'axios';
+import DeleteActionButton from '../components/common/DeleteActionButton';
+import { confirmDelete, confirmLocalDelete, isServerId } from '../utils/deleteManager';
+import { fetchAllPages } from '../utils/fetchAllPages';
+import { DateRangeBar, GrossTotalRow } from '../components/reports/reportUi';
+import { monthStartYmd, todayYmd } from '../utils/salesReportMath.js';
 import { getMasterSnapshot, loadMaster } from '../utils/masterDataCache';
 import { ensureEditAccess } from '../utils/editPermissions';
 import { formatCurrency, getCurrencySymbol, getTaxRegLabel } from '../utils/localeFormat.js';
@@ -155,6 +160,10 @@ export default function Purchases() {
     } else if (st.convertLensPo) {
       goToConvertLensPO(st.convertLensPo);
       return;
+    } else if (st.openPurchaseEntry) {
+      // Reports → Purchase Register → "Open entry": the saved entry in the entry form (edit gate applies).
+      goToEditPurchaseEntry(st.openPurchaseEntry, st.ref || '');
+      return;
     } else if (st.receiveLensPo) {
       setLensDashFocus({ receivePoId: st.receiveLensPo, search: st.search || '', at: Date.now() });
       setActiveTab('lens');
@@ -176,6 +185,8 @@ export default function Purchases() {
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  // Purchase Order Reports: entries dated inside this range (default: this month).
+  const [entryRange, setEntryRange] = useState(() => ({ from: monthStartYmd(), to: todayYmd() }));
 
   // Modal Dialog States
   const [addSupplierOpen, setAddSupplierOpen] = useState(false);
@@ -434,8 +445,8 @@ export default function Purchases() {
   // Purchase Order Reports = every saved Purchase Entry (PurchaseInvoice)
   const fetchPurchaseEntries = async () => {
     try {
-      const res = await axios.get('/api/purchase/invoices/');
-      const raw = res.data?.results || res.data || [];
+      // Every page: the list is paged at 20, and reading only the first page left the report short.
+      const raw = await fetchAllPages('/api/purchase/invoices/', { pageSize: 200 });
       if (Array.isArray(raw)) {
         setPurchaseEntries(raw.map(inv => ({
           id: inv.id,
@@ -449,6 +460,7 @@ export default function Purchases() {
           itemCount: (inv.items || []).length,
           qty: (inv.items || []).reduce((s, it) => s + (parseFloat(it.quantity) || 0), 0),
           grandTotal: parseFloat(inv.grand_total || 0),
+          discount: parseFloat(inv.discount_amount || 0),
           paidAmount: parseFloat(inv.paid_amount || 0),
           balance: parseFloat(inv.balance_amount || 0),
           paymentMethod: inv.payment_method || 'CASH',
@@ -632,17 +644,15 @@ export default function Purchases() {
   };
 
   // Delete a supplier from the database (or just from the local list for offline-only entries)
+  // Delete Management: the standard confirmation (a supplier with purchase history is refused
+  // there, with the linked documents listed); a supplier only kept in this browser is confirmed
+  // locally and dropped.
   const handleDeleteSupplier = async (s) => {
-    if (!window.confirm(`Delete supplier '${s.name}'? This cannot be undone.`)) return;
-
-    const isLocalOnly = typeof s.id === 'string' && s.id.startsWith('SUP-LOC');
-    if (!isLocalOnly) {
-      try {
-        await axios.delete(`/api/purchase/suppliers/${s.id}/`);
-      } catch (err) {
-        alert("Could not delete this supplier. It may be linked to existing purchase orders or receipts.");
-        return;
-      }
+    if (isServerId(String(s.id))) {
+      const res = await confirmDelete({ docType: 'purchase.supplier', id: s.id, label: 'Supplier', number: s.name });
+      if (!res) return;
+    } else if (!(await confirmLocalDelete({ label: 'Supplier', number: s.name }))) {
+      return;
     }
 
     setSuppliers(prev => prev.filter(x => String(x.id) !== String(s.id)));
@@ -1205,13 +1215,17 @@ export default function Purchases() {
             (p.supplierInvoiceNumber && p.supplierInvoiceNumber.toLowerCase().includes(searchLower)) ||
             (p.supplier && p.supplier.toLowerCase().includes(searchLower));
           const matchesStatus = statusFilter === 'All' || statusLabelOf(p.status) === statusFilter;
-          return matchesSearch && matchesStatus;
+          const inRange = (!entryRange.from || String(p.date || '') >= entryRange.from)
+            && (!entryRange.to || String(p.date || '') <= entryRange.to);
+          return matchesSearch && matchesStatus && inRange;
         });
-
-        const totalValue = purchaseEntries.reduce((sum, p) => sum + (p.grandTotal || 0), 0);
-        const totalOutstanding = purchaseEntries.reduce((sum, p) => sum + (p.balance || 0), 0);
-        const confirmedCount = purchaseEntries.filter(p => p.status === 'CONFIRMED').length;
-        const draftCount = purchaseEntries.filter(p => p.status === 'DRAFT').length;
+        // Totals over what's on screen; a cancelled entry is listed but never totalled.
+        const counted = filteredEntries.filter(p => p.status !== 'CANCELLED');
+        const sumOf = (key) => counted.reduce((sum, p) => sum + (p[key] || 0), 0);
+        const totalValue = sumOf('grandTotal');
+        const totalOutstanding = sumOf('balance');
+        const confirmedCount = filteredEntries.filter(p => p.status === 'CONFIRMED').length;
+        const draftCount = filteredEntries.filter(p => p.status === 'DRAFT').length;
 
         return (
           <Stack spacing={3}>
@@ -1220,8 +1234,8 @@ export default function Purchases() {
               <Grid item xs={12} sm={6} md={3}>
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderLeft: '4px solid #2563eb', bgcolor: '#ffffff' }}>
                   <Typography variant="caption" color="text.secondary" fontWeight={700}>PURCHASE ENTRIES</Typography>
-                  <Typography variant="h4" fontWeight={850} color="primary">{purchaseEntries.length}</Typography>
-                  <Typography variant="caption" color="text.secondary">Total entries recorded</Typography>
+                  <Typography variant="h4" fontWeight={850} color="primary">{filteredEntries.length}</Typography>
+                  <Typography variant="caption" color="text.secondary">In the selected dates</Typography>
                 </Paper>
               </Grid>
               <Grid item xs={12} sm={6} md={3}>
@@ -1249,6 +1263,7 @@ export default function Purchases() {
 
             {/* Toolbar */}
             <Card variant="outlined" sx={{ p: 2, px: 3, borderRadius: 4, backgroundColor: '#ffffff', borderColor: 'divider' }}>
+              <DateRangeBar from={entryRange.from} to={entryRange.to} onChange={setEntryRange} onReload={fetchPurchaseEntries} />
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems="center">
                 <TextField
                   fullWidth
@@ -1288,6 +1303,7 @@ export default function Purchases() {
                       <TableCell sx={{ fontWeight: 700 }}>Supplier</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Purchase Date</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Items</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Discount</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Grand Total</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Paid / Balance</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Payment</TableCell>
@@ -1298,9 +1314,9 @@ export default function Purchases() {
                   <TableBody>
                     {filteredEntries.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={9} align="center" sx={{ py: 8 }}>
+                        <TableCell colSpan={10} align="center" sx={{ py: 8 }}>
                           <Typography variant="body2" color="text.secondary" fontWeight={500}>
-                            {searchQuery ? "No matching purchase entries found." : "No purchase entries recorded yet."}
+                            {searchQuery ? "No matching purchase entries found." : "No purchase entries in the selected dates."}
                           </Typography>
                           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
                             {searchQuery ? "Try refining your search keyword." : "Record a purchase from the Purchase Entry screen and it will appear here."}
@@ -1335,6 +1351,7 @@ export default function Purchases() {
                             <Typography variant="body2" fontWeight={600}>{p.itemCount} item(s)</Typography>
                             <Typography variant="caption" color="text.secondary">Qty: {p.qty}</Typography>
                           </TableCell>
+                          <TableCell>{p.discount ? formatCurrency(p.discount) : '—'}</TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>{formatCurrency(p.grandTotal)}</TableCell>
                           <TableCell>
                             <Typography variant="caption" color="success.main" sx={{ display: 'block', fontWeight: 700 }}>
@@ -1391,10 +1408,26 @@ export default function Purchases() {
                                   <PrintIcon fontSize="small" />
                                 </IconButton>
                               </Tooltip>
+                              <DeleteActionButton
+                                docType="purchase.invoice" id={String(p.id)} label="Purchase Entry"
+                                number={p.invoiceNumber || ''} party={p.supplier || ''}
+                                title={p.status === 'CANCELLED' ? 'Delete (cancelled)' : 'Delete / Void'}
+                                onDone={() => { fetchPurchaseEntries(); window.dispatchEvent(new Event('optical_stock_updated')); }}
+                              />
                             </Stack>
                           </TableCell>
                         </TableRow>
                       ))
+                    )}
+                    {counted.length > 0 && (
+                      <GrossTotalRow labelSpan={3} label={`Gross Total — ${counted.length} entr${counted.length === 1 ? 'y' : 'ies'}`}
+                        cells={[
+                          { align: 'left', value: `Qty ${counted.reduce((s, p) => s + (p.qty || 0), 0)}` },
+                          { align: 'left', value: formatCurrency(sumOf('discount')) },
+                          { align: 'left', value: formatCurrency(totalValue) },
+                          { align: 'left', value: <>Paid {formatCurrency(sumOf('paidAmount'))}<br />Bal {formatCurrency(totalOutstanding)}</> },
+                          '', '', '',
+                        ]} />
                     )}
                   </TableBody>
                 </Table>

@@ -2,7 +2,9 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
 from . import views
-from .banks import bank_accounts_view, bank_master_detail_view, bank_master_list_view
+from .opening_views import OpeningEntryViewSet
+from .banks import (bank_accounts_view, bank_history_view, bank_master_detail_view, bank_master_list_view,
+                    bank_reveal_view)
 
 router = DefaultRouter()
 router.register(r'groups', views.AccountGroupViewSet, basename='account-group')
@@ -13,12 +15,18 @@ router.register(r'ledger', views.LedgerEntryViewSet, basename='ledger-entry')
 router.register(r'integration/mappings', views.AccountMappingViewSet, basename='account-mapping')
 router.register(r'integration/failures', views.PostingFailureViewSet, basename='posting-failure')
 router.register(r'integration/periods', views.FiscalPeriodViewSet, basename='fiscal-period')
+router.register(r'opening-entries', OpeningEntryViewSet, basename='opening-entry')
 router.register(r'integration/audit-log', views.FinancialAuditLogViewSet, basename='financial-audit-log')
 
 urlpatterns = [
     path('bank-accounts/', bank_accounts_view),
     path('banks/', bank_master_list_view),
     path('banks/<uuid:pk>/', bank_master_detail_view),
+    path('banks/<uuid:pk>/reveal/', bank_reveal_view),
+    path('banks/<uuid:pk>/history/', bank_history_view),
+    path('voucher-print/<uuid:pk>/', views.voucher_print_view),
+    path('voucher-print/', views.voucher_print_view),
+    path('voucher-print-settings/', views.voucher_print_settings_view),
     path('reports/trial-balance/', views.trial_balance_view),
     path('reports/profit-loss/', views.profit_loss_view),
     path('reports/profit-loss-statement/', views.profit_loss_statement_view),
@@ -47,6 +55,7 @@ urlpatterns = [
     path('reports/source-breakdown/', views.source_breakdown_view),
     path('statements/', views.statement_view),
     path('statements/options/', views.statement_options_view),
+    path('statements/parties/', views.statement_parties_view),
     path('integration/status/', views.integration_status_view),
     path('integration/catalog/', views.catalog_view),
     path('integration/preview/', views.preview_view),
@@ -60,6 +69,8 @@ urlpatterns = [
     path('settlements/receipt/', views.settlement_receipt_view),
     path('settlements/payment/', views.settlement_payment_view),
     path('settlements/batch/<str:voucher>/', views.settlement_batch_view),
+    path('settlements/supplier-credits/', views.supplier_credits_view),
+    path('settlements/adjust/', views.credit_adjustment_view),
     path('settlements/statement/', views.settlement_statement_view),
     path('settlements/voucher/', views.settlement_voucher_view),
     path('settlements/party-ledger/', views.settlement_party_ledger_view),

@@ -62,8 +62,9 @@ export const todayIso = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-export const searchSourceDocuments = async (kind, search) =>
-  (await axios.get(`${RETURN_KINDS[kind].base}source-documents/`, { params: { search } })).data || [];
+// party: for purchase returns, only that supplier's bills (each with its due and returnable units).
+export const searchSourceDocuments = async (kind, search, party = '') =>
+  (await axios.get(`${RETURN_KINDS[kind].base}source-documents/`, { params: party ? { search, party } : { search } })).data || [];
 
 export const fetchReturnable = async (kind, documentId) =>
   (await axios.get(`${RETURN_KINDS[kind].base}returnable/`, { params: { document: documentId } })).data;

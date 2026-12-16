@@ -3,9 +3,10 @@ import { Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgre
 import { useAuth } from '../../context/AuthContext';
 import { securityApi } from '../../utils/securityApi';
 import { SECURITY_POLICY_EVENT, announceSessionEnded } from '../../utils/sessionGuard';
+import { DEFAULT_TIMEOUT_MINUTES, SESSION_WARN_SECONDS, formatTimeout, idleDecision } from '../../utils/securityFormat';
 
 const ACTIVITY_KEY = 'last_activity_at';      // shared across tabs
-const WARN_SECONDS = 60;
+const WARN_SECONDS = SESSION_WARN_SECONDS;
 const HEARTBEAT_MS = 2 * 60 * 1000;
 const TICK_MS = 5000;
 const EVENTS = ['mousedown', 'keydown', 'wheel', 'touchstart', 'pointermove'];
@@ -16,7 +17,7 @@ const readShared = () => {
 
 /**
  * Inactivity timeout in the browser. The server enforces the same policy on its own (an idle
- * session's token stops working); this side warns a minute ahead, signs out on time, and tells
+ * session's token stops working); this side warns two minutes ahead, signs out on time, and tells
  * the server about real activity on screens that make no API calls (a long form being typed),
  * so the server does not expire a session that is genuinely in use.
  */
@@ -29,7 +30,9 @@ export default function SessionActivityMonitor() {
   const lastShared = useRef(0);
 
   const loadPolicy = useCallback(() => {
-    securityApi.policy().then((p) => setTimeoutMin(p.inactivity_timeout_minutes)).catch(() => {});
+    // If the policy cannot be read, the product default (5 hours) applies; the server enforces the real one.
+    securityApi.policy().then((p) => setTimeoutMin(p.inactivity_timeout_minutes || DEFAULT_TIMEOUT_MINUTES))
+      .catch(() => setTimeoutMin((t) => t || DEFAULT_TIMEOUT_MINUTES));
   }, []);
   useEffect(() => {
     loadPolicy();
@@ -54,25 +57,41 @@ export default function SessionActivityMonitor() {
 
   useEffect(() => {
     if (!timeoutMin) return undefined;
-    const limit = timeoutMin * 60 * 1000;
     const tick = () => {
-      const last = Math.max(lastActivity.current, readShared());
-      const idle = Date.now() - last;
-      if (idle >= limit) {
+      const now = Date.now();
+      const shared = readShared();
+      // The Windows clock was set back: stamps written before the change lie in the future. Restart
+      // the idle count from now and rewrite them, so the timer (and the 5 s write throttle and the
+      // heartbeat) run again instead of waiting until the clock catches up with the old stamps.
+      if (lastActivity.current > now + 60 * 1000 || shared > now + 60 * 1000) {
+        lastActivity.current = Math.min(lastActivity.current, now);
+        lastShared.current = now;
+        lastBeat.current = Math.min(lastBeat.current, now);
+        try { localStorage.setItem(ACTIVITY_KEY, String(now)); } catch { /* ignore */ }
+      }
+      const d = idleDecision({ now, lastLocal: lastActivity.current, lastShared: shared, timeoutMinutes: timeoutMin });
+      if (d.action === 'logout') {
         logout();
-        announceSessionEnded(`You were signed out after ${timeoutMin} minutes of inactivity. Please sign in again.`);
+        announceSessionEnded(`You were signed out after ${formatTimeout(timeoutMin)} of inactivity. Please sign in again.`);
         return;
       }
-      const left = Math.ceil((limit - idle) / 1000);
-      setRemaining(left <= WARN_SECONDS ? left : null);
+      setRemaining(d.action === 'warn' ? d.remaining : null);
       // Activity since the last heartbeat → tell the server (at most every 2 minutes).
-      if (last > lastBeat.current && Date.now() - lastBeat.current >= HEARTBEAT_MS) {
-        lastBeat.current = Date.now();
+      if (d.last > lastBeat.current && now - lastBeat.current >= HEARTBEAT_MS) {
+        lastBeat.current = now;
         securityApi.heartbeat().catch(() => {});
       }
     };
     const id = setInterval(tick, TICK_MS);
-    return () => clearInterval(id);
+    // Back from sleep / hibernate, or the window regains focus: decide at once, not up to 5 s later.
+    const onWake = () => { if (document.visibilityState !== 'hidden') tick(); };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
   }, [timeoutMin, logout]);
 
   const stay = () => {

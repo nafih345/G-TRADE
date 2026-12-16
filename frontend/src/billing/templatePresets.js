@@ -255,6 +255,9 @@ export const DEFAULT_ASSIGNMENTS = {
   PURCHASE_RETURN: 'Compact Invoice',
   QUOTATION: 'Standard Invoice',
   PAYMENT_RECEIPT: 'Compact Invoice',
+  LENS_ORDER: 'Compact Invoice',
+  ORDER_RX: 'Standard Invoice',
+  PRESCRIPTION: 'Compact Invoice',
 };
 
 export function presetForDocType(documentType) {

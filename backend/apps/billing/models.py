@@ -17,6 +17,14 @@ DOCUMENT_TYPES = [
     ('PAYMENT_RECEIPT', 'Payment Receipt'),
     ('SALES_RETURN', 'Sales Return'),
     ('PURCHASE_RETURN', 'Purchase Return'),
+    # Optical order / prescription prints (Sales > Orders, Lens Orders, Customer Prescription History).
+    ('LENS_ORDER', 'Lens Order Confirmation'),
+    ('ORDER_RX', 'Order + Prescription (Combined)'),
+    ('PRESCRIPTION', 'Prescription / Rx Report'),
+    # Eye Test prints (Eye Test screen, Recent Examination Directory, Patient History).
+    ('EYE_TEST_REPORT', 'Eye Test Report'),
+    ('CLINICAL_EXAM', 'Clinical Examination Report'),
+    ('EYE_TEST_RX', 'Combined Eye Test + Rx'),
 ]
 DOCUMENT_TYPE_KEYS = [k for k, _ in DOCUMENT_TYPES]
 # Older slugs still sent by callers -> the type they now mean. RETURN_BILL became

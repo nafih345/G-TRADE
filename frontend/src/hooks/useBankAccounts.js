@@ -42,7 +42,17 @@ export default function useBankAccounts() {
 
   const reload = useCallback(() => load(true), []);
 
-  return { banks, loading, addBank, reload };
+  // A bank saved from the Add / Edit Bank Account form: show it in every picker on screen now.
+  // Inactive banks drop out of the pickers.
+  const upsert = useCallback((row) => {
+    if (!row?.id) return;
+    const rest = (cache || []).filter((b) => b.id !== row.id);
+    publish(row.status === 'Inactive' ? rest : [...rest, row]);
+    load(true); // defaults (is_default_bank...) may have moved to / from other banks
+  }, []);
+
+  return { banks, loading, addBank, reload, upsert };
 }
 
 export const bankName = (banks, id) => (banks.find((b) => b.id === id) || {}).name || '';
+export const bankById = (banks, id) => banks.find((b) => b.id === id) || null;

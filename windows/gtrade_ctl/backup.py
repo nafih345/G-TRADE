@@ -67,8 +67,13 @@ class _Lock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self.path.exists() and time.time() - self.path.stat().st_mtime > self.stale:
-            self.path.unlink()
+        if self.path.exists() and (time.time() - self.path.stat().st_mtime > self.stale or self._holder_gone()):
+            # Left behind by a process that is gone (killed by a Windows shutdown, power cut): the
+            # backup it was writing was a temp file / work folder, never a finished backup.
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
         try:
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
@@ -82,6 +87,44 @@ class _Lock:
             self.path.unlink()
         except OSError:
             pass
+
+    def _holder_gone(self) -> bool:
+        """True only when the PID written in the lock certainly no longer runs. A process we may not
+        open (another account's: SYSTEM task vs. the service) counts as running."""
+        try:
+            pid = int(self.path.read_text(encoding='ascii').strip() or 0)
+        except (OSError, ValueError):
+            return False
+        if pid <= 0 or pid == os.getpid():
+            return False
+        return not _pid_running(pid)
+
+
+def _pid_running(pid: int) -> bool:
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE, ERROR_INVALID_PARAMETER = 0x1000, 259, 87
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ctypes.get_last_error() != ERROR_INVALID_PARAMETER  # 87 = no such process
+    try:
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+            return True
+        return code.value == STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
 
 
 def _applied_migrations(pg, user, password, db) -> dict:

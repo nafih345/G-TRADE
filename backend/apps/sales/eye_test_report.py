@@ -92,6 +92,9 @@ def build_billing_reference(exam):
         'fee': {
             'status': status,
             'is_free_test': bool(exam.is_free_test),
+            # The Eye Test Master picks with the price each was billed at (the visit's snapshot).
+            'test_types': list(exam.test_types or []),
+            'test_types_total': _money(exam.test_types_total),
             'procedure_charge': _money(exam.procedure_charge),
             'medicine_charge': _money(exam.medicine_charge),
             'medical_aid_charge': _money(exam.medical_aid_charge),

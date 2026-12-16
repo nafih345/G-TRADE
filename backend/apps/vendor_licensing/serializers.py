@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from . import tokens
 from .models import ClientLicense, LicenseAuditEvent, LicensedClient, LicensePlan
-from .service import LicenceError, clean_plan_modules
+from .service import LicenceError, clean_features, clean_plan_modules, tier_keys
 
 LIMIT_FIELDS = (('max_clients', 0), ('max_companies', 1), ('max_branches', 1), ('max_users', 1))
 
@@ -21,20 +21,47 @@ class PlanSerializer(serializers.ModelSerializer):
     max_users = serializers.IntegerField(allow_null=True, min_value=1, max_value=100000)
     modules = serializers.ListField(child=serializers.CharField(), allow_empty=False)
     settings_features = serializers.ListField(child=serializers.CharField(), allow_null=True, required=False)
-    duration = serializers.IntegerField(min_value=1, max_value=60, required=False, default=1)
+    duration = serializers.IntegerField(min_value=0, max_value=60, required=False, default=1)
+    duration_days = serializers.IntegerField(min_value=0, max_value=365, required=False, default=0)
     grace_days = serializers.IntegerField(min_value=0, max_value=90, required=False, default=7)
     price = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0'))
+    tier = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    tax_label = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    tax_percent = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal('0'),
+                                           max_value=Decimal('100'), required=False, default=Decimal('0'))
+    tax_inclusive = serializers.BooleanField(required=False, default=False)
+    # Optional on create (older consoles do not send them): unset = the model default.
+    max_branches_per_company = serializers.IntegerField(allow_null=True, min_value=1, max_value=100000, required=False)
+    max_installations = serializers.IntegerField(allow_null=True, min_value=1, max_value=100000, required=False)
+    storage_gb = serializers.IntegerField(allow_null=True, min_value=1, max_value=1000000, required=False)
+    host_requirements = serializers.CharField(max_length=2000, required=False, allow_blank=True, default='')
+    features = serializers.DictField(child=serializers.BooleanField(), required=False, default=dict)
+    trial_days = serializers.IntegerField(min_value=0, max_value=365, required=False, default=0)
     licence_count = serializers.SerializerMethodField()
+    period = serializers.SerializerMethodField()
 
     class Meta:
         model = LicensePlan
-        fields = ('id', 'code', 'name', 'description', 'edition', 'billing_cycle', 'duration', 'price', 'currency',
-                  'max_clients', 'max_companies', 'max_branches', 'max_users', 'modules', 'settings_features',
-                  'grace_days', 'is_active', 'created_at', 'updated_at', 'created_by', 'updated_by', 'licence_count')
+        fields = ('id', 'code', 'name', 'description', 'edition', 'billing_cycle', 'duration', 'duration_days', 'period',
+                  'tier', 'price', 'currency', 'tax_label', 'tax_percent', 'tax_inclusive',
+                  'max_clients', 'max_companies', 'max_branches', 'max_branches_per_company', 'max_users',
+                  'max_installations', 'storage_gb', 'host_requirements', 'modules', 'settings_features', 'features',
+                  'trial_days', 'grace_days', 'is_active', 'created_at', 'updated_at', 'created_by', 'updated_by',
+                  'licence_count')
         read_only_fields = ('id', 'is_active', 'created_at', 'updated_at', 'created_by', 'updated_by')
 
     def get_licence_count(self, obj):
         return getattr(obj, 'licence_count', None)
+
+    def get_period(self, obj):
+        from .service import period_text
+        return period_text(obj.billing_cycle, obj.duration, obj.duration_days)
+
+    def validate_tier(self, value):
+        value = (value or '').strip().upper()
+        if value and value not in tier_keys():
+            raise serializers.ValidationError(f'Choose one of {", ".join(tier_keys())}.')
+        return value
 
     def validate_currency(self, value):
         value = (value or '').strip().upper()
@@ -53,7 +80,8 @@ class PlanSerializer(serializers.ModelSerializer):
         if inst is not None and ('edition' in attrs and attrs['edition'] != inst.edition) and inst.licences.exists():
             raise serializers.ValidationError({'edition': 'Licences were issued on this plan; its edition cannot change.'})
         merged = {f: attrs.get(f, getattr(inst, f, None)) for f in ('modules', 'settings_features', 'name', 'code',
-                                                                     'edition', 'billing_cycle')}
+                                                                     'edition', 'billing_cycle', 'duration',
+                                                                     'duration_days', 'price', 'features')}
         try:
             attrs['modules'], attrs['settings_features'] = clean_plan_modules(merged['modules'],
                                                                               merged['settings_features'])
@@ -69,8 +97,23 @@ class PlanSerializer(serializers.ModelSerializer):
             if clash.exists():
                 raise serializers.ValidationError({'code': f'A plan with the code "{code}" already exists.'})
             attrs['code'] = code
-        if merged['billing_cycle'] == tokens.LIFETIME:
-            attrs['duration'] = 1
+        cycle = merged['billing_cycle']
+        duration, days = int(merged['duration'] or 0), int(merged['duration_days'] or 0)
+        if cycle == tokens.LIFETIME:
+            attrs['duration'], attrs['duration_days'] = 1, 0
+        elif cycle in (tokens.MONTHLY, tokens.YEARLY):
+            if duration < 1:
+                raise serializers.ValidationError({'duration': 'Between 1 and 60.'})
+            attrs['duration_days'] = 0
+        elif cycle == tokens.CUSTOM and duration + days < 1:
+            raise serializers.ValidationError({'duration': 'A custom duration needs months and / or days.'})
+        if cycle == tokens.FREE and Decimal(str(merged['price'] or 0)) != 0:
+            raise serializers.ValidationError({'price': 'A Free plan costs 0.'})
+        if 'features' in attrs or 'modules' in attrs:
+            try:
+                attrs['features'] = clean_features(merged['features'] or {}, attrs['modules'])
+            except LicenceError as exc:
+                raise serializers.ValidationError({'features': exc.message})
         if merged['edition'] == tokens.CLOUD and 'max_clients' in attrs:
             attrs['max_clients'] = None  # client counts apply to the Windows Local Super Admin only
         return attrs
@@ -81,8 +124,8 @@ class ClientSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = LicensedClient
-        fields = ('id', 'client_code', 'name', 'owner_name', 'email', 'phone', 'country', 'address', 'edition',
-                  'tenant_id', 'created_at', 'licence_count')
+        fields = ('id', 'client_code', 'name', 'owner_name', 'contact_person', 'email', 'phone', 'country', 'address',
+                  'gstin', 'edition', 'tenant_id', 'source_tenant_id', 'created_at', 'licence_count')
 
     def get_licence_count(self, obj):
         return getattr(obj, 'licence_count', None)
@@ -99,6 +142,8 @@ def subscription_label(cycle: str, duration) -> str:
         return 'Lifetime'
     if cycle == tokens.MONTHLY:
         return {1: 'Monthly', 3: 'Quarterly', 6: 'Half-Yearly', 12: 'Yearly'}.get(n, f'{n} months')
+    if cycle in tokens.PERIOD_CYCLES:
+        return 'Free' if cycle == tokens.FREE else 'Custom'
     return 'Yearly' if n == 1 else f'{n} years'
 
 
@@ -128,13 +173,37 @@ class LicenceSerializer(serializers.ModelSerializer):
                   'lifetime', 'status', 'status_reason', 'effective_status', 'activation_status', 'install_id',
                   'hardware_bound', 'activated_at', 'last_checkin_at', 'revision', 'key_masked', 'key_id',
                   'development_key', 'issued_at', 'days_left', 'limits', 'modules', 'settings_features', 'grace_days',
-                  'revoked_at', 'created_at', 'created_by', 'renewal_status', 'key_available', 'subscription')
+                  'revoked_at', 'created_at', 'created_by', 'renewal_status', 'key_available', 'subscription',
+                  'duration_days', 'period', 'features', 'is_trial', 'payment_status', 'install_name', 'install_device',
+                  'installed_on', 'installation_count', 'installation_limit', 'in_grace')
 
     tier = serializers.SerializerMethodField()
     custom_terms = serializers.SerializerMethodField()
     renewal_status = serializers.SerializerMethodField()
     key_available = serializers.SerializerMethodField()
     subscription = serializers.SerializerMethodField()
+
+    period = serializers.SerializerMethodField()
+    installation_count = serializers.SerializerMethodField()
+    installation_limit = serializers.SerializerMethodField()
+    in_grace = serializers.SerializerMethodField()
+
+    def get_period(self, obj):
+        from .service import period_text
+        return period_text(obj.billing_cycle, obj.duration, obj.duration_days)
+
+    def get_installation_count(self, obj):
+        from .subscriptions import installation_count
+        return installation_count(obj) if obj.edition == tokens.WINDOWS_LOCAL else None
+
+    def get_installation_limit(self, obj):
+        return obj.installation_limit() if obj.edition == tokens.WINDOWS_LOCAL else None
+
+    def get_in_grace(self, obj):
+        if obj.status != tokens.ACTIVE or not obj.expires_on:
+            return False
+        late = (timezone.localdate() - obj.expires_on).days
+        return 0 < late <= (obj.grace_days or 0)
 
     def get_renewal_status(self, obj):
         from .service import renewal_status
@@ -155,7 +224,7 @@ class LicenceSerializer(serializers.ModelSerializer):
     def get_client(self, obj):
         c = obj.client
         return {'id': str(c.pk), 'client_code': c.client_code, 'name': c.name, 'edition': c.edition,
-                'tenant_id': c.tenant_id, 'email': c.email, 'phone': c.phone}
+                'tenant_id': c.tenant_id, 'email': c.email, 'phone': c.phone, 'owner_name': c.owner_name}
 
     def get_plan(self, obj):
         snap = obj.plan_snapshot or {}
@@ -198,6 +267,8 @@ class NewClientSerializer(serializers.Serializer):
     phone = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
     country = serializers.CharField(max_length=2, required=False, allow_blank=True, default='')
     address = serializers.CharField(max_length=1000, required=False, allow_blank=True, default='')
+    contact_person = serializers.CharField(max_length=150, required=False, allow_blank=True, default='')
+    gstin = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
 
 
 class TermsSerializer(serializers.Serializer):
@@ -208,6 +279,7 @@ class TermsSerializer(serializers.Serializer):
     modules = serializers.ListField(child=serializers.CharField(), required=False)
     settings_features = serializers.ListField(child=serializers.CharField(), required=False, allow_null=True)
     tier = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    features = serializers.DictField(child=serializers.BooleanField(), required=False)
 
 
 class LicenceCreateSerializer(serializers.Serializer):

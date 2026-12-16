@@ -11,6 +11,7 @@
 //    corrected from their source document.
 //  - Add Transaction: a missing receipt / payment / transfer, posted as an RV / PV / CV voucher.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Alert, Autocomplete, Box, Button, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, Grid, IconButton, InputAdornment, LinearProgress, Link, MenuItem, Paper, Stack, Switch, Table,
@@ -401,8 +402,11 @@ export default function TransactionReport() {
   const { accounts } = useVoucherMasters();
 
   const [options, setOptions] = useState({ accounts: [], modes: [], kinds: [] });
-  const [draft, setDraft] = useState(defaultFilters);
-  const [applied, setApplied] = useState(defaultFilters);
+  // ?account=<id> (Bank Master › View Transactions) opens on that one bank.
+  const [searchParams] = useSearchParams();
+  const startFilters = () => ({ ...defaultFilters(), account: searchParams.get('account') || '' });
+  const [draft, setDraft] = useState(startFilters);
+  const [applied, setApplied] = useState(startFilters);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(100);
   const [data, setData] = useState(null);

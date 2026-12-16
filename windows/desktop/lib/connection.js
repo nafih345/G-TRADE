@@ -91,10 +91,18 @@ function probeServerCa(serverUrl, timeoutMs = 6000) {
 
 /** GET a JSON endpoint over TLS that trusts ONLY the pinned CA. */
 function pinnedGetJson(serverUrl, caPem, pathName, timeoutMs = 8000) {
+  return pinnedRequestJson(serverUrl, caPem, 'GET', pathName, undefined, timeoutMs);
+}
+
+/** Any method, optional JSON body; same pinned-CA TLS as pinnedGetJson. */
+function pinnedRequestJson(serverUrl, caPem, method, pathName, body, timeoutMs = 8000) {
   const { host, port } = sec.normalizeServerUrl(serverUrl);
+  const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
+  const headers = { Accept: 'application/json', 'User-Agent': 'G-TRADE-Desktop' };
+  if (payload) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': payload.length });
   return new Promise((resolve, reject) => {
-    const req = https.request({ host, port, path: pathName, method: 'GET', ca: caPem, timeout: timeoutMs,
-      servername: /^[0-9.:]+$/.test(host) ? undefined : host, headers: { Accept: 'application/json', 'User-Agent': 'G-TRADE-Desktop' },
+    const req = https.request({ host, port, path: pathName, method, ca: caPem, timeout: timeoutMs,
+      servername: /^[0-9.:]+$/.test(host) ? undefined : host, headers,
       agent: false }, (res) => {
       let body = '';
       res.setEncoding('utf8');
@@ -105,7 +113,7 @@ function pinnedGetJson(serverUrl, caPem, pathName, timeoutMs = 8000) {
     });
     req.on('timeout', () => req.destroy(new Error('timed out')));
     req.on('error', reject);
-    req.end();
+    req.end(payload || undefined);
   });
 }
 
@@ -131,4 +139,4 @@ async function checkServer(conn, appVersion) {
 const NOT_LOCAL_SERVER = `Not a ${PRODUCT_NAME} local server`;
 
 module.exports = { MACHINE_CONFIG, NOT_LOCAL_SERVER, loadConnection, saveUserConnection, validateConnection, probeServerCa,
-  pinnedGetJson, checkServer, derToPem, writeJsonAtomic, readJson };
+  pinnedGetJson, pinnedRequestJson, checkServer, derToPem, writeJsonAtomic, readJson };

@@ -9,8 +9,11 @@ Payload v2 (fields read by the customer side, apps/licensing/state.py + service.
     v, product, lic_id, rev, key_id, issued_at
     client {id, name}, customer {name}            client identity (customer = legacy display field)
     edition  WINDOWS_LOCAL | CLOUD
-    plan {code, name, cycle, duration}            cycle MONTHLY (duration 1/3/6 = monthly / quarterly /
-                                                  half-yearly) | YEARLY | LIFETIME
+    plan {code, name, cycle, duration[, days]}    cycle MONTHLY (duration 1/3/6 = monthly / quarterly /
+                                                  half-yearly) | YEARLY | LIFETIME | FREE | CUSTOM
+                                                  (FREE / CUSTOM: `duration` months + `days`; the Windows
+                                                  side never reads the cycle for any decision: expiry is
+                                                  `valid_until`, so new cycles need no Local update)
     type     subscription | perpetual             legacy, derived from lifetime
     lifetime, starts_on, expires_on, valid_until  valid_until = end of the expiry day (null = lifetime)
     limits {clients, companies, branches_total, branches_per_company, users}, unlimited [...]
@@ -23,6 +26,10 @@ Payload v2 (fields read by the customer side, apps/licensing/state.py + service.
     install_id, fp {v, hashes, tolerance}         installation (and optionally machine) binding
     tenant_id                                     cloud edition: the client's workspace
     grace_days, checkin_days, updates_until, activation_id   legacy-compatible fields
+    features {key: bool}, trial                   vendor-side subscription facts (feature switches such as
+                                                  wholesale_order_status; trial flag). Signed so a later
+                                                  Windows release can enforce them; today's Windows
+                                                  verifier ignores unknown keys.
 """
 
 from __future__ import annotations
@@ -36,7 +43,12 @@ TOKEN_VERSION = 2
 CLOUD, WINDOWS_LOCAL = 'CLOUD', 'WINDOWS_LOCAL'
 EDITIONS = ((WINDOWS_LOCAL, 'Windows Local Edition'), (CLOUD, 'Cloud Edition'))
 MONTHLY, YEARLY, LIFETIME = 'MONTHLY', 'YEARLY', 'LIFETIME'
-CYCLES = ((MONTHLY, 'Monthly subscription'), (YEARLY, 'Yearly subscription'), (LIFETIME, 'Lifetime licence'))
+# FREE: a no-charge plan with its own period (`duration` months + `duration_days` days) or no expiry
+# at all (both 0). CUSTOM: any period of months + days (e.g. 45 days, 2 months 15 days).
+FREE, CUSTOM = 'FREE', 'CUSTOM'
+CYCLES = ((MONTHLY, 'Monthly subscription'), (YEARLY, 'Yearly subscription'), (LIFETIME, 'Lifetime licence'),
+          (FREE, 'Free'), (CUSTOM, 'Custom duration'))
+PERIOD_CYCLES = (FREE, CUSTOM)  # period = months + days
 ACTIVE, SUSPENDED, REVOKED = 'ACTIVE', 'SUSPENDED', 'REVOKED'
 
 # Plan limit name -> licence limit key (the keys apps/licensing/enforcement.py already enforces).
@@ -60,25 +72,43 @@ def add_months(day: dt.date, months: int) -> dt.date:
 
 
 def _months(cycle: str, duration: int | None) -> int:
+    if cycle in PERIOD_CYCLES:
+        return max(0, int(duration or 0))
     n = max(1, int(duration or 1))
     return n if cycle == MONTHLY else 12 * n
 
 
-def compute_expiry(cycle: str, duration: int | None, starts_on: dt.date) -> dt.date | None:
+def no_expiry(cycle: str, duration: int | None, days: int | None = 0) -> bool:
+    """Lifetime, or a Free plan configured without a period (0 months and 0 days)."""
+    if cycle == LIFETIME:
+        return True
+    return cycle == FREE and not int(duration or 0) and not int(days or 0)
+
+
+def compute_expiry(cycle: str, duration: int | None, starts_on: dt.date, days: int | None = 0) -> dt.date | None:
     """Expiry date (the customer can use the application until the end of that day). Monthly =
     `duration` calendar months, yearly = `duration` years, lifetime = None. A monthly licence
     starting 19 Nov 2026 expires on 19 Dec 2026; quarterly on 19 Feb 2027; half-yearly on
-    19 May 2027; yearly on 19 Nov 2027 (a 31st becomes the month's last day)."""
-    if cycle == LIFETIME:
+    19 May 2027; yearly on 19 Nov 2027 (a 31st becomes the month's last day). Free / Custom =
+    `duration` calendar months plus `days` days (Free with neither = no expiry)."""
+    if no_expiry(cycle, duration, days):
         return None
-    return add_months(starts_on, _months(cycle, duration))
+    end = add_months(starts_on, _months(cycle, duration))
+    if cycle in PERIOD_CYCLES:
+        end += dt.timedelta(days=max(0, int(days or 0)))
+    return end
 
 
-def extend_expiry(cycle: str, duration: int | None, current: dt.date | None, today: dt.date, periods: int = 1) -> dt.date:
+def extend_expiry(cycle: str, duration: int | None, current: dt.date | None, today: dt.date, periods: int = 1,
+                  days: int | None = 0) -> dt.date:
     """Renewal: `periods` plan periods added to the current expiry date, or to today when the
     licence has already lapsed (the lapsed days are not charged twice)."""
     base = current if current and current >= today else today
-    return add_months(base, _months(cycle, duration) * max(1, int(periods)))
+    periods = max(1, int(periods))
+    end = add_months(base, _months(cycle, duration) * periods)
+    if cycle in PERIOD_CYCLES:
+        end += dt.timedelta(days=max(0, int(days or 0)) * periods)
+    return end
 
 
 def valid_until(expires_on: dt.date | None) -> str | None:
@@ -103,7 +133,8 @@ def build_payload(*, lic_id: str, rev: int, issued_at: dt.datetime, client_id: s
                   starts_on: dt.date, expires_on: dt.date | None, limits: dict, modules: list,
                   settings_features: list | None, status: str = ACTIVE, status_reason: str = '',
                   install_id: str = '', fp_hashes: dict | None = None, grace_days: int = 7,
-                  tenant_id: int | None = None, role: str = '', tier: str = '') -> dict:
+                  tenant_id: int | None = None, role: str = '', tier: str = '', days: int | None = 0,
+                  features: dict | None = None, trial: bool = False) -> dict:
     lic_limits, unlimited = licence_limits(limits)
     lifetime = cycle == LIFETIME or expires_on is None
     if edition == CLOUD:
@@ -115,7 +146,8 @@ def build_payload(*, lic_id: str, rev: int, issued_at: dt.datetime, client_id: s
         'issued_at': issued_at.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat(),
         'client': {'id': client_id, 'name': client_name}, 'customer': {'name': client_name},
         'edition': edition,
-        'plan': {'code': plan_code, 'name': plan_name, 'cycle': cycle, 'duration': None if lifetime else duration},
+        'plan': {'code': plan_code, 'name': plan_name, 'cycle': cycle, 'duration': None if lifetime else duration,
+                 **({'days': int(days)} if days and not lifetime else {})},
         'type': 'perpetual' if lifetime else 'subscription', 'lifetime': lifetime,
         'starts_on': starts_on.isoformat(), 'expires_on': expires_on.isoformat() if expires_on else None,
         'valid_until': None if lifetime else valid_until(expires_on),
@@ -130,6 +162,10 @@ def build_payload(*, lic_id: str, rev: int, issued_at: dt.datetime, client_id: s
         payload['fp'] = {'v': 1, 'hashes': dict(fp_hashes), 'tolerance': 2}
     if tenant_id is not None:
         payload['tenant_id'] = tenant_id
+    if features:
+        payload['features'] = {str(k): bool(v) for k, v in features.items()}
+    if trial:
+        payload['trial'] = True
     if tier:
         payload['tier'] = tier
     if role:

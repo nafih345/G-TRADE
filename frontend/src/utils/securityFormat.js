@@ -1,6 +1,38 @@
 // Pure helpers for Settings → System Security & Backup (no imports, so `node --test` can load them).
 
-export const TIMEOUT_OPTIONS = [5, 15, 30, 60, 120];
+export const TIMEOUT_OPTIONS = [5, 15, 30, 60, 120, 180, 240, 300, 480];
+// The product default since 1.0.4 (Local and Cloud): 5 hours. The server enforces it; see apps/security/policy.py.
+export const DEFAULT_TIMEOUT_MINUTES = 300;
+// How long before the automatic sign-out the "Are you still there?" warning appears.
+export const SESSION_WARN_SECONDS = 120;
+
+/** 300 → "5 hours", 90 → "1 hour 30 minutes", 15 → "15 minutes". */
+export function formatTimeout(minutes) {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  const part = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  if (!h) return part(rest, 'minute');
+  return rest ? `${part(h, 'hour')} ${part(rest, 'minute')}` : part(h, 'hour');
+}
+
+/**
+ * One tick of the browser inactivity timer (components/security/SessionActivityMonitor.jsx).
+ * `lastLocal` is this tab's last activity, `lastShared` the newest activity of any tab (localStorage),
+ * both epoch ms. A timestamp in the future (the Windows clock was set back, or another tab wrote it
+ * before a clock change) counts as activity "now" instead of freezing the timer; after sleep or
+ * hibernate the wall clock has moved on, so an idle period that crossed the limit signs out at once
+ * (the server would refuse the token anyway). Returns { action: 'ok' | 'warn' | 'logout', remaining }.
+ */
+export function idleDecision({ now, lastLocal, lastShared, timeoutMinutes, warnSeconds = SESSION_WARN_SECONDS }) {
+  const limit = Math.max(1, Number(timeoutMinutes) || DEFAULT_TIMEOUT_MINUTES) * 60 * 1000;
+  let last = Math.max(Number(lastLocal) || 0, Number(lastShared) || 0);
+  if (last > now + 60 * 1000) last = now;
+  const idle = now - last;
+  if (idle >= limit) return { action: 'logout', remaining: 0, last };
+  const remaining = Math.ceil((limit - idle) / 1000);
+  return { action: remaining <= warnSeconds ? 'warn' : 'ok', remaining, last };
+}
 export const LOCKOUT_OPTIONS = [5, 15, 30, 60];
 export const RETENTION_PRESETS = [7, 15, 30, 60];
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];

@@ -12,7 +12,7 @@ import {
   Refresh as ResetIcon
 } from '@mui/icons-material';
 
-export default function Step1PatientInfo({ patientData, setPatientData, onOpenSearchModal, doctorsList = [] }) {
+export default function Step1PatientInfo({ patientData, setPatientData, onOpenSearchModal, doctorsList = [], doctorGroups = {} }) {
   const { activeBranch } = useBranch();
   const handleChange = (field, value) => {
     setPatientData(prev => ({ ...prev, [field]: value }));
@@ -176,6 +176,7 @@ export default function Step1PatientInfo({ patientData, setPatientData, onOpenSe
           <Autocomplete
             freeSolo
             options={doctorsList}
+            groupBy={(option) => doctorGroups[option] || 'Other'}
             value={patientData.assignedOptometrist || ''}
             onInputChange={(event, newValue) => handleChange('assignedOptometrist', newValue || '')}
             onChange={(event, newValue) => handleChange('assignedOptometrist', newValue || '')}
@@ -183,8 +184,8 @@ export default function Step1PatientInfo({ patientData, setPatientData, onOpenSe
               <TextField
                 {...params}
                 fullWidth
-                label="Attending Optometrist"
-                placeholder="Type or Select Doctor..."
+                label="Attending Optometrist / Doctor"
+                placeholder="Type or Select Optometrist / Doctor..."
                 size="small"
               />
             )}

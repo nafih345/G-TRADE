@@ -73,7 +73,7 @@ class ValidationTests(SimpleTestCase):
     def test_legacy_config_passes_through(self):
         legacy = {'sections': [{'id': 'company', 'visible': True, 'config': {}}]}
         self.assertEqual(validate_config(legacy), legacy)
-        self.assertEqual(len(compatible_document_types(legacy)), 8)
+        self.assertEqual(len(compatible_document_types(legacy)), 11)  # + LENS_ORDER, ORDER_RX, PRESCRIPTION (1.0.5)
 
     def test_compatibility(self):
         self.assertEqual(compatible_document_types(visual_preset('receipt-a5')['config']), ['PAYMENT_RECEIPT'])
@@ -83,6 +83,33 @@ class ValidationTests(SimpleTestCase):
         # every recommended starter can print the document it is recommended for
         for dt, key in VISUAL_DEFAULT_ASSIGNMENTS.items():
             self.assertIn(dt, compatible_document_types(visual_preset(key)['config']), key)
+
+    def test_clinical_documents(self):
+        """Eye Test / Clinical / Rx / combined: clinical-block layouts only, invoices never get them."""
+        clinical = {'PRESCRIPTION', 'EYE_TEST_REPORT', 'CLINICAL_EXAM', 'EYE_TEST_RX'}
+        for key in ('eye-test-report-a4', 'eye-test-report-a5', 'eye-test-report-a4l', 'clinical-exam-a4',
+                    'eye-test-rx-a4', 'eye-test-rx-a5l', 'prescription-a5', 'prescription-a4'):
+            cfg = validate_config(copy.deepcopy(visual_preset(key)['config']))
+            self.assertIn('clinical', cfg['bands'], key)
+            self.assertEqual(set(compatible_document_types(cfg)), clinical, key)
+        legacy = {'sections': [{'id': 'company', 'visible': True, 'config': {}}]}
+        self.assertFalse(clinical - {'PRESCRIPTION'} & set(compatible_document_types(legacy)))
+        invoice = visual_preset('classic-a4')['config']
+        self.assertFalse({'EYE_TEST_REPORT', 'CLINICAL_EXAM', 'EYE_TEST_RX'} & set(compatible_document_types(invoice)))
+        self.assertTrue(incompatibility_reason(invoice, 'EYE_TEST_REPORT'))
+
+    def test_clinical_block_is_sanitised(self):
+        cfg = copy.deepcopy(visual_preset('eye-test-report-a4')['config'])
+        clin = cfg['bands']['clinical']
+        clin['sections'].append({'key': 'evil', 'label': 'x', 'visible': True})
+        clin['rxColumns'][0]['label'] = '<b>Sphere</b>' + 'x' * 200
+        clin['style']['titleColor'] = 'red;background:url(x)'
+        clin['style']['fontSize'] = 999
+        out = validate_config(cfg)['bands']['clinical']
+        self.assertNotIn('evil', [s['key'] for s in out['sections']])
+        self.assertLessEqual(len(out['rxColumns'][0]['label']), 60)
+        self.assertNotIn('url', out['style']['titleColor'])
+        self.assertLessEqual(out['style']['fontSize'], 20)
 
     def test_field_catalog_matches_frontend(self):
         if not FRONTEND_FIELDS.exists():

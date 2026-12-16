@@ -24,9 +24,13 @@ import {
   LENS_QUEUE_API, RESERVED_LENS_API, queueStatusMeta, canBillOrder, lensQueueSummary,
 } from '../../utils/lensOrderQueue';
 import {
+  MIXED_ORDER_MESSAGE, heldForOthers, lineFulfilment, spectacleOrderSummary, readAutoPrintOrder, writeAutoPrintOrder,
+} from '../../utils/spectacleOrder';
+import {
   PAIR, PIECE, BOTH, RE, LE, BASE_OPTIONS, isPairSellable, isSpectacleLensCategory, lensPricing, unitPrice,
   priceBasis, physicalQty, unitWord, qtyLabel, stockHint, formatDioptre, eyeEntered,
   formatEyeRx, validateLensLine, lensPowerText, rxFromGrid, lensFromSavedItem, lensToPayload,
+  isLensProduct, lensAvailability,
 } from '../../utils/lensUnits';
 import {
   Box, Card, Typography, Grid, TextField,
@@ -75,8 +79,13 @@ import { navScopeProps, enterOpensSelectProps, focusField, focusRelative } from 
 import { ShortcutHelpDialog, Kbd } from '../../pages/wholesale/WholesaleDialogs';
 import { NEW_SALE_SHORTCUTS, useNewSaleShortcuts } from './newSaleShortcuts';
 import { formatCurrency, currencyPrefix, getCurrencySymbol, effectiveTaxPercent } from '../../utils/localeFormat.js';
+import { computeBill, lineAmounts, serviceTaxConfig, serviceTaxLabel, TAX_INCLUSIVE } from '../../utils/billMath.js';
 import { useTaxSettings } from '../../context/SettingsContext';
 import { taxRateChoices, taxRateList } from '../../utils/taxRates';
+import { prescriptionPayload, gridFromPrescription, extrasFromPrescription } from '../../billing/prescriptionBox';
+import OrderPrintActions from './OrderPrintActions';
+import PrescriptionHistoryPanel from './PrescriptionHistoryPanel';
+import { readCachedProfessionals, loadProfessionals } from '../../utils/professionals';
 
 // Quick-pick cards shown in the 🔧 Services entry panel. `match` is the Service Master name
 // each card maps onto (so clicking it pulls that service's default price/tax/description);
@@ -124,6 +133,9 @@ const productHaystack = (p) => {
     p.hsn_code, p.colour, p.color, p.size, p.frameType,
     p.supplier, p.supplier_name, p.rack, p.rack_location,
     extra.model_no, extra.modelNo, extra.color_code, extra.color, extra.size,
+    // Lens specifications, so a lens is found by its design / index / coating / material too.
+    extra.lens_design, extra.lensType, extra.refractive_index, extra.coating, extra.material,
+    extra.power_range, extra.sub_category, p.category_name, p.brand_name,
     ...(p.extra_barcodes || []),
   ].filter(Boolean).join(' ').toLowerCase();
 };
@@ -151,14 +163,28 @@ const GridCellInput = ({ value, onChange, onBlur, type = 'text', width = 88, ali
 
 // Stock badge on the billing grid's search-match rows: green with the quantity when available,
 // red "0 · Out of Stock" when not, a plain dash when there's no stock figure (services).
-const StockBadge = ({ stock }) => {
-  if (stock == null || stock === '') return <Box component="span" sx={{ color: 'text.disabled' }}>—</Box>;
+const StockBadge = ({ stock, lens = false }) => {
+  if (stock == null || stock === '') {
+    return lens
+      ? <Chip size="small" label="Lens · To Order" data-lens-availability="TO_ORDER" sx={{ fontWeight: 900, height: 22, fontSize: '0.7rem', bgcolor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }} />
+      : <Box component="span" sx={{ color: 'text.disabled' }}>—</Box>;
+  }
   const n = parseFloat(stock);
   const inStock = Number.isFinite(n) && n > 0;
+  // A lens with no stock is still sold — it is ordered from the supplier for this customer.
+  if (lens && !inStock) {
+    return (
+      <Tooltip title="Out of stock — can still be added: it is ordered from the supplier for this customer.">
+        <Chip size="small" label={`Lens · Out of Stock / ${Number.isFinite(n) ? stock : 0} Qty · To Order`} data-lens-availability="TO_ORDER"
+          sx={{ fontWeight: 900, height: 22, fontSize: '0.7rem', whiteSpace: 'nowrap', bgcolor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' }} />
+      </Tooltip>
+    );
+  }
   return (
     <Chip
       size="small"
-      label={inStock ? `Stock: ${stock}` : `Out of Stock / ${Number.isFinite(n) ? stock : 0} Qty`}
+      data-lens-availability={lens ? 'IN_STOCK' : undefined}
+      label={inStock ? `${lens ? 'Lens · In Stock: ' : 'Stock: '}${stock}` : `Out of Stock / ${Number.isFinite(n) ? stock : 0} Qty`}
       sx={{
         fontWeight: 900, height: 22, fontSize: '0.7rem', whiteSpace: 'nowrap',
         bgcolor: inStock ? '#dcfce7' : '#fee2e2',
@@ -190,14 +216,21 @@ const resolveDiscount = (src, gross) => {
 
 // gross / disc / tax / total for a billing row from its qty, price, discount and tax % — the same
 // arithmetic handleAddItem and the grid's live edits use.
+// Every line's ₹ figures go through utils/billMath.js — the twin of the server's bill_math.py,
+// which re-prices the bill on save — so what the grid shows is what gets stored. A service with
+// Tax Type INCLUSIVE carries taxInclusive (its price already contains the tax).
+const priceLine = (row, qty, price, disc, taxPercent) => lineAmounts({
+  qty, price, discount: disc, rate: taxPercent, inclusive: Boolean(row.taxInclusive),
+});
+
 const withLineAmounts = (row) => {
   const qty = parseInt(row.qty) || 0;
   const price = parseFloat(row.price) || 0;
   const taxPercent = effectiveTaxPercent(row.taxPercent);
   const gross = qty * price;
   const { discMode, discValue, disc, discPercent } = resolveDiscount(row, gross);
-  const tax = ((gross - disc) * taxPercent) / 100;
-  return { ...row, qty, price, taxPercent, gross, discMode, discValue, disc, discPercent, tax, total: gross - disc + tax };
+  const amt = priceLine(row, qty, price, disc, taxPercent);
+  return { ...row, qty, price, taxPercent, gross: amt.gross, discMode, discValue, disc: amt.discount, discPercent, tax: amt.tax, total: amt.total };
 };
 
 const money2 = (n) => `${formatCurrency(Number(n) || 0)}`;
@@ -381,6 +414,11 @@ const DISC_FIELD_SX = {
 // by "Add New Details", so the reset always lands on exactly what a freshly opened New Sale shows.
 // (Always spread a copy into state — never hand these shared objects to a setter directly.)
 const EMPTY_CUSTOMER = { id: '', name: '', phone: '', age: '', gender: 'MALE', address: '', gstin: '' };
+// The prescription's own details, saved with the order / bill and in the customer's Prescription
+// History (backend sales/prescriptions.py). rxData.notes stays the Diagnosis box.
+const EMPTY_RX_EXTRAS = {
+  prescriptionDate: '', doctorName: '', professional: '', nearPd: '', distancePd: '', nextReviewDate: '', notes: '',
+};
 const EMPTY_RX = {
   sphOD: '', cylOD: '', axisOD: '', vaOD: '',
   sphOD_NV: '', cylOD_NV: '', axisOD_NV: '', vaOD_NV: '',
@@ -799,6 +837,14 @@ export default function NewSaleWizard({
   const [showRx, setShowRx] = useState(true);
   const [activeRxTab, setActiveRxTab] = useState('prescription');
   const [rxData, setRxData] = useState({ ...EMPTY_RX });
+  const [rxExtras, setRxExtras] = useState({ ...EMPTY_RX_EXTRAS });
+  // Doctor / Optometrist names for the Rx details picker (Doctors & Optometrists Master).
+  const [rxDoctorNames, setRxDoctorNames] = useState(() => readCachedProfessionals().map((p) => p.display_name).filter(Boolean));
+  useEffect(() => {
+    let live = true;
+    loadProfessionals().then((rows) => { if (live) setRxDoctorNames(rows.map((p) => p.display_name).filter(Boolean)); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
 
   const [powerChecked, setPowerChecked] = useState(false);
   const [lensIndex, setLensIndex] = useState('1.56');
@@ -910,9 +956,12 @@ export default function NewSaleWizard({
     return () => { alive = false; };
   }, [selectedCustomerId, editingDoc, lastCompletedOrder]);
 
-  // Lenses in stock that were bought for another customer's order (not billed yet). Selling one
-  // here is allowed but flagged — it leaves that customer's order short.
+  // Stock held for another customer's not-yet-billed order: lenses bought for it (kind LENS) and
+  // frames on it (kind FRAME — an Order doesn't deduct until it is billed). Selling one here is
+  // allowed but flagged — it leaves that customer's order short.
   const [reservedLenses, setReservedLenses] = useState([]);
+  // Settings for this device: print the Order / Rx straight after an Order is saved.
+  const [autoPrintOrder, setAutoPrintOrder] = useState(() => readAutoPrintOrder());
   useEffect(() => {
     if (lastCompletedOrder) return undefined;
     let alive = true;
@@ -927,6 +976,12 @@ export default function NewSaleWizard({
       && String(r.sales_order) !== String(editingDoc?.id || '')
       && String(r.customer || '') !== String(selectedCustomerId || ''));
     if (!held.length) return;
+    // A frame only matters when the shelf can't cover both this sale and the orders holding it.
+    if (held.every(r => r.kind === 'FRAME')) {
+      const heldUnits = held.reduce((a, r) => a + (Number(r.units) || 0), 0);
+      const onHand = Number(liveStock(productId, 0)) || 0;
+      if (onHand - heldUnits >= 1) return;
+    }
     notify(`Held stock: ${held.map(r => `${r.units} unit(s) of ${r.product_name} are reserved for ${r.sales_order_number} (${r.customer_name || 'customer'})`).join('; ')}. Selling it here leaves that order short.`, 'warning');
   };
 
@@ -1501,7 +1556,9 @@ export default function NewSaleWizard({
     discMode: 'PCT',
     discValue: 0,
     discPercent: 0,
-    taxPercent: s.taxRate || 0,
+    // The Service Master decides the tax (Tax Applicable OFF = 0%); the server applies the same.
+    taxPercent: serviceTaxConfig(s).rate,
+    taxInclusive: serviceTaxConfig(s).taxType === TAX_INCLUSIVE,
   });
 
   // Product / Lens / Services switch. 'lens' opens the full Product Master dialog in Lens Mode.
@@ -1531,12 +1588,13 @@ export default function NewSaleWizard({
         discMode: serviceInput.discMode || 'PCT',
         discValue: 0,
         discPercent: 0,
-        taxPercent: master.taxRate || 0,
+        taxPercent: serviceTaxConfig(master).rate,
+        taxInclusive: serviceTaxConfig(master).taxType === TAX_INCLUSIVE,
       });
     } else {
       setServiceInput({
         serviceId: '', code: '', name: card.match || '', description: '',
-        qty: 1, price: '', discMode: serviceInput.discMode || 'PCT', discValue: 0, discPercent: 0, taxPercent: 0,
+        qty: 1, price: '', discMode: serviceInput.discMode || 'PCT', discValue: 0, discPercent: 0, taxPercent: 0, taxInclusive: false,
       });
     }
     setShowServiceRepair(!!card.repair);
@@ -1565,11 +1623,12 @@ export default function NewSaleWizard({
       discMode: serviceInput.discMode || 'PCT',
       discValue: serviceInput.discValue,
       taxPercent: serviceInput.taxPercent,
+      taxInclusive: Boolean(serviceInput.serviceId && serviceInput.taxInclusive),
       serviceDescription: serviceInput.description || '',
       serviceDetails: repairFilled ? { ...serviceRepair } : null,
     };
     handleAddItem(src);
-    setServiceInput({ serviceId: '', code: '', name: '', description: '', qty: 1, price: '', discMode: serviceInput.discMode || 'PCT', discValue: 0, discPercent: 0, taxPercent: 0 });
+    setServiceInput({ serviceId: '', code: '', name: '', description: '', qty: 1, price: '', discMode: serviceInput.discMode || 'PCT', discValue: 0, discPercent: 0, taxPercent: 0, taxInclusive: false });
     setServiceRepair({ customerItem: '', problemDescription: '', estimatedDelivery: '', technician: '', serviceStatus: 'RECEIVED' });
     setShowServiceRepair(false);
   };
@@ -1592,7 +1651,8 @@ export default function NewSaleWizard({
       discMode: 'PCT',
       discValue: 0,
       discPercent: 0,
-      taxPercent: record.taxRate || 0,
+      taxPercent: serviceTaxConfig(record).rate,
+      taxInclusive: serviceTaxConfig(record).taxType === TAX_INCLUSIVE,
     });
     setItemMode('service');
   };
@@ -1603,11 +1663,8 @@ export default function NewSaleWizard({
     const qty = parseInt(src.qty) || 1;
     const price = parseFloat(src.price) || 0;
     const taxPercent = effectiveTaxPercent(src.taxPercent);
-    const gross = qty * price;
-    const { discMode, discValue, disc, discPercent } = resolveDiscount(src, gross);
-    const taxable = gross - disc;
-    const tax = (taxable * taxPercent) / 100;
-    const total = taxable + tax;
+    const { discMode, discValue, disc: rawDisc, discPercent } = resolveDiscount(src, qty * price);
+    const { gross, discount: disc, tax, total } = priceLine(src, qty, price, rawDisc, taxPercent);
 
     // No default description: a line only carries power text when a power value was actually
     // entered. A lens picked with its own power string still wins over the prescription grid;
@@ -1677,6 +1734,7 @@ export default function NewSaleWizard({
       discPercent,
       tax,
       taxPercent,
+      taxInclusive: Boolean(src.taxInclusive),
       total
     };
 
@@ -1805,11 +1863,9 @@ export default function NewSaleWizard({
     const qty = parseInt(next.qty) || 0;
     const price = parseFloat(next.price) || 0;
     const taxPercent = effectiveTaxPercent(next.taxPercent);
-    const gross = qty * price;
-    const { disc, discPercent } = resolveDiscount(next, gross);
-    const taxable = gross - disc;
-    const tax = (taxable * taxPercent) / 100;
-    return { ...next, gross, disc, discPercent, tax, total: taxable + tax };
+    const { disc: rawDisc, discPercent } = resolveDiscount(next, qty * price);
+    const amt = priceLine(next, qty, price, rawDisc, taxPercent);
+    return { ...next, gross: amt.gross, disc: amt.discount, discPercent, tax: amt.tax, total: amt.total };
   };
   const updateItemField = (id, field, value) => {
     setItemsList(prev => prev.map(item => {
@@ -1870,14 +1926,12 @@ export default function NewSaleWizard({
       const qty = parseInt(item.qty) || 0;
       const price = parseFloat(item.price) || 0;
       const taxPercent = effectiveTaxPercent(item.taxPercent);
-      const gross = qty * price;
-      const { discMode, discValue, disc, discPercent } = resolveDiscount(item, gross);
-      const taxable = gross - disc;
-      const tax = (taxable * taxPercent) / 100;
+      const { discMode, discValue, disc: rawDisc, discPercent } = resolveDiscount(item, qty * price);
+      const { gross, discount: disc, tax, total } = priceLine(item, qty, price, rawDisc, taxPercent);
       return {
         ...item,
         qty, price, discMode, discValue, discPercent, taxPercent,
-        gross, disc, tax, total: taxable + tax,
+        gross, disc, tax, total,
         modelNo: clean(item.modelNo, '—'),
         color: clean(item.color, '—'),
         size: clean(item.size, '—'),
@@ -1917,6 +1971,9 @@ export default function NewSaleWizard({
     totalQty,
     grossTotal,
     itemDiscounts,
+    billDiscount,
+    totalDiscount,
+    discount_amount: totalDiscount,
     totalTax,
     netTotal,
     advancePaid: recordedPaidAmount,
@@ -1975,6 +2032,26 @@ export default function NewSaleWizard({
   // workstation preferences (view mode, salesman, WhatsApp/SMS ticks, Rx panel) are kept.
   // This is also the only thing that clears lastCompletedOrder, so Alt+W / "Show Bill" keep
   // pointing at the saved sale for as long as the lock screen is up.
+  // Prescription History → "Use this Rx": an earlier prescription fills this sale's grid and its
+  // details (a new record is saved with this sale; the earlier one is left as it was).
+  const applySavedPrescription = (rec) => {
+    if (!rec) return;
+    const eye = (e = {}, k) => ({
+      [`sph${k}`]: e.sph || '', [`cyl${k}`]: e.cyl || '', [`axis${k}`]: e.axis || '', [`va${k}`]: e.va || '',
+      [`add${k}`]: e.add || '', [`prism${k}`]: e.prism || '', [`base${k}`]: e.base || '', [`ipd${k}`]: e.pd || '',
+    });
+    setRxData((prev) => ({ ...prev, ...eye(rec.re, 'OD'), ...eye(rec.le, 'OS') }));
+    setRxExtras((prev) => ({
+      ...prev,
+      doctorName: rec.doctor_name || prev.doctorName,
+      distancePd: rec.distance_pd || prev.distancePd,
+      nearPd: rec.near_pd || prev.nearPd,
+      notes: rec.notes || prev.notes,
+    }));
+    setActiveRxTab('prescription');
+    notify(`Prescription of ${rec.prescription_date || 'the earlier visit'} loaded — check it before saving.`, 'info');
+  };
+
   const resetSaleForm = () => {
     setDocType('Invoice');
     setBillNo(generateDocNumber('Invoice'));
@@ -1989,6 +2066,7 @@ export default function NewSaleWizard({
     setIcdCode('');
     setActiveRxTab('prescription');
     setRxData({ ...EMPTY_RX });
+    setRxExtras({ ...EMPTY_RX_EXTRAS });
     setPowerChecked(false);
     setLensIndex('1.56');
     setEntryInput({ ...EMPTY_ENTRY });
@@ -2100,18 +2178,22 @@ export default function NewSaleWizard({
     const gross = qty * price;
     const storedTax = parseFloat(it.tax_amount) || 0;
     const storedTotal = parseFloat(it.subtotal) || 0;
-    // No discount column: this wizard saves subtotal = gross − disc + tax, POS Billing saves the
-    // pre-tax gross (its discount is bill-level) — so "subtotal == gross" means no line discount.
+    // Lines saved since 2026-12-16 record their own discount (discount_amount). Older ones don't:
+    // this wizard saved subtotal = gross − disc + tax, POS Billing the pre-tax gross (its discount
+    // is bill-level) — so there "subtotal == gross" means no line discount.
+    const savedDisc = it.discount_amount === null || it.discount_amount === undefined ? null : parseFloat(it.discount_amount);
     let discSrc = {
       discMode: 'AMT',
-      discValue: Math.abs(storedTotal - gross) < 0.01 ? 0 : Math.max(0, round2(gross + storedTax - storedTotal)),
+      discValue: savedDisc !== null && Number.isFinite(savedDisc) ? savedDisc
+        : (Math.abs(storedTotal - gross) < 0.01 ? 0 : Math.max(0, round2(gross + storedTax - storedTotal))),
     };
     // The local copy knows the exact % / ₹ the user typed — use it while the line is unchanged.
     if (li && li.discMode && (parseInt(li.qty) || 0) === qty && (parseFloat(li.price) || 0) === price) {
       discSrc = { discMode: li.discMode, discValue: li.discValue, disc: li.disc, discPercent: li.discPercent };
     }
-    const { discMode, discValue, disc, discPercent } = resolveDiscount(discSrc, gross);
-    const tax = ((gross - disc) * taxPercent) / 100;
+    const taxInclusive = Boolean(it.tax_inclusive);
+    const { discMode, discValue, disc: rawDisc, discPercent } = resolveDiscount(discSrc, gross);
+    const { discount: disc, tax, total: lineTotal } = priceLine({ taxInclusive }, qty, price, rawDisc, taxPercent);
 
     const product = it.product ? products.find(p => String(p.id) === String(it.product)) : null;
     const isService = String(it.item_type || '').toUpperCase() === 'SERVICE';
@@ -2145,8 +2227,8 @@ export default function NewSaleWizard({
       group: li?.group || (isService ? 'SERVICE' : 'GENERIC'),
       power: li?.power || it.power || (isService ? (it.service_details?.problem_description || '') : ''),
       serviceDescription: isService ? (li?.serviceDescription || '') : undefined,
-      qty, price, disc, gross, discMode, discValue, discPercent, tax, taxPercent,
-      total: gross - disc + tax,
+      qty, price, disc, gross, discMode, discValue, discPercent, tax, taxPercent, taxInclusive,
+      total: lineTotal,
       pricingOfferId: it.pricing_offer || null,
       regularPrice: it.pricing_offer && product ? parseFloat(product.price || product.sellingPrice || 0) || undefined : undefined,
     };
@@ -2172,7 +2254,10 @@ export default function NewSaleWizard({
     // Straight into state, not handleTestNoChange: reopening a bill must not re-load the patient.
     setTestNo(backend?.test_no || local?.testNo || '');
     setIcdCode(local?.icdCode || '');
-    setRxData({ ...EMPTY_RX, ...(local?.rxData || {}), notes: local?.rxData?.notes || local?.diagnosis || '' });
+    // This device's copy of the grid, else the Rx saved with the bill on the server.
+    const savedRx = local?.rxData || gridFromPrescription(backend?.prescription);
+    setRxData({ ...EMPTY_RX, ...(savedRx || {}), notes: local?.rxData?.notes || local?.diagnosis || '' });
+    setRxExtras({ ...EMPTY_RX_EXTRAS, ...(local?.rxExtras || extrasFromPrescription(backend?.prescription)) });
 
     // Keep the document's own patient link, so saving never re-resolves or creates a customer.
     const custId = backend ? (backend.customer || '') : (local?.customerId || '');
@@ -2202,11 +2287,14 @@ export default function NewSaleWizard({
       : localItems.map((li, idx) => ({ ...li, id: `ITEM-${Date.now()}-${idx}` }));
     setItemsList(lines);
 
-    // Coupon / overall bill discount isn't stored on its own — it's whatever separates the
-    // lines' total from the saved net amount.
+    // The coupon / overall bill discount: saved on the bill since 2026-12-16 (bill_discount); on an
+    // older bill it's whatever separates the lines' total from the saved net amount.
+    const savedBillDisc = backend && backend.bill_discount !== null && backend.bill_discount !== undefined
+      ? parseFloat(backend.bill_discount) : null;
     const net = backend ? (parseFloat(backend.net_amount) || 0) : (parseFloat(local?.netTotal ?? local?.total) || 0);
     const linesNet = lines.reduce((s, l) => s + (parseFloat(l.gross) || 0) - (parseFloat(l.disc) || 0) + (parseFloat(l.tax) || 0), 0);
-    setOverallDisc(Math.max(0, round2(linesNet - net)));
+    setOverallDisc(savedBillDisc !== null && Number.isFinite(savedBillDisc)
+      ? savedBillDisc : Math.max(0, round2(linesNet - net)));
 
     // Payment — the per-mode split saved against the bill (its billing receipts) when the
     // database has one, else this device's copy. Whatever was paid beyond that split (an old bill's
@@ -2300,6 +2388,18 @@ export default function NewSaleWizard({
   const previewSource = entryInput.item ? entryInput : null;
   const previewLine = previewSource ? computeEntryLine(previewSource) : null;
 
+  // Per-line stock status for a spectacle order: frame "In Stock (Ready)" / lens "Lens - To Order".
+  // Available = on hand − units held for other customers' open orders. Not shown on a saved tax
+  // invoice being edited (its stock already went out) or on a quotation.
+  const showLineStatus = docType !== 'Quotation' && editingDoc?.docType !== 'Invoice';
+  const availableFor = (row) => {
+    const onHand = liveStock(row.productId, row.stock);
+    if (onHand == null || onHand === '') return null;
+    return (Number(onHand) || 0) - heldForOthers(reservedLenses, row.productId, { orderId: editingDoc?.id, customerId: selectedCustomerId });
+  };
+  const lineStatusFor = (row) => lineFulfilment(row, availableFor(row));
+  const orderMix = spectacleOrderSummary(showLineStatus ? itemsList.map(lineStatusFor) : []);
+
   // While the user is still typing in the Optical DB selector (nothing selected/added yet),
   // surface the matching products straight in the billing grid as ready-to-add rows — the same
   // list the dropdown shows — so the details are visible right where the line will land and a
@@ -2330,13 +2430,20 @@ export default function NewSaleWizard({
   const showStockCol = matchEntries.length > 0;
   const gridCols = (showStockCol ? 16 : 15) - (isTaxEnabled ? 0 : 1);
   const activeMatch = matchIndex >= 0 && matchIndex < matchEntries.length ? matchIndex : -1;
-  const isOutOfStockMatch = (src) => {
+  const hasNoStock = (src) => {
     if (!src || src.itemType === 'SERVICE' || src.category === 'SERVICE') return false;
     const stock = liveStock(src.productId, src.stock);
     if (stock == null || stock === '') return false;
     const n = parseFloat(stock);
     return Number.isFinite(n) && n <= 0;
   };
+  // A spectacle lens is made / bought to order: zero stock never blocks picking one. Only lenses —
+  // frames, accessories, contact lenses and solutions keep the out-of-stock block.
+  const isLensMatch = (src) => !!src && src.itemType !== 'SERVICE' && src.category !== 'SERVICE'
+    && (isLensProduct(lensProductFor(src)) || isLensSource(src));
+  const isOutOfStockMatch = (src) => hasNoStock(src) && !isLensMatch(src);
+  const isLensToOrderMatch = (src) => isLensMatch(src)
+    && lensAvailability(liveStock(src.productId, src.stock)) === 'TO_ORDER';
   // Picking a match (click or Enter) drops the line into the bill and puts the cursor straight in
   // that line's Qty cell, so the count can be typed without reaching for the mouse.
   const addMatch = (src) => {
@@ -2348,6 +2455,12 @@ export default function NewSaleWizard({
       notify('This product is currently out of stock (0 Qty).', 'warning');
       focusNsFieldSoon('search');
       return;
+    }
+    // A lens not on the shelf is a special order: like "+ NEW Lens", a new tax invoice becomes a
+    // Customer Order (saved as Pending Supplier Purchase, billed when the lens is received).
+    if (isLensToOrderMatch(src) && !editingDoc && docType === 'Invoice') {
+      handleDocTypeChange('Order');
+      notify('Lens is out of stock — switched to Customer Order. It will be ordered from the supplier and billed when it arrives.');
     }
     const rowId = handleAddItem(src);
     setMatchIndex(-1);
@@ -2523,13 +2636,24 @@ export default function NewSaleWizard({
   };
 
   // 3️⃣ PART 3 FINANCIAL CALCULATIONS
+  // The coupon / overall discount is spread over the lines (billMath.computeBill) so tax is
+  // charged on the discounted amount, and Discount = line discounts + that bill discount — the same
+  // figures the server stores and books (Discount Allowed in the journal).
   const totalQty = itemsList.reduce((sum, item) => sum + (parseInt(item.qty) || 0), 0);
-  const grossTotal = itemsList.reduce((sum, item) => sum + (parseFloat(item.gross) || 0), 0);
-  const itemDiscounts = itemsList.reduce((sum, item) => sum + (parseFloat(item.disc) || 0), 0);
-  const totalTax = itemsList.reduce((sum, item) => sum + (parseFloat(item.tax) || 0), 0);
-  const netTotal = Math.max(0, grossTotal - itemDiscounts - couponDisc - overallDisc + totalTax);
-  
-  const totalDiscount = round2(itemDiscounts + couponDisc + overallDisc);
+  const billCalc = computeBill(itemsList.map(item => ({
+    qty: parseInt(item.qty) || 0,
+    price: parseFloat(item.price) || 0,
+    discount: parseFloat(item.disc) || 0,
+    rate: parseFloat(item.taxPercent) || 0,
+    inclusive: Boolean(item.taxInclusive),
+  })), (parseFloat(couponDisc) || 0) + (parseFloat(overallDisc) || 0));
+  const grossTotal = billCalc.totals.gross;
+  const itemDiscounts = billCalc.totals.lineDiscount;
+  const billDiscount = billCalc.totals.billDiscount;
+  const totalTax = billCalc.totals.tax;
+  const netTotal = billCalc.totals.net;
+
+  const totalDiscount = billCalc.totals.discount;
 
   // Lines priced under their cost / minimum margin / offer price. The server makes the same check
   // and refuses the save without a manager's approval; this only flags them as they are typed.
@@ -2724,6 +2848,7 @@ export default function NewSaleWizard({
 
     let backendInvoiceId = null;
     let backendInvoiceNumber = billNo;
+    let backendOrderStatus = '';
     let serverPaid = NaN;
     // All three document types now persist to the backend Invoice/InvoiceItem tables (one
     // table backs Quotation/Order/Invoice so a quote can later be converted in place from the
@@ -2734,7 +2859,7 @@ export default function NewSaleWizard({
     // backend — otherwise the sale (and its stock deduction) never leaves this browser.
     // A new Order with a lens that isn't on the shelf (a New Lens, or stock short of the line)
     // waits for the supplier purchase; anything else starts at "Order Received".
-    const needsLensPurchase = itemsList.some(r => r.lens && !(Number(r.stock) >= (Number(r.qty) || 1)));
+    const needsLensPurchase = itemsList.some(r => r.lens && lineStatusFor(r)?.code === 'LENS_TO_ORDER');
     const newOrderStage = needsLensPurchase ? 'Pending Supplier Purchase' : 'Order Received';
     {
       try {
@@ -2757,9 +2882,14 @@ export default function NewSaleWizard({
           // Reports → Sales Report.
           salesman: salesman || '',
           test_no: String(testNo || '').trim(),
+          // The Rx grid as it stands — printed in the bill's Prescription box on any device.
+          prescription: prescriptionPayload(rxData, { testNo, extras: rxExtras }),
           total_amount: grossTotal,
           tax_amount: totalTax,
-          discount_amount: itemDiscounts,
+          // ALL discounts (lines' + bill-level); bill_discount is the bill-level part. Sending
+          // bill_discount also tells the server to re-price the bill with its own copy of the rules.
+          discount_amount: totalDiscount,
+          bill_discount: billDiscount,
           net_amount: netTotal,
           paid_amount: recordedPaidAmount,
           payment_method: paymentMethodLabel,
@@ -2779,6 +2909,7 @@ export default function NewSaleWizard({
           // collected now becomes today's receipts in the same transaction, and the order is
           // handed over.
           delete payload.paid_amount;
+          delete payload.prescription;   // settling hands the order over; its Rx stays as saved
           delete payload.payment_splits;
           delete payload.payment_banks;
           delete payload.payment_references;
@@ -2792,7 +2923,7 @@ export default function NewSaleWizard({
           payload.delivered_at = localDateISO();
         }
         Object.assign(payload, {
-          items: itemsList.map(i => ({
+          items: itemsList.map((i, idx) => ({
             product: i.productId || null,
             // Codes the server re-links the line by if `product` turns out not to be one of this
             // store's products (an out-of-date picker copy) — instead of dropping its stock move.
@@ -2809,12 +2940,14 @@ export default function NewSaleWizard({
             unit_price: i.price,
             // The line's own discount — the server's below-cost check prices the line net of it.
             discount: i.disc || 0,
+            bill_discount_share: billCalc.lines[idx]?.billShare || 0,
+            tax_inclusive: Boolean(i.taxInclusive),
             // Sold under a running offer (offer tag scanned / offer price applied): takes from
             // that offer's quantity, and its price may go down to the offer price.
             pricing_offer: i.pricingOfferId || null,
             tax_rate: i.taxPercent,
-            tax_amount: i.tax,
-            subtotal: i.total,
+            tax_amount: billCalc.lines[idx]?.tax ?? i.tax,
+            subtotal: billCalc.lines[idx]?.total ?? i.total,
             // Lens lines: selling unit (Pair / Piece), eye, lens count and the per-eye prescription.
             ...lensToPayload(i.lens, i.qty)
           }))
@@ -2867,6 +3000,7 @@ export default function NewSaleWizard({
           serverPaid = parseFloat(res.data.paid_amount);
           backendInvoiceId = res.data.id;
           backendInvoiceNumber = res.data.invoice_number || billNo;
+          backendOrderStatus = res.data.order_status || '';
           // The server moved stock in the same transaction: open stock screens re-read it now.
           window.dispatchEvent(new Event('optical_stock_updated'));
         }
@@ -2925,6 +3059,9 @@ export default function NewSaleWizard({
       totalQty,
       grossTotal,
       itemDiscounts,
+      billDiscount,
+      totalDiscount,
+      discount_amount: totalDiscount,
       totalTax,
       netTotal,
       advancePaid: paidOut.paid,
@@ -2939,7 +3076,10 @@ export default function NewSaleWizard({
       multiPay: paidOut.multiPay,
       salesman,
       testNo,
-      rxData
+      rxData,
+      rxExtras,
+      documentType: { Invoice: 'INVOICE', Order: 'ORDER', Quotation: 'QUOTATION' }[docType] || 'INVOICE',
+      orderStatus: backendOrderStatus,
     };
 
     try {
@@ -3176,6 +3316,30 @@ export default function NewSaleWizard({
               );
             })}
           </Stack>
+        </Alert>
+      )}
+
+      {/* Frame from the shelf + lens to order: one Spectacle Order now, one invoice when the lens arrives. */}
+      {showLineStatus && orderMix.lensToOrder && !lastCompletedOrder && !settleOrder && (
+        <Alert
+          severity={docType === 'Order' ? 'info' : 'warning'}
+          data-spectacle-order-hint={orderMix.mixed ? 'mixed' : 'lens'}
+          sx={{ mb: 2, borderRadius: 2.5, alignItems: 'center', border: '1px solid', borderColor: 'divider' }}
+          action={docType !== 'Order' ? (
+            <Button size="small" variant="contained" color="primary" onClick={() => handleDocTypeChange('Order')}
+              sx={{ fontWeight: 800, textTransform: 'none', whiteSpace: 'nowrap' }}>
+              Save as Spectacle Order
+            </Button>
+          ) : undefined}
+        >
+          <Typography variant="body2" fontWeight={800}>
+            {orderMix.mixed ? MIXED_ORDER_MESSAGE : 'Lens on order — it is bought from the supplier and billed when it arrives.'}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" display="block">
+            {docType === 'Order'
+              ? 'Saving books one Order Receipt with every item, the prescription and the advance. Only the lens goes to Orders › Lenses for purchase; the frame stays held from stock until the order is billed.'
+              : 'A lens that is not on the shelf can\'t go on a tax invoice yet — save this bill as a Spectacle Order.'}
+          </Typography>
         </Alert>
       )}
 
@@ -3621,11 +3785,59 @@ export default function NewSaleWizard({
                   </Grid>
 
                 </Grid>
+
+                {/* Prescription details — saved with the order / bill and in the customer's
+                    Prescription History, printed on the Prescription / Order prints. */}
+                <Box sx={{ mt: 1.2, p: 1.2, borderRadius: 2, bgcolor: '#f8fafc', border: '1px dashed #cbd5e1' }} data-ns-rx-details="1">
+                  <Grid container spacing={1} alignItems="center">
+                    <Grid item xs={6} sm={4} md={1.7}>
+                      <TextField type="date" fullWidth size="small" label="Rx Date" value={rxExtras.prescriptionDate}
+                        onChange={(e) => setRxExtras({ ...rxExtras, prescriptionDate: e.target.value })}
+                        InputLabelProps={{ shrink: true }} inputProps={{ 'data-rx-extra': 'date', style: { fontSize: '0.8rem' } }} />
+                    </Grid>
+                    <Grid item xs={6} sm={8} md={2.6}>
+                      <TextField fullWidth size="small" label="Doctor / Optometrist" value={rxExtras.doctorName}
+                        onChange={(e) => setRxExtras({ ...rxExtras, doctorName: e.target.value })}
+                        InputLabelProps={{ shrink: true }} inputProps={{ list: 'ns-rx-doctors', 'data-rx-extra': 'doctor', style: { fontSize: '0.8rem' } }} />
+                      <datalist id="ns-rx-doctors">{rxDoctorNames.map((n) => <option key={n} value={n} />)}</datalist>
+                    </Grid>
+                    <Grid item xs={4} sm={3} md={1.1}>
+                      <TextField fullWidth size="small" label="Distance PD" value={rxExtras.distancePd}
+                        onChange={(e) => setRxExtras({ ...rxExtras, distancePd: e.target.value })}
+                        InputLabelProps={{ shrink: true }} inputProps={{ 'data-rx-extra': 'distance-pd', style: { fontSize: '0.8rem' } }} />
+                    </Grid>
+                    <Grid item xs={4} sm={3} md={1.1}>
+                      <TextField fullWidth size="small" label="Near PD" value={rxExtras.nearPd}
+                        onChange={(e) => setRxExtras({ ...rxExtras, nearPd: e.target.value })}
+                        InputLabelProps={{ shrink: true }} inputProps={{ 'data-rx-extra': 'near-pd', style: { fontSize: '0.8rem' } }} />
+                    </Grid>
+                    <Grid item xs={4} sm={6} md={1.7}>
+                      <TextField type="date" fullWidth size="small" label="Next Review" value={rxExtras.nextReviewDate}
+                        onChange={(e) => setRxExtras({ ...rxExtras, nextReviewDate: e.target.value })}
+                        InputLabelProps={{ shrink: true }} inputProps={{ 'data-rx-extra': 'next-review', style: { fontSize: '0.8rem' } }} />
+                    </Grid>
+                    <Grid item xs={12} sm={9} md={2.6}>
+                      <TextField fullWidth size="small" label="Prescription Notes" value={rxExtras.notes}
+                        onChange={(e) => setRxExtras({ ...rxExtras, notes: e.target.value })}
+                        InputLabelProps={{ shrink: true }} inputProps={{ 'data-rx-extra': 'notes', style: { fontSize: '0.8rem' } }} />
+                    </Grid>
+                    <Grid item xs={12} sm={3} md={1.2}>
+                      <Button fullWidth size="small" variant="outlined" onClick={() => setActiveRxTab('history')}
+                        disabled={!selectedCustomerId} data-ns-action="previous-rx"
+                        sx={{ textTransform: 'none', fontWeight: 800, whiteSpace: 'nowrap' }}>Previous Rx</Button>
+                    </Grid>
+                  </Grid>
+                </Box>
+              </Box>
+            ) : showRx && activeRxTab === 'history' ? (
+              // The customer's earlier prescriptions: "Use this Rx" fills the grid and its details.
+              <Box sx={{ p: 1.5 }} data-ns-rx-history="1">
+                <PrescriptionHistoryPanel customerId={selectedCustomerId} mode="pick" compact onUse={applySavedPrescription} />
               </Box>
             ) : (
               <Box sx={{ p: 3, textAlign: 'center' }}>
                 <Typography variant="body2" color="text.secondary" fontWeight={600}>
-                  Prescription grid hidden or viewing power history timeline.
+                  Prescription grid hidden.
                 </Typography>
               </Box>
             )}
@@ -3879,7 +4091,22 @@ export default function NewSaleWizard({
                     />
                   </Grid>
 
-                  {isTaxEnabled && (
+                  {isTaxEnabled && serviceInput.serviceId && (
+                  <Grid item xs={6} sm={3} md={0.9}>
+                    {/* A Service Master service is taxed as the master says (Tax Applicable OFF =
+                        0%) — the server applies the same, so it isn't editable here. */}
+                    <Tooltip title="Tax for this service is set in Administration → Service Master" placement="top">
+                      <TextField
+                        fullWidth size="small" label={taxLabel} data-service-tax
+                        value={serviceTaxLabel({ taxApplicable: Number(serviceInput.taxPercent) > 0, taxRate: serviceInput.taxPercent,
+                          taxType: serviceInput.taxInclusive ? TAX_INCLUSIVE : 'EXCLUSIVE' })}
+                        InputProps={{ readOnly: true }}
+                        inputProps={{ style: { fontWeight: 900, textAlign: 'center', fontSize: '0.72rem' } }}
+                      />
+                    </Tooltip>
+                  </Grid>
+                  )}
+                  {isTaxEnabled && !serviceInput.serviceId && (
                   <Grid item xs={6} sm={3} md={0.9}>
                     <Autocomplete
                       freeSolo
@@ -4097,7 +4324,7 @@ export default function NewSaleWizard({
                             </Box>
                           )}
                         </TableCell>
-                        <TableCell align="center"><StockBadge stock={stock} /></TableCell>
+                        <TableCell align="center"><StockBadge stock={stock} lens={isLensMatch(src)} /></TableCell>
                         <TableCell sx={{ fontSize: '0.8rem' }}>{src.modelNo || '—'}</TableCell>
                         <TableCell sx={{ fontSize: '0.8rem' }}>{src.color || '—'}</TableCell>
                         <TableCell sx={{ fontSize: '0.8rem' }}>{src.size || '—'}</TableCell>
@@ -4119,8 +4346,8 @@ export default function NewSaleWizard({
                         {isTaxEnabled && <TableCell align="right" sx={{ fontSize: '0.8rem', color: '#0f766e' }}>{formatCurrency(line.tax)} ({line.taxPercent || 0}%)</TableCell>}
                         <TableCell align="right" sx={{ fontWeight: 900, color: 'primary.main', fontSize: '0.85rem' }}>{formatCurrency(line.total)}</TableCell>
                         <TableCell align="center">
-                          <Tooltip title={outOfStock ? 'Out of stock — use + Add Item for a back-order' : 'Add to bill'}>
-                            <IconButton size="small" color={outOfStock ? 'error' : 'success'} onClick={(e) => { e.stopPropagation(); addMatch(src); }}>
+                          <Tooltip title={outOfStock ? 'Out of stock — use + Add Item for a back-order' : isLensToOrderMatch(src) ? 'Add — lens to order from the supplier' : 'Add to bill'}>
+                            <IconButton size="small" color={outOfStock ? 'error' : 'success'} data-add-match={i} onClick={(e) => { e.stopPropagation(); addMatch(src); }}>
                               {outOfStock ? <BlockIcon fontSize="small" /> : <AddIcon fontSize="small" />}
                             </IconButton>
                           </Tooltip>
@@ -4270,6 +4497,14 @@ export default function NewSaleWizard({
                         <TableCell sx={{ fontWeight: 800, color: isSvcRow ? '#b45309' : 'primary.main', fontSize: '0.8rem' }}>{row.barcode}</TableCell>
                         <TableCell sx={{ fontWeight: 700, fontSize: '0.8rem' }}>
                           {row.item}
+                          {showLineStatus && !isSvcRow && (() => {
+                            const st = lineStatusFor(row);
+                            return st && (
+                              <Chip size="small" data-line-status={st.code} label={st.label} color={st.color}
+                                variant={st.code === 'LENS_TO_ORDER' || st.code === 'OUT_OF_STOCK' ? 'filled' : 'outlined'}
+                                sx={{ ml: 0.75, height: 18, fontSize: '0.6rem', fontWeight: 900, verticalAlign: 'middle' }} />
+                            );
+                          })()}
                           {!isSvcRow && (row.supplier || row.rack) && (
                             <Box sx={{ fontSize: '0.62rem', fontWeight: 700, color: 'text.secondary', mt: 0.2 }}>
                               {row.supplier ? `Supplier: ${row.supplier}` : ''}
@@ -4360,7 +4595,9 @@ export default function NewSaleWizard({
                         <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.8rem' }}>{formatCurrency(row.gross || 0)}</TableCell>
                         {isTaxEnabled && (
                         <TableCell align="right" sx={{ fontSize: '0.8rem', color: '#0f766e' }}>
-                          {cellInput('taxPercent', { type: 'number', width: 44, align: 'right' })}
+                          {isSvcRow && row.serviceId
+                            ? (<Tooltip title="Set in Service Master"><Box component="span" data-service-tax-cell sx={{ fontWeight: 800 }}>{`${row.taxPercent || 0}%${row.taxInclusive ? ' incl.' : ''}`}</Box></Tooltip>)
+                            : cellInput('taxPercent', { type: 'number', width: 44, align: 'right' })}
                           <Box component="span" sx={{ fontSize: '0.62rem', color: 'text.secondary', display: 'block' }}>{formatCurrency(row.tax || 0)}</Box>
                         </TableCell>
                         )}
@@ -4573,7 +4810,9 @@ export default function NewSaleWizard({
                       </Grid>
                       {isTaxEnabled && (
                       <Grid item xs={6}>
-                        <TextField select fullWidth size="small" label={`${taxLabel} %`} value={editDialogRow.taxPercent} onChange={fld('taxPercent')}>
+                        <TextField select fullWidth size="small" label={`${taxLabel} %`} value={editDialogRow.taxPercent} onChange={fld('taxPercent')}
+                          disabled={Boolean(editDialogRow.serviceId && editDialogRow.itemType === 'SERVICE')}
+                          helperText={editDialogRow.serviceId && editDialogRow.itemType === 'SERVICE' ? 'Set in Service Master' : undefined}>
                           {taxSlabItems(editDialogRow.taxPercent)}
                         </TextField>
                       </Grid>
@@ -4784,6 +5023,14 @@ export default function NewSaleWizard({
                   >
                     {isSaving ? 'Saving…' : `${completeLabel} (F10)`}
                   </Button>
+                  {docType === 'Order' && (
+                    <FormControlLabel
+                      sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '0.72rem', fontWeight: 700 } }}
+                      control={<Checkbox size="small" checked={autoPrintOrder} data-auto-print-order
+                        onChange={(e) => { setAutoPrintOrder(e.target.checked); writeAutoPrintOrder(e.target.checked); }} />}
+                      label="Auto-print Order / Rx after saving"
+                    />
+                  )}
                 </Stack>
               </Grid>
 
@@ -4897,7 +5144,7 @@ export default function NewSaleWizard({
             aria-labelledby="new-sale-locked-title"
             sx={{
               position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 1250,
-              width: 'calc(100% - 32px)', maxWidth: 460, p: 3, borderRadius: 3,
+              width: 'calc(100% - 32px)', maxWidth: 600, p: 3, borderRadius: 3,
               textAlign: 'center', border: '2px solid', borderColor: 'success.main',
             }}
           >
@@ -4965,6 +5212,17 @@ export default function NewSaleWizard({
             >
               Print {salesKindLabel(lastCompletedOrder.docType)} Receipt (A4 / A5 / Thermal / PDF)
             </Button>
+
+            {/* Confirm the order, print it / its prescription, view the Rx — straight after saving. */}
+            {lastCompletedOrder.docType !== 'Quotation' && isBackendUuid(lastCompletedOrder.id) && (
+              <Box sx={{ mt: 1.5, textAlign: 'left' }} data-ns-saved-actions="1">
+                <OrderPrintActions
+                  variant="buttons"
+                  order={{ ...lastCompletedOrder, invoice_number: lastCompletedOrder.invoiceNumber }}
+                  onChanged={(inv) => setLastCompletedOrder((prev) => (prev ? { ...prev, orderStatus: inv.order_status || '' } : prev))}
+                />
+              </Box>
+            )}
 
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
               Shortcut: <b>F2</b> or <b>Alt + N</b>

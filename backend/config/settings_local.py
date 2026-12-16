@@ -38,7 +38,7 @@ if _windows_dir.is_dir() and str(_windows_dir) not in sys.path:
     sys.path.append(str(_windows_dir))
 GTRADE_MODE = os.environ.get('GTRADE_MODE', 'standalone')
 GTRADE_INSTALL_ID = os.environ.get('GTRADE_INSTALL_ID', '')
-GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.1')
+GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.5')
 # Oldest desktop client this server accepts (Electron compares on connect).
 GTRADE_MIN_CLIENT_VERSION = os.environ.get('GTRADE_MIN_CLIENT_VERSION', '1.0.0')
 
@@ -170,7 +170,9 @@ INSTALLED_APPS = [a for a in INSTALLED_APPS if a != 'apps.releases']
 GTRADE_LICENSE_SIGNING_KEY_ID = GTRADE_LICENSE_SIGNING_KEY = ''
 GTRADE_LICENSE_SIGNING_KEY_FILE = '' if RUNNING_TESTS else str(DATA_ROOT / 'config' / 'license' / 'vendor-signing.dpapi')
 GTRADE_LICENSE_VERIFY_KEYS = ''
-MIDDLEWARE = [*MIDDLEWARE, 'apps.licensing.middleware.LicenseEnforcementMiddleware']
+MIDDLEWARE = [*MIDDLEWARE, 'apps.licensing.middleware.LicenseEnforcementMiddleware',
+              # Last write time for the automatic daily backup (gtrade_ctl/daily_backup.py).
+              'apps.common.local_write_marker.LocalWriteMarkerMiddleware']
 
 # Licence verification uses public keys only (apps/licensing/keys.py). The vendor's private signing
 # key never ships. Dev mode (development licences signed by a gtl-dev-* key) is refused in a

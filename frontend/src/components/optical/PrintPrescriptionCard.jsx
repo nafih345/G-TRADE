@@ -1,42 +1,29 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
+import { professionalRoleLabel } from '../../utils/professionalNames';
 import {
   Box, Card, Typography, Grid, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, Paper,
-  Divider, Button, Chip, Stack, ToggleButtonGroup, ToggleButton
+  Button, Chip, Stack
 } from '@mui/material';
-import { 
-  Print as PrintIcon, 
-  Share as ShareIcon,
+import {
+  Print as PrintIcon,
   WhatsApp as WhatsAppIcon,
   Email as EmailIcon,
   ShoppingCartOutlined as SalesIcon,
-  QrCode2 as QrCodeIcon,
   QrCode as BarcodeIcon,
-  CheckCircle as VerifiedIcon
 } from '@mui/icons-material';
+import EyeTestReportDialog from './EyeTestReportDialog';
 
-// Page geometry for the two supported sizes. Doctors can type arbitrarily long text into the
-// free-text fields (chief complaints, diagnosis remarks, advice, ...), so a fixed shrink guess
-// isn't reliable — a short record should print at full size exactly as it looks on screen, a
-// verbose one can genuinely run past one physical page and needs shrinking to still fit on one.
-// handleTriggerPrint measures the actual rendered height and only shrinks when it would
-// otherwise overflow onto a second, mostly-blank page.
+// The on-screen prescription summary of a visit. Printing goes through the Bill & Invoice
+// Designer (Prescription / Rx Report template, or any other Eye Test print) — the old in-page
+// window.print() of this card printed the whole app page with every section collapsed (see
+// index.css), so labels overlapped and the logo dropped out.
 //
-// The shrink uses `transform: scale` on #prescription-print-area, wrapped by
-// #prescription-print-wrap with an explicit pixel height — NOT the `zoom` CSS property. `zoom`
-// reports correctly through getComputedStyle and renders correctly in a live print preview, but
-// Chromium's print-to-PDF pipeline (used by both "Save as PDF" and this app's automated tests)
-// does not reliably apply it, silently ignoring the shrink and letting content overflow to a
-// second page anyway. `transform: scale` is a standard, universally-honored property; pairing it
-// with an explicit wrapper height (transform doesn't change layout size, only paint) keeps
-// pagination correct too.
-const PAGE_TARGET = {
-  A4: { pageSize: 'A4', widthMm: 210, heightMm: 297, marginMm: 12 },
-  A5: { pageSize: 'A5', widthMm: 148, heightMm: 210, marginMm: 8 }
-};
-const MM_TO_PX = 96 / 25.4;
-const MIN_SCALE = 0.55;
+// Only recorded values are shown: an empty field stays empty (no 0.00 / 6/6 / PD 63 / sample
+// diagnosis), so a blank on screen or paper never looks like a measured result.
+const v = (x) => (x === undefined || x === null || String(x).trim() === '' ? '' : String(x));
+const withDeg = (x) => (v(x) ? `${v(x)}°` : '');
 
 export default function PrintPrescriptionCard({
   patientData,
@@ -44,95 +31,26 @@ export default function PrintPrescriptionCard({
   diagnosis,
   prescription,
   medicalHistory,
-  onNavigateToSales
+  onNavigateToSales,
+  // A saved visit (Patient History): printed from its own saved record, not the props above.
+  exam = null,
 }) {
-  const [paperSize, setPaperSize] = useState('A4');
-  // MUI's Grid `sm` breakpoint resolves against the actual browser viewport, not this card's own
-  // (much narrower, on A5) rendered width — so at A5 print width those two/three-column rows
-  // would otherwise still try to lay out as wide desktop columns, cramming each into a sliver
-  // and wrapping their text far more than the same content needs when stacked full-width.
-  // Forcing every such row to stack (sm=12) for A5 keeps each box comfortably readable.
   const store = useStoreProfile();
   const storeCompany = companyFromProfile(store);
-  const smCol = (value) => (paperSize === 'A5' ? 12 : value);
-
-  const handleTriggerPrint = () => {
-    const target = PAGE_TARGET[paperSize];
-    const original = document.getElementById('prescription-print-area');
-    const maxContentHeightPx = (target.heightMm - target.marginMm * 2) * MM_TO_PX;
-    const widthPx = target.widthMm * MM_TO_PX;
-
-    // Measure how tall the card actually renders at this page's real physical width — off-screen,
-    // unscaled, with the same padding print uses — so the shrink factor is based on real content,
-    // not a guess.
-    let contentHeightPx = 0;
-    if (original) {
-      const clone = original.cloneNode(true);
-      clone.removeAttribute('id');
-      clone.style.position = 'fixed';
-      clone.style.left = '-9999px';
-      clone.style.top = '0';
-      clone.style.transform = 'none';
-      clone.style.width = `${target.widthMm}mm`;
-      clone.style.minHeight = '0';
-      clone.style.maxHeight = 'none';
-      clone.style.padding = '20px';
-      document.body.appendChild(clone);
-      contentHeightPx = clone.scrollHeight;
-      document.body.removeChild(clone);
-    }
-
-    const scale = contentHeightPx > maxContentHeightPx
-      ? Math.max(MIN_SCALE, maxContentHeightPx / contentHeightPx)
-      : 1;
-    // The wrapper's height is the card's real natural height post-scale: exactly the natural
-    // size when nothing needs shrinking (so short content prints at full size, ending exactly
-    // where it ends on screen — no artificial blank space forced below it), or exactly the
-    // page's available height when it does (guaranteeing a single page).
-    const wrapHeightPx = scale === 1 ? contentHeightPx : maxContentHeightPx;
-
-    let styleTag = document.getElementById('dynamic-rx-print-size');
-    if (!styleTag) {
-      styleTag = document.createElement('style');
-      styleTag.id = 'dynamic-rx-print-size';
-      document.head.appendChild(styleTag);
-    }
-    styleTag.textContent = `
-      @media print {
-        @page { size: ${target.pageSize} portrait; margin: ${target.marginMm}mm; }
-        #prescription-print-wrap {
-          width: ${target.widthMm}mm !important;
-          min-height: 0 !important;
-          max-height: ${wrapHeightPx}px !important;
-          height: ${wrapHeightPx}px !important;
-          overflow: hidden !important;
-        }
-        #prescription-print-area {
-          width: ${widthPx}px !important;
-          padding: 20px !important;
-          transform: scale(${scale}) !important;
-          transform-origin: top left !important;
-        }
-      }
-    `;
-    // Give the browser a paint cycle to apply the freshly-injected stylesheet before print
-    // captures the layout — calling window.print() in the very same tick occasionally races
-    // ahead of style recalculation, printing against the pre-injection (unscaled) layout.
-    // The injected @page is global: drop it once printing ends so a later print of another
-    // screen does not inherit the prescription's paper size.
-    const cleanup = () => {
-      window.removeEventListener('afterprint', cleanup);
-      document.getElementById('dynamic-rx-print-size')?.remove();
-    };
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        window.addEventListener('afterprint', cleanup);
-        const result = window.print();
-        // Desktop app: print() resolves when its preview closes. Browsers fire 'afterprint'.
-        if (result && typeof result.then === 'function') result.finally(cleanup);
-      });
-    });
-  };
+  const [printOpen, setPrintOpen] = useState(false);
+  const visit = useMemo(() => exam || {
+    __exam: true,
+    testNo: diagnosis?.testNo || patientData?.testNo || '',
+    date: patientData?.date || '',
+    patientId: patientData?.id || '',
+    name: patientData?.name || '',
+    phone: patientData?.phone || '',
+    age: patientData?.age || '',
+    gender: patientData?.gender || '',
+    assignedOptometrist: patientData?.assignedOptometrist || '',
+    patientData, subjectiveRefraction, diagnosisData: diagnosis, prescription, medicalHistory,
+  }, [exam, patientData, subjectiveRefraction, diagnosis, prescription, medicalHistory]);
+  const examDate = v(exam?.date) || v(String(exam?.examination_date || '').slice(0, 10)) || v(patientData?.date);
 
   return (
     <Card elevation={0} sx={{ p: 4, border: '1px solid', borderColor: 'divider', borderRadius: 3, bgcolor: 'background.paper' }}>
@@ -148,16 +66,6 @@ export default function PrintPrescriptionCard({
         </Box>
 
         <Stack direction="row" spacing={1.5} flexWrap="wrap" alignItems="center">
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={paperSize}
-            onChange={(e, val) => val && setPaperSize(val)}
-            sx={{ mr: 0.5 }}
-          >
-            <ToggleButton value="A4" sx={{ textTransform: 'none', fontWeight: 700, px: 2 }}>A4</ToggleButton>
-            <ToggleButton value="A5" sx={{ textTransform: 'none', fontWeight: 700, px: 2 }}>A5</ToggleButton>
-          </ToggleButtonGroup>
           <Button
             variant="outlined"
             color="success"
@@ -189,7 +97,7 @@ export default function PrintPrescriptionCard({
             variant="contained" 
             color="primary" 
             startIcon={<PrintIcon />}
-            onClick={handleTriggerPrint}
+            onClick={() => setPrintOpen(true)} data-testid="rx-card-print"
             sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700, px: 3 }}
           >
             Print Prescription
@@ -198,11 +106,11 @@ export default function PrintPrescriptionCard({
       </Box>
 
       {/* Actual Printable Prescription Document Box */}
-      <Box id="prescription-print-wrap">
-      <Box id="prescription-print-area" sx={{ p: 5, border: '2px solid #0f172a', borderRadius: 2, bgcolor: '#ffffff', color: '#0f172a' }}>
+      <Box>
+      <Box sx={{ p: 5, border: '2px solid #0f172a', borderRadius: 2, bgcolor: '#ffffff', color: '#0f172a' }}>
         {/* Clinic Branding Header */}
         <Grid container spacing={2} alignItems="center" sx={{ pb: 3, borderBottom: '2px solid #0f172a' }}>
-          <Grid item xs={8}>
+          <Grid item xs={12}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
               {store.logo_data_url && (
                 <Box component="img" src={store.logo_data_url} alt="" sx={{ height: 64, maxWidth: 120, objectFit: 'contain' }} />
@@ -222,35 +130,29 @@ export default function PrintPrescriptionCard({
                 store.clinical_reg_no && `Reg No: ${store.clinical_reg_no}`].filter(Boolean).join(' • ')}
             </Typography>
           </Grid>
-          <Grid item xs={4} sx={{ textAlign: 'right' }}>
-            <Box sx={{ display: 'inline-block', p: 1.5, border: '1px solid #e2e8f0', borderRadius: 1.5, textTransform: 'center' }}>
-              <QrCodeIcon sx={{ fontSize: 68, color: '#0f172a' }} />
-              <Typography variant="body2" display="block" fontWeight={700}>Rx Verification</Typography>
-            </Box>
-          </Grid>
         </Grid>
 
         {/* Patient & Examination Metadata */}
         <Grid container spacing={3} sx={{ my: 4, p: 3, bgcolor: '#f8fafc', borderRadius: 2, border: '1px solid #e2e8f0' }}>
-          <Grid item xs={6} sm={smCol(3)}>
+          <Grid item xs={6} sm={(3)}>
             <Typography variant="body2" color="text.secondary" display="block">Patient ID</Typography>
             <Typography variant="h6" fontWeight={800}>{patientData?.id}</Typography>
           </Grid>
-          <Grid item xs={6} sm={smCol(3)}>
+          <Grid item xs={6} sm={(3)}>
             <Typography variant="body2" color="text.secondary" display="block">Patient Name</Typography>
             <Typography variant="h6" fontWeight={800}>{patientData?.name}</Typography>
           </Grid>
-          <Grid item xs={6} sm={smCol(2)}>
+          <Grid item xs={6} sm={(2)}>
             <Typography variant="body2" color="text.secondary" display="block">Age / Gender</Typography>
-            <Typography variant="h6" fontWeight={700}>{patientData?.age} Yrs / {patientData?.gender}</Typography>
+            <Typography variant="h6" fontWeight={700}>{[v(patientData?.age) && `${patientData.age} Yrs`, v(patientData?.gender)].filter(Boolean).join(' / ')}</Typography>
           </Grid>
-          <Grid item xs={6} sm={smCol(2)}>
+          <Grid item xs={6} sm={(2)}>
             <Typography variant="body2" color="text.secondary" display="block">Mobile</Typography>
             <Typography variant="h6" fontWeight={700}>{patientData?.phone}</Typography>
           </Grid>
-          <Grid item xs={12} sm={smCol(2)}>
+          <Grid item xs={12} sm={(2)}>
             <Typography variant="body2" color="text.secondary" display="block">Exam Date</Typography>
-            <Typography variant="h6" fontWeight={700}>{new Date().toLocaleDateString()}</Typography>
+            <Typography variant="h6" fontWeight={700}>{examDate}</Typography>
           </Grid>
         </Grid>
 
@@ -291,39 +193,39 @@ export default function PrintPrescriptionCard({
                   ACCP
                 </TableCell>
                 <TableCell align="center" sx={{ fontWeight: 800, fontSize: '0.85rem', color: '#2563eb', bgcolor: '#eff6ff', borderRight: '1px solid #bfdbfe' }}>DV</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{subjectiveRefraction?.od?.sph || '0.00'}</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{subjectiveRefraction?.od?.cyl || '0.00'}</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{subjectiveRefraction?.od?.axis || '0'}°</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem', borderRight: '1px solid #bfdbfe' }}>{subjectiveRefraction?.od?.va || '6/6'}</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{subjectiveRefraction?.os?.sph || '0.00'}</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{subjectiveRefraction?.os?.cyl || '0.00'}</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{subjectiveRefraction?.os?.axis || '0'}°</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem' }}>{subjectiveRefraction?.os?.va || '6/6'}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{v(subjectiveRefraction?.od?.sph)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{v(subjectiveRefraction?.od?.cyl)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{withDeg(subjectiveRefraction?.od?.axis)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem', borderRight: '1px solid #bfdbfe' }}>{v(subjectiveRefraction?.od?.va)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{v(subjectiveRefraction?.os?.sph)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{v(subjectiveRefraction?.os?.cyl)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1.15rem' }}>{withDeg(subjectiveRefraction?.os?.axis)}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem' }}>{v(subjectiveRefraction?.os?.va)}</TableCell>
               </TableRow>
 
               {/* ADD Row */}
               <TableRow>
                 <TableCell align="center" sx={{ fontWeight: 800, fontSize: '0.85rem', color: '#059669', bgcolor: '#ecfdf5', borderRight: '1px solid #bfdbfe' }}>ADD</TableCell>
                 <TableCell colSpan={3} align="center" sx={{ fontWeight: 800, fontSize: '1.1rem' }}>
-                  {subjectiveRefraction?.nearAdd || subjectiveRefraction?.odNv?.sph || '+0.00'}
+                  {v(subjectiveRefraction?.odNv?.sph) || v(subjectiveRefraction?.nearAdd)}
                 </TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem', borderRight: '1px solid #bfdbfe' }}>{subjectiveRefraction?.odNv?.va || 'N6'}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem', borderRight: '1px solid #bfdbfe' }}>{v(subjectiveRefraction?.odNv?.va)}</TableCell>
                 <TableCell colSpan={3} align="center" sx={{ fontWeight: 800, fontSize: '1.1rem' }}>
-                  {subjectiveRefraction?.nearAdd || subjectiveRefraction?.osNv?.sph || '+0.00'}
+                  {v(subjectiveRefraction?.osNv?.sph) || v(subjectiveRefraction?.nearAdd)}
                 </TableCell>
-                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem' }}>{subjectiveRefraction?.osNv?.va || 'N6'}</TableCell>
+                <TableCell align="center" sx={{ fontWeight: 800, fontSize: '1rem' }}>{v(subjectiveRefraction?.osNv?.va)}</TableCell>
               </TableRow>
             </TableBody>
           </Table>
         </TableContainer>
 
         <Typography variant="body2" color="text.secondary" sx={{ mb: 4, textAlign: 'right' }}>
-          Pupil Distance (P.D.): <strong>{subjectiveRefraction?.pd || '63'} mm</strong>
+          Pupil Distance (P.D.): <strong>{v(subjectiveRefraction?.pd) ? `${subjectiveRefraction.pd} mm` : '—'}</strong>
         </Typography>
 
         {/* Selected Lens & Frame Recommendations */}
         <Grid container spacing={3} sx={{ mb: 4 }}>
-          <Grid item xs={12} sm={smCol(7)}>
+          <Grid item xs={12} sm={(7)}>
             <Box sx={{ p: 2.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc', height: '100%' }}>
               <Typography variant="body2" fontWeight={800} color="text.secondary" display="block" sx={{ textTransform: 'uppercase', mb: 1.5 }}>
                 Optical Lens Recommendations
@@ -334,21 +236,21 @@ export default function PrintPrescriptionCard({
                     <Chip key={i} label={lens} sx={{ fontWeight: 700, fontSize: '0.85rem', height: 32, bgcolor: '#e0e7ff', color: '#3730a3' }} />
                   ))
                 ) : (
-                  <Typography variant="body1" fontStyle="italic">Single Vision / Anti-Reflection Lens recommended.</Typography>
+                  <Typography variant="body2" color="text.secondary">No lens recommendation recorded.</Typography>
                 )}
               </Box>
             </Box>
           </Grid>
-          <Grid item xs={12} sm={smCol(5)}>
+          <Grid item xs={12} sm={(5)}>
             <Box sx={{ p: 2.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc', height: '100%' }}>
               <Typography variant="body2" fontWeight={800} color="text.secondary" display="block" sx={{ textTransform: 'uppercase', mb: 1 }}>
                 Clinical Diagnosis & Remarks
               </Typography>
               <Typography variant="body1" fontWeight={700}>
-                {diagnosis?.primary || 'Compound Myopic Astigmatism'}
+                {v(diagnosis?.primary) || '—'}
               </Typography>
               <Typography variant="body2" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
-                {diagnosis?.remarks || 'Wear glasses for distance vision and computer monitor usage.'}
+                {v(diagnosis?.remarks)}
               </Typography>
             </Box>
           </Grid>
@@ -356,13 +258,13 @@ export default function PrintPrescriptionCard({
 
         {/* Doctor's Advice, Medical History & Next Review */}
         <Grid container spacing={3} sx={{ mb: 4 }}>
-          <Grid item xs={12} sm={smCol(7)}>
+          <Grid item xs={12} sm={(7)}>
             <Box sx={{ p: 2.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc', height: '100%' }}>
               <Typography variant="body2" fontWeight={800} color="text.secondary" display="block" sx={{ textTransform: 'uppercase', mb: 1 }}>
                 Doctor's Advice & Ergonomics
               </Typography>
               <Typography variant="body1">
-                {diagnosis?.advice || 'Take regular breaks during near work; maintain adequate lighting while reading.'}
+                {v(diagnosis?.advice) || '—'}
               </Typography>
               {medicalHistory?.complaints ? (
                 <Typography variant="body2" color="text.secondary" display="block" sx={{ mt: 1 }}>
@@ -371,13 +273,13 @@ export default function PrintPrescriptionCard({
               ) : null}
             </Box>
           </Grid>
-          <Grid item xs={12} sm={smCol(5)}>
+          <Grid item xs={12} sm={(5)}>
             <Box sx={{ p: 2.5, border: '1px solid #bfdbfe', borderRadius: 2, bgcolor: '#eff6ff', height: '100%' }}>
               <Typography variant="body2" fontWeight={800} color="text.secondary" display="block" sx={{ textTransform: 'uppercase', mb: 1 }}>
                 Next Review Date
               </Typography>
               <Typography variant="h6" fontWeight={800} color="#2563eb">
-                {diagnosis?.nextReviewDate || 'To be advised at next visit'}
+                {v(diagnosis?.nextReviewDate) || '—'}
               </Typography>
             </Box>
           </Grid>
@@ -401,13 +303,14 @@ export default function PrintPrescriptionCard({
                 {patientData?.assignedOptometrist || ' ' /* blank signature line, never a sample name */}
               </Typography>
               <Typography variant="body2" color="text.secondary" display="block">
-                Optometrist signature
+                {professionalRoleLabel(patientData?.assignedOptometrist, 'Optometrist')} signature
               </Typography>
             </Box>
           </Grid>
         </Grid>
       </Box>
       </Box>
+      <EyeTestReportDialog open={printOpen} exam={visit} initialType="PRESCRIPTION" onClose={() => setPrintOpen(false)} />
     </Card>
   );
 }

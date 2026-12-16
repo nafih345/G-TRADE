@@ -44,6 +44,7 @@ from .party_ledgers import party_account
 from .services import AccountingError, audit, create_journal, money
 
 ZERO = Decimal('0.00')
+OPENING_BILL_KIND = 'opening_balance'
 PARTY_KINDS = {'RV': ('customer', 'dealer'), 'PV': ('supplier',)}
 PAY_METHODS = ('Cash', 'Bank Transfer', 'Cheque', 'UPI', 'Card')
 CLAIM_DOC_TYPE = 'BILL_RECEIPT'
@@ -144,21 +145,50 @@ def _bill(kind, doc, number, date, due_date, total, paid, due, account, ref=''):
     return row
 
 
-def supplier_settled_by_vouchers(bill_ids=None):
-    """{purchase_invoice_id: amount} settled by live bill-to-bill Payment Vouchers."""
+def vouchers_settled(kind, bill_ids=None):
+    """{bill id: amount} settled by live bill-to-bill vouchers (manual RV / PV journals whose
+    metadata['bill_allocations'] name the bill) for one bill kind."""
     settled = {}
     wanted = {str(b) for b in bill_ids} if bill_ids is not None else None
+    if wanted is not None and not wanted:
+        return settled
     for meta in (JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
                                              metadata__has_key='bill_allocations')
                  .values_list('metadata', flat=True)):
         for a in (meta or {}).get('bill_allocations') or []:
-            if a.get('kind') != 'purchase_invoice' or (wanted is not None and a.get('id') not in wanted):
+            if a.get('kind') != kind or (wanted is not None and a.get('id') not in wanted):
                 continue
             settled[a['id']] = settled.get(a['id'], ZERO) + money(a.get('amount'))
     return settled
 
 
+def supplier_settled_by_vouchers(bill_ids=None):
+    """{purchase_invoice_id: amount} settled by live bill-to-bill Payment Vouchers."""
+    return vouchers_settled('purchase_invoice', bill_ids)
+
+
+def _with_opening_bills(kind, out, **kwargs):
+    """Add the posted Opening Entry bills of this party kind (opening_entries.py), oldest first."""
+    from .opening_entries import opening_bills
+    added = opening_bills(kind, **kwargs)
+    if not added:
+        return out
+    for party, bill in added:
+        out.setdefault(party, []).append(bill)
+    for bills in out.values():
+        bills.sort(key=lambda b: (b['date'] or timezone.localdate(), 0 if b['kind'] == 'opening_balance' else 1))
+    return out
+
+
 def open_bills(kind, party_ids=None, bill_ids=None, lock=False, date_from=None, date_to=None, branch_ids=None):
+    """Real bills (_open_document_bills) + posted Opening Entry bills: {party_id: [bill, ...]}."""
+    out = _open_document_bills(kind, party_ids=party_ids, bill_ids=bill_ids, lock=lock, date_from=date_from,
+                               date_to=date_to, branch_ids=branch_ids)
+    return _with_opening_bills(kind, out, party_ids=party_ids, bill_ids=bill_ids, lock=lock, date_from=date_from,
+                               date_to=date_to, branch_ids=branch_ids)
+
+
+def _open_document_bills(kind, party_ids=None, bill_ids=None, lock=False, date_from=None, date_to=None, branch_ids=None):
     """{party_id: [bill, ...]} of bills with something still due, oldest first. Party ids are
     the model's pk values. `lock` row-locks the bills (call inside a transaction). date_from /
     date_to narrow by bill date (invoice / purchase date), inclusive. `branch_ids` (a list) keeps
@@ -223,7 +253,8 @@ def open_bills(kind, party_ids=None, bill_ids=None, lock=False, date_from=None, 
 
     if kind == 'supplier':
         from apps.purchasing.models import PurchaseInvoice
-        from .posting_rules import build_purchase_payment, purchase_invoice_is_live
+        from .posting_rules import purchase_invoice_is_live
+        from .supplier_credits import bill_dues
         qs = PurchaseInvoice.objects.filter(grand_total__gt=0).exclude(status__in=('DRAFT', 'CANCELLED'))
         if party_ids is not None:
             qs = qs.filter(supplier_id__in=party_ids)
@@ -236,20 +267,21 @@ def open_bills(kind, party_ids=None, bill_ids=None, lock=False, date_from=None, 
         invoices = [pi for pi in qs.select_related('supplier__ledger_account__account_group',
                                                    'supplier__ledger_account__parent_account', 'bank_account')
                     .order_by('purchase_date', 'created_at') if purchase_invoice_is_live(pi)]
-        settled = supplier_settled_by_vouchers([pi.pk for pi in invoices]) if invoices else {}
+        # Paid at entry (exactly what the purchase_payment rule books) + PV allocations + credit
+        # adjustments + Credit-settled purchase returns against the bill: each of them is a
+        # debit on the supplier's payable, so the due always equals what the payable still
+        # carries for this bill (supplier_credits.bill_dues — shared with the Purchase Report).
+        dues = bill_dues(invoices)
         for pi in invoices:
-            # Paid at entry = exactly what the purchase_payment rule books, so the due amount
-            # always equals what the supplier's payable still carries for this bill.
-            plan = build_purchase_payment(pi)
-            paid_at_entry = plan['lines'][0]['debit'] if plan else ZERO
-            paid = paid_at_entry + settled.get(str(pi.pk), ZERO)
-            due = money(pi.grand_total) - paid
-            if due <= 0:
+            d = dues[pi.pk]
+            if d['due'] <= 0:
                 continue
             acc = supplier_payable(pi.supplier, accounts)
-            out.setdefault(pi.supplier_id, []).append(
-                _bill('purchase_invoice', pi, pi.invoice_number, pi.purchase_date, pi.due_date, pi.grand_total, paid,
-                      due, acc, ref=pi.supplier_invoice_number))
+            bill = _bill('purchase_invoice', pi, pi.invoice_number, pi.purchase_date, pi.due_date, pi.grand_total,
+                         d['paid'], d['due'], acc, ref=pi.supplier_invoice_number)
+            bill['returned'] = d['returned_applied']
+            bill['adjusted'] = d['adjusted']
+            out.setdefault(pi.supplier_id, []).append(bill)
         return out
 
     raise AccountingError(f"Unknown party type '{kind}'.")
@@ -454,7 +486,13 @@ def _receipt_result(number):
               'method': c.payment_method, 'source': ('sales', 'wholesale_collection', c.pk)}
              for c in WholesalePaymentCollection.objects.filter(receipt_number__startswith=prefix).order_by('receipt_number')]
     journals, failed = [], []
-    for r in rows:
+    for je in JournalEntry.objects.filter(status='POSTED', is_reversal=False, metadata__settlement_number=number):
+        journals.append(je.entry_number)
+        rows.append({'receipt_no': je.entry_number, 'bill': ', '.join(a.get('number', '') for a in
+                                                                      (je.metadata or {}).get('bill_allocations') or []),
+                     'amount': str(je.total_amount), 'method': 'Opening balance receipt', 'journal': je.entry_number})
+    rows_docs = [r for r in rows if 'source' in r]
+    for r in rows_docs:
         module, event, pk = r.pop('source')
         e = JournalEntry.objects.filter(source_module=module, source_event=event, reference_id=pk,
                                         status='POSTED', is_reversal=False).first()
@@ -515,11 +553,20 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
 
         on_account = data.get('on_account') or ZERO
         receipts = {}   # bill id -> [receipt numbers made for it]
+        # Opening Entry bills have no sales document: they are settled by one manual RV journal.
+        opening_ids = {bid for bid, b in bills.items() if b['kind'] == OPENING_BILL_KIND}
+        opening_pairs = []
         if kind == 'customer':
             from apps.sales.models import Invoice, Payment
             from apps.sales.views import _shift_invoice_paid
-            invoices = {str(i.pk): i for i in Invoice.objects.filter(pk__in=[a['bill'] for a in data['allocations']])}
-            for n, (a, pay, amount) in enumerate(_pair(data['allocations'], data['payments'], on_account), start=1):
+            invoices = {str(i.pk): i for i in Invoice.objects.filter(
+                pk__in=[a['bill'] for a in data['allocations'] if str(a['bill']) not in opening_ids])}
+            n = 0
+            for a, pay, amount in _pair(data['allocations'], data['payments'], on_account):
+                if a['bill'] is not None and str(a['bill']) in opening_ids:
+                    opening_pairs.append((a, pay, amount))
+                    continue
+                n += 1
                 inv = invoices[str(a['bill'])] if a['bill'] is not None else None
                 # No bill = on account: an unattached receipt books to Customer Advances.
                 Payment.objects.create(
@@ -533,7 +580,12 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
                     receipts.setdefault(str(inv.pk), []).append(f"{number}/{n}")
         else:
             from apps.sales.models import Dealer, WholesaleInvoice, WholesalePaymentCollection
-            for n, (a, pay, amount) in enumerate(_pair(data['allocations'], data['payments'], on_account), start=1):
+            n = 0
+            for a, pay, amount in _pair(data['allocations'], data['payments'], on_account):
+                if a['bill'] is not None and str(a['bill']) in opening_ids:
+                    opening_pairs.append((a, pay, amount))
+                    continue
+                n += 1
                 on_bill = a['bill'] is not None
                 WholesalePaymentCollection.objects.create(
                     receipt_number=f"{number}/{n}", dealer=party,
@@ -548,6 +600,8 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
                 if on_bill:
                     receipts.setdefault(str(a['bill']), []).append(f"{number}/{n}")
             for a in data['allocations']:
+                if str(a['bill']) in opening_ids:
+                    continue
                 inv = WholesaleInvoice.objects.get(pk=a['bill'])
                 paid = money(inv.paid_amount) + a['amount']
                 due = max(money(inv.grand_total) - paid, ZERO)
@@ -558,10 +612,18 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
             total = sum((a['amount'] for a in data['allocations']), ZERO) + on_account
             Dealer.objects.filter(pk=party.pk).update(outstanding_balance=F('outstanding_balance') - total)
 
+        opening_journal = None
+        if opening_pairs:
+            opening_journal = _opening_receipt_journal(number, key, kind, party, bills, opening_pairs, bank_of,
+                                                       narration, data['date'], user=user, branch=branch)
+            for a, _pay, _amount in opening_pairs:
+                receipts.setdefault(str(a['bill']), [])
+                if opening_journal.entry_number not in receipts[str(a['bill'])]:
+                    receipts[str(a['bill'])].append(opening_journal.entry_number)
         total = sum((a['amount'] for a in data['allocations']), ZERO) + on_account
         _record_settlement('RV', number, data, kind, party, bills,
                            [_pay_record(p, bank_of[id(p)]) for p in data['payments']],
-                           receipts=receipts, branch=branch, user=user)
+                           journal=opening_journal, receipts=receipts, branch=branch, user=user)
         audit('BILL_RECEIPT', 'settlement', number,
               f"Bill-to-bill receipt {number} ₹{total} from {_party_row(kind, party)['name']}",
               after={'party_kind': kind, 'party': str(party.pk), 'on_account': str(on_account),
@@ -571,6 +633,33 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
         if own_book:
             book.save()
     return number, True
+
+
+def _opening_receipt_journal(number, key, kind, party, bills, pairs, bank_of, narration, date, user=None, branch=None):
+    """One Receipt Voucher (Dr Cash / Bank per pay mode, Cr the opening bill's receivable) for the
+    Opening Entry bills of a bill-to-bill receipt. Its metadata['bill_allocations'] is what makes
+    open_bills count them as settled; reversing it re-opens them."""
+    accounts = _Accounts()
+    lines, allocations = [], {}
+    for a, pay, amount in pairs:
+        bill = bills[str(a['bill'])]
+        acc = bank_of[id(pay)] or accounts.role(payment_role(pay['method']))
+        lines.append({'account': acc, 'debit': amount, 'credit': ZERO,
+                      'memo': ' '.join(x for x in (pay['method'], _pay_note(pay)) if x)})
+        lines.append({'account': bill['account_id'], 'debit': ZERO, 'credit': amount,
+                      'memo': ' · '.join(x for x in (f"Settles opening balance {bill['number']}", a['narration']) if x)})
+        al = allocations.setdefault(bill['id'], {'kind': OPENING_BILL_KIND, 'id': bill['id'], 'number': bill['number'],
+                                                 'amount': ZERO})
+        al['amount'] += amount
+    row = _party_row(kind, party)
+    return create_journal(
+        lines=lines, date=date, voucher_type_code='RV',
+        narration=narration or f"Receipt Voucher — {row['name']} (opening balance, {number})",
+        source_module='financial', source_event='voucher', source_number=row['name'][:80],
+        reference_type='RECEIPT_VOUCHER', user=user, branch=branch, idempotency_key=f"{key}:opening"[:120],
+        metadata={'bill_allocations': [dict(v, amount=str(v['amount'])) for v in allocations.values()],
+                  'party': {'kind': kind, 'id': str(party.pk), 'name': row['name'], 'code': row['code'] or ''},
+                  'settlement_number': number})
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +690,7 @@ def post_bill_payment(data, user=None, book=None, branch=None, branch_ids=None):
             lines.append({'account': bill['account_id'], 'debit': a['amount'], 'credit': ZERO,
                           'memo': ' · '.join(x for x in (f"Settles {bill['number']}" + (f" (bill {bill['ref']})" if bill['ref'] else ''),
                                                          a['narration']) if x)})
-            allocations.append({'kind': 'purchase_invoice', 'id': bill['id'], 'number': bill['number'],
+            allocations.append({'kind': bill['kind'], 'id': bill['id'], 'number': bill['number'],
                                 'amount': str(a['amount'])})
         if on_account > 0:
             lines.append({'account': supplier_payable(supplier, accounts), 'debit': on_account, 'credit': ZERO,
@@ -641,13 +730,44 @@ def post_bill_payment(data, user=None, book=None, branch=None, branch_ids=None):
     return entry, True
 
 
+def _check_credit_suppliers(entry):
+    """After a manual journal is reversed: its suppliers' credit adjustments must still be covered."""
+    from apps.purchasing.models import Supplier
+    from .supplier_credits import check_supplier_credits
+    ids = set(Supplier.all_objects.filter(ledger_account_id__in=entry.lines.values('account_id')).values_list('pk', flat=True))
+    party = (entry.metadata or {}).get('party') or {}
+    if party.get('kind') == 'supplier' and party.get('id'):
+        ids.add(party['id'])
+    for s in Supplier.all_objects.filter(pk__in=list(ids)).order_by('pk'):
+        check_supplier_credits(s, f"Reversing {entry.entry_number}")
+
+
 def on_voucher_reversed(entry):
     """A reversed bill-to-bill Payment Voucher re-opens its bills (open_bills counts live vouchers
     only); put the supplier's outstanding balance back to match."""
     from apps.purchasing.models import Supplier
     meta = entry.metadata or {}
     party = meta.get('party') or {}
-    if 'bill_allocations' not in meta or party.get('kind') != 'supplier':
+    # A voucher whose supplier credit (advance / plain payment) an adjustment has used — or whose
+    # reversal shrinks a credit an adjustment relies on — cannot be undone underneath it.
+    _check_credit_suppliers(entry)
+    if 'bill_allocations' not in meta or meta.get('credit_adjustment'):
+        # A credit adjustment moves nothing on the supplier's balance (net zero on the payable):
+        # reversing it simply re-opens its bills and frees its credits.
+        return
+    if party.get('kind') in ('customer', 'dealer'):
+        # An Opening Entry receipt (RV journal): its bills re-open by themselves; the settlement
+        # record is marked reversed when the journal was all it booked.
+        from apps.sales.models import Dealer
+        settlement = BillSettlement.objects.filter(journal_entry=entry).first()
+        if settlement and not settlement.on_account_amount and not settlement.allocations.exclude(
+                bill_kind=OPENING_BILL_KIND).exists():
+            BillSettlement.objects.filter(pk=settlement.pk).update(status='REVERSED', updated_at=timezone.now())
+        if party.get('kind') == 'dealer':
+            total = sum((money(a.get('amount')) for a in meta['bill_allocations']), ZERO)
+            Dealer.objects.filter(pk=party.get('id')).update(outstanding_balance=F('outstanding_balance') + total)
+        return
+    if party.get('kind') != 'supplier':
         return
     BillSettlement.objects.filter(journal_entry=entry).update(status='REVERSED', updated_at=timezone.now())
     total = sum((money(a.get('amount')) for a in meta['bill_allocations']), ZERO) + money(meta.get('on_account'))

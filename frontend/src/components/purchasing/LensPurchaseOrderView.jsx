@@ -34,6 +34,7 @@ import {
 } from '../../utils/lensPurchaseOrders';
 import { currencyPrefix } from '../../utils/localeFormat.js';
 import CurrencySymbol from '../common/CurrencySymbol.jsx';
+import { confirmDelete } from '../../utils/deleteManager';
 
 const API = '/api/purchase/lens-orders/';
 const todayStr = () => new Date().toISOString().slice(0, 10);
@@ -1018,13 +1019,16 @@ export default function LensPurchaseOrderView({ suppliers: allSuppliers = [], on
               const reason = window.prompt(`Cancel ${menuPo.po_number}? Its lenses become orderable again.\n\nReason (optional):`, '');
               if (reason !== null) post(menuPo, 'cancel', { reason }, `${menuPo.po_number} cancelled.`);
             }}><ListItemIcon><CancelIcon fontSize="small" color="error" /></ListItemIcon><ListItemText>Cancel PO</ListItemText></MenuItem>),
-          menuPo.status === 'DRAFT' && (
+          ['DRAFT', 'CANCELLED'].includes(menuPo.status) && (
             <MenuItem key="del" sx={{ color: 'error.main' }} onClick={async () => {
+              const po = menuPo;
               setMenu(null);
-              if (!window.confirm(`Delete draft ${menuPo.po_number}?`)) return;
-              try { await axios.delete(`${API}${menuPo.id}/`); setOrders((p) => p.filter((x) => x.id !== menuPo.id)); notify('Draft deleted.', 'success'); }
-              catch (err) { notify(errText(err, 'Could not delete the draft.'), 'error'); }
-            }}><ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon><ListItemText>Delete draft</ListItemText></MenuItem>),
+              // Delete Management: standard confirmation, permission check and audit.
+              const res = await confirmDelete({ docType: 'purchase.lens_order', id: po.id, label: 'Lens Purchase Order',
+                number: po.po_number, party: po.supplier_name || '' });
+              if (res?.removed) setOrders((p) => p.filter((x) => x.id !== po.id));
+            }}><ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon>
+              <ListItemText>{menuPo.status === 'DRAFT' ? 'Delete draft' : 'Delete cancelled PO'}</ListItemText></MenuItem>),
         ].filter(Boolean)}
       </Menu>
 

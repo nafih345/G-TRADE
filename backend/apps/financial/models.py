@@ -118,6 +118,10 @@ class BankDetail(BaseUUIDModel):
     ifsc_code = models.CharField(max_length=20, blank=True, default='')
     country_code = models.CharField(max_length=5, blank=True, default='95')
     country = models.CharField(max_length=60, blank=True, default='INDIA')
+    # SAVINGS / CURRENT / OD / CC / FD / OTHER (financial/banks.py ACCOUNT_TYPES); blank = not given.
+    # db_default keeps an older build (that never writes these) able to insert rows.
+    account_type = models.CharField(max_length=20, blank=True, default='', db_default='')
+    notes = models.TextField(blank=True, default='', db_default='')
     # "Default account for card transactions" is not stored here: it is the PAYMENT_CARD role's
     # account mapping (financial/banks.py reads and sets it), so there is one source of truth.
 
@@ -553,3 +557,102 @@ class BillAllocation(BaseUUIDModel):
 
     def __str__(self):
         return f"{self.bill_number} ₹{self.allocated_amount} [{self.settlement_status}]"
+
+
+class OpeningEntry(BaseUUIDModel):
+    """Accounts → Opening Entries: a business's starting financial position (capital, opening
+    stock, fixed assets, cash / bank, receivables, payables, prepaid and setup expenses).
+
+    A draft is freely editable. Posting books ONE balanced journal through the normal engine
+    (voucher type OB, source financial.opening_entry) and, for inventory lines, an auditable
+    stock-in per product. A posted entry is never edited: it is reversed (journal reversal +
+    stock out) or corrected by an ADJUSTMENT entry that references it. Customer / dealer /
+    supplier lines become opening bills that the Receipt / Payment Vouchers settle bill-to-bill.
+    """
+    KIND_CHOICES = [('OPENING', 'Opening Entry'), ('ADJUSTMENT', 'Opening Adjustment')]
+    STATUS_CHOICES = [('DRAFT', 'Draft'), ('POSTED', 'Posted'), ('REVERSED', 'Reversed')]
+
+    number = models.CharField(max_length=40, db_index=True)
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES, default='OPENING')
+    adjusts = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='adjustments')
+    financial_year = models.CharField(max_length=20, blank=True, default='')
+    opening_date = models.DateField()
+    reference = models.CharField(max_length=80, blank=True, default='')
+    narration = models.TextField(blank=True, default='')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='DRAFT', db_index=True)
+    # Branch the stock lines land in and the journal is filed under (None = company / default branch).
+    branch = models.ForeignKey(Branch, on_delete=models.SET_NULL, null=True, blank=True, related_name='opening_entries')
+    total_debit = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    total_credit = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    prepared_by_name = models.CharField(max_length=150, blank=True, default='')
+    approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    approved_by_name = models.CharField(max_length=150, blank=True, default='')
+    posted_at = models.DateTimeField(null=True, blank=True)
+    journal = models.ForeignKey('JournalEntry', on_delete=models.SET_NULL, null=True, blank=True, related_name='opening_entries')
+    reversal_journal = models.ForeignKey('JournalEntry', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversed_by_name = models.CharField(max_length=150, blank=True, default='')
+    reverse_reason = models.CharField(max_length=255, blank=True, default='')
+    client_token = models.CharField(max_length=64, blank=True, null=True)
+    is_deleted = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-opening_date', '-created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'number'], name='financial_openingentry_number_tenant'),
+            models.UniqueConstraint(fields=['tenant', 'client_token'], name='financial_openingentry_token_tenant'),
+        ]
+
+    def __str__(self):
+        return f"{self.number} ({self.status})"
+
+
+class OpeningEntryLine(BaseUUIDModel):
+    """One row of an Opening Entry. `debit` / `credit` is the row's value; for a fixed asset with
+    accumulated depreciation, `debit` is the cost and the depreciation is credited to
+    `contra_account`. Inventory rows carry product / qty / unit cost; party rows carry the
+    outstanding bill they open."""
+    CATEGORY_CHOICES = [
+        ('CAPITAL', "Owner's Capital"), ('INVENTORY', 'Opening Inventory'), ('FIXED_ASSET', 'Fixed Asset'),
+        ('CASH', 'Cash'), ('BANK', 'Bank'), ('RECEIVABLE', 'Customer Receivable'),
+        ('PAYABLE', 'Supplier Payable'), ('EXPENSE', 'Expense'), ('PREPAID', 'Prepaid Expense'),
+        ('ADVANCE', 'Advance / Deposit'), ('LIABILITY', 'Loan / Liability'), ('OTHER', 'Other'),
+    ]
+    STOCK_MODES = [('ADD', 'Add quantity to stock'), ('EXISTING', 'Value stock already on hand')]
+
+    entry = models.ForeignKey(OpeningEntry, on_delete=models.CASCADE, related_name='lines')
+    position = models.PositiveIntegerField(default=0)
+    category = models.CharField(max_length=12, choices=CATEGORY_CHOICES)
+    sub_type = models.CharField(max_length=60, blank=True, default='')
+    account = models.ForeignKey(ChartOfAccount, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    debit = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    credit = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    memo = models.CharField(max_length=255, blank=True, default='')
+    # Party (receivable / payable)
+    party_kind = models.CharField(max_length=10, blank=True, default='')      # customer / dealer / supplier
+    party_id = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    party_name = models.CharField(max_length=200, blank=True, default='')
+    party_code = models.CharField(max_length=60, blank=True, default='')
+    bill_reference = models.CharField(max_length=80, blank=True, default='')
+    bill_date = models.DateField(null=True, blank=True)
+    due_date = models.DateField(null=True, blank=True)
+    bill_amount = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True)
+    paid_amount = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True)
+    # Inventory
+    product = models.ForeignKey('products.Product', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    stock_branch = models.ForeignKey(Branch, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    warehouse = models.ForeignKey('company.Warehouse', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    quantity = models.IntegerField(null=True, blank=True)
+    unit_cost = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    batch_serial = models.CharField(max_length=80, blank=True, default='')
+    stock_mode = models.CharField(max_length=10, choices=STOCK_MODES, blank=True, default='')
+    # Fixed asset
+    accumulated_depreciation = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True)
+    contra_account = models.ForeignKey(ChartOfAccount, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+
+    class Meta:
+        ordering = ['entry', 'position']
+        indexes = [models.Index(fields=['party_kind', 'party_id'], name='openingline_party')]
+
+    def __str__(self):
+        return f"{self.entry.number} #{self.position} {self.category}"

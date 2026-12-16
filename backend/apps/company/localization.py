@@ -230,6 +230,9 @@ DEFAULTS = {
     # Tax Configuration master switch. Off = the business does not charge GST / VAT / tax: no tax
     # rates can be added or edited, and tax inputs / columns are hidden across the app.
     'tax_enabled': True,
+    # Doctor & Optometrist Master: which registration fields are mandatory.
+    'professional_registration_no_required': True,
+    'professional_email_required': False,
 }
 BOOL_KEYS = {k for k, v in DEFAULTS.items() if isinstance(v, bool)}
 

@@ -15,6 +15,7 @@ import {
 import { apiError, finGet, finPatch } from './financialApi';
 import ChequeDetailsDialog, { DaysLeftChip } from './ChequeDetailsDialog';
 import useBankAccounts from '../../hooks/useBankAccounts';
+import { bankLabel } from '../../utils/bankAccounts';
 import { useBranch } from '../../context/BranchContext';
 import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
 import { formatDate, formatMoney } from '../../utils/localeFormat';
@@ -314,7 +315,7 @@ export default function ChequeRegister() {
           <TextField type="date" size="small" label="To" value={draft.dateTo} onChange={set('dateTo')} InputLabelProps={{ shrink: true }} sx={{ width: 165, bgcolor: '#fff' }} />
           <TextField select size="small" label="Our Bank" value={draft.bankAccount} onChange={set('bankAccount')} sx={{ minWidth: 180, bgcolor: '#fff' }}>
             <MenuItem value="">All banks</MenuItem>
-            {banks.map(b => <MenuItem key={b.id} value={b.id}>{b.code} - {b.name}</MenuItem>)}
+            {banks.map(b => <MenuItem key={b.id} value={b.id}>{b.code} - {bankLabel(b) || b.name}</MenuItem>)}
           </TextField>
           {multiBranchEnabled && (
             <TextField select size="small" label="Branch" value={draft.branch} onChange={set('branch')} sx={{ minWidth: 160, bgcolor: '#fff' }}>

@@ -9,12 +9,19 @@
 // row is dropped), never as 0 or a guessed value.
 import { getTaxLabel, getTaxRegLabel } from '../utils/localeFormat.js';
 
-export const SALES_FAMILY = ['SALES_INVOICE', 'WHOLESALE_BILL', 'ORDER_BILL', 'QUOTATION', 'SALES_RETURN'];
+export const SALES_FAMILY = ['SALES_INVOICE', 'WHOLESALE_BILL', 'ORDER_BILL', 'QUOTATION', 'SALES_RETURN', 'LENS_ORDER', 'ORDER_RX'];
 export const PURCHASE_FAMILY = ['PURCHASE_BILL', 'PURCHASE_RETURN'];
 export const RECEIPT_FAMILY = ['PAYMENT_RECEIPT'];
+// Eye Test prints (Eye Test screen, Recent Examination Directory, Patient History): one visit,
+// printed through the clinical block (billing/clinicalBlock.js). No line items, no money.
+export const EYE_TEST_FAMILY = ['EYE_TEST_REPORT', 'CLINICAL_EXAM', 'EYE_TEST_RX'];
+// Clinical prints: patient + prescription / examination, no line items.
+export const CLINICAL_FAMILY = ['PRESCRIPTION', ...EYE_TEST_FAMILY];
 export const RETURN_TYPES = ['SALES_RETURN', 'PURCHASE_RETURN'];
-export const ALL_DOC_TYPES = [...SALES_FAMILY, ...PURCHASE_FAMILY, ...RECEIPT_FAMILY];
-export const ITEM_DOC_TYPES = ALL_DOC_TYPES.filter((d) => !RECEIPT_FAMILY.includes(d));
+// Optical orders: print the order's lifecycle status (Draft … Completed).
+export const ORDER_TYPES = ['ORDER_BILL', 'LENS_ORDER', 'ORDER_RX'];
+export const ALL_DOC_TYPES = [...SALES_FAMILY, ...PURCHASE_FAMILY, ...RECEIPT_FAMILY, ...CLINICAL_FAMILY];
+export const ITEM_DOC_TYPES = ALL_DOC_TYPES.filter((d) => !RECEIPT_FAMILY.includes(d) && !CLINICAL_FAMILY.includes(d));
 
 export const DOC_TYPE_LABELS = {
   SALES_INVOICE: 'Sales Invoice / Bill',
@@ -25,6 +32,12 @@ export const DOC_TYPE_LABELS = {
   PAYMENT_RECEIPT: 'Payment Receipt',
   SALES_RETURN: 'Sales Return',
   PURCHASE_RETURN: 'Purchase Return',
+  LENS_ORDER: 'Lens Order Confirmation',
+  ORDER_RX: 'Order + Prescription (Combined)',
+  PRESCRIPTION: 'Prescription / Rx Report',
+  EYE_TEST_REPORT: 'Eye Test Report',
+  CLINICAL_EXAM: 'Clinical Examination Report',
+  EYE_TEST_RX: 'Combined Eye Test + Rx',
 };
 // Older slugs callers still send.
 export const DOC_TYPE_ALIASES = { RETURN_BILL: 'SALES_RETURN' };
@@ -35,7 +48,7 @@ const f = (id, label, group, kind = 'text', scope = null, extra = {}) => ({ id, 
 // so a country change shows at once without rebuilding the catalog.
 const liveTaxLabel = (obj, fn) => Object.defineProperty(obj, 'label', { get: fn, enumerable: true, configurable: true });
 
-export const FIELD_GROUPS = ['Company', 'Document', 'Customer / Supplier', 'Totals', 'Payment', 'Receipt', 'Return'];
+export const FIELD_GROUPS = ['Company', 'Document', 'Customer / Supplier', 'Patient', 'Examination', 'Totals', 'Payment', 'Receipt', 'Return'];
 
 export const BILL_FIELDS = [
   f('company.name', 'Store name', 'Company'),
@@ -59,7 +72,8 @@ export const BILL_FIELDS = [
   f('document.deliveryDate', 'Delivery date', 'Document', 'date', SALES_FAMILY),
   f('document.status', 'Document status', 'Document'),
   f('document.paymentStatus', 'Payment status', 'Document'),
-  f('document.fulfillmentStatus', 'Order stage', 'Document', 'text', ['ORDER_BILL', 'SALES_INVOICE']),
+  f('document.fulfillmentStatus', 'Order stage', 'Document', 'text', ['ORDER_BILL', 'SALES_INVOICE', 'LENS_ORDER', 'ORDER_RX']),
+  f('document.orderStatus', 'Order status (Draft … Completed)', 'Document', 'text', ORDER_TYPES),
   f('document.branch', 'Branch', 'Document'),
   f('document.salesperson', 'Salesperson / optometrist', 'Document'),
   f('document.preparedBy', 'Prepared by (user)', 'Document'),
@@ -107,6 +121,28 @@ export const BILL_FIELDS = [
   f('return.reason', 'Return reason', 'Return', 'text', RETURN_TYPES),
   f('return.originalInvoice', 'Original bill number', 'Return', 'text', RETURN_TYPES),
   f('return.action', 'Return action / status', 'Return', 'text', RETURN_TYPES),
+
+  // Eye Test / Clinical Examination / Prescription prints (blank when the visit has no value).
+  f('patient.name', 'Patient name', 'Patient', 'text', CLINICAL_FAMILY),
+  f('patient.id', 'Patient ID', 'Patient', 'text', CLINICAL_FAMILY),
+  f('patient.phone', 'Mobile number', 'Patient', 'text', CLINICAL_FAMILY),
+  f('patient.email', 'Email', 'Patient', 'text', CLINICAL_FAMILY),
+  f('patient.address', 'Address', 'Patient', 'multiline', CLINICAL_FAMILY),
+  f('patient.age', 'Age', 'Patient', 'text', CLINICAL_FAMILY),
+  f('patient.gender', 'Gender', 'Patient', 'text', CLINICAL_FAMILY),
+  f('patient.ageGender', 'Age / Gender', 'Patient', 'text', CLINICAL_FAMILY),
+  f('exam.number', 'Examination / Test No', 'Examination', 'text', CLINICAL_FAMILY),
+  f('exam.date', 'Examination date', 'Examination', 'date', CLINICAL_FAMILY),
+  f('exam.time', 'Examination time', 'Examination', 'text', CLINICAL_FAMILY),
+  f('exam.type', 'Test type', 'Examination', 'text', CLINICAL_FAMILY),
+  f('exam.examiner', 'Doctor / Optometrist', 'Examination', 'text', CLINICAL_FAMILY),
+  f('exam.diagnosis', 'Diagnosis', 'Examination', 'multiline', CLINICAL_FAMILY),
+  f('exam.observations', 'Clinical observations', 'Examination', 'multiline', CLINICAL_FAMILY),
+  f('exam.notes', 'Examination notes', 'Examination', 'multiline', CLINICAL_FAMILY),
+  f('exam.recommendations', 'Recommendations (lens / frame)', 'Examination', 'multiline', CLINICAL_FAMILY),
+  f('exam.advice', "Doctor's advice", 'Examination', 'multiline', CLINICAL_FAMILY),
+  f('exam.nextReview', 'Next review date', 'Examination', 'date', CLINICAL_FAMILY),
+  f('exam.complaints', 'Chief complaints', 'Examination', 'multiline', CLINICAL_FAMILY),
 ];
 BILL_FIELDS.forEach((fld) => {
   if (fld.id === 'company.gstin') liveTaxLabel(fld, () => `Store ${getTaxRegLabel()}`);
@@ -216,6 +252,16 @@ export function rawField(model, id) {
       return key === 'amount' ? finite(m.receipt?.amount) : (m.receipt?.[key] ?? null);
     case 'return':
       return m.return?.[key] ?? null;
+    case 'patient': {
+      const p = m.patient || {};
+      if (key === 'ageGender') {
+        const age = p.age ? `${p.age}${/^\d+(\.\d+)?$/.test(String(p.age).trim()) ? ' Yrs' : ''}` : '';
+        return [age, p.gender].filter(Boolean).join(' / ') || null;
+      }
+      return p[key] || null;
+    }
+    case 'exam':
+      return m.exam?.fields?.[key] || null;
     default:
       return null;
   }
@@ -436,11 +482,21 @@ export function usedFields(config) {
   return { fields, cols, needsItems };
 }
 
+/** The template draws the clinical (examination / prescription) block. */
+export function hasClinicalBlock(config) {
+  const c = config?.bands?.clinical;
+  return !!c && typeof c === 'object' && c.visible !== false;
+}
+
 export function compatibleDocTypes(config) {
-  if (config?.schema !== 2) return [...ALL_DOC_TYPES];
+  // Classic layouts adapt to every type except the Eye Test prints (no examination section).
+  if (config?.schema !== 2) return ALL_DOC_TYPES.filter((d) => !EYE_TEST_FAMILY.includes(d));
   const { fields, cols, needsItems } = usedFields(config);
   let allowed = new Set(ALL_DOC_TYPES);
   const narrow = (scope) => { if (scope) allowed = new Set([...allowed].filter((d) => scope.includes(d))); };
+  // A template with the clinical block prints clinical documents only; Eye Test prints need it.
+  if (hasClinicalBlock(config)) narrow(CLINICAL_FAMILY);
+  else allowed = new Set([...allowed].filter((d) => !EYE_TEST_FAMILY.includes(d)));
   if (needsItems) narrow(ITEM_DOC_TYPES);
   fields.forEach((id) => narrow(FIELD_BY_ID[id]?.scope));
   cols.forEach((k) => narrow(COLUMN_BY_KEY[k]?.scope));
@@ -449,8 +505,11 @@ export function compatibleDocTypes(config) {
 
 export function incompatibilityReason(config, docType) {
   const dt = canonicalDocType(docType);
-  if (config?.schema !== 2 || compatibleDocTypes(config).includes(dt)) return '';
+  if (compatibleDocTypes(config).includes(dt)) return '';
+  if (config?.schema !== 2) return 'a classic layout has no examination section — use a visual Eye Test template';
   const { fields, cols, needsItems } = usedFields(config);
+  if (EYE_TEST_FAMILY.includes(dt) && !hasClinicalBlock(config)) return 'it has no examination (clinical) section';
+  if (hasClinicalBlock(config) && !CLINICAL_FAMILY.includes(dt)) return 'it prints an examination / prescription section, which this document does not have';
   if (needsItems && !ITEM_DOC_TYPES.includes(dt)) return 'it has an items table, and this document has no line items';
   for (const id of [...fields].sort()) {
     const scope = FIELD_BY_ID[id]?.scope;

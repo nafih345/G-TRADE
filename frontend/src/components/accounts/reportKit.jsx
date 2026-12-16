@@ -51,10 +51,10 @@ export async function printReport(build, onError) {
 }
 
 /** A complete printable page: store header, title, filter line, then `body` (tables). */
-export function printShell({ title, company, logo, meta = [], body, landscape = true, footNote = '' }) {
+export function printShell({ title, company, logo, meta = [], body, landscape = true, footNote = '', pageNumbers = false }) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
 <style>
-  @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 10mm; }
+  @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 10mm;${pageNumbers ? ' margin-bottom: 14mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9px; color: #64748b; }' : ''} }
   body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 10.5px; margin: 0; }
   .hdr { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid ${NAVY}; padding-bottom: 8px; margin-bottom: 10px; }
   .hdr img { max-height: 54px; max-width: 140px; object-fit: contain; }

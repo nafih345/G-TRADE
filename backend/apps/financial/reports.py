@@ -104,7 +104,17 @@ def trial_balance(as_of=None, branch=None):
     rows.sort(key=lambda r: (TYPE_ORDER.index(r['account_type']) if r['account_type'] in TYPE_ORDER else 9, r['code']))
     return {'as_of': as_of.isoformat() if as_of else None, 'rows': rows,
             'total_debit': str(money(sum_dr)), 'total_credit': str(money(sum_cr)),
-            'balanced': money(sum_dr) == money(sum_cr), 'difference': str(money(sum_dr - sum_cr))}
+            'balanced': money(sum_dr) == money(sum_cr), 'difference': str(money(sum_dr - sum_cr)),
+            **_opening_difference_block(as_of, branch)}
+
+
+def _opening_difference_block(as_of, branch):
+    """Confirmed unbalanced Opening Entries behind a difference (never hidden or auto-balanced)."""
+    from .opening_entries import opening_differences
+    branch_ids = branch if isinstance(branch, (list, tuple, set, frozenset)) else ([branch] if branch else None)
+    d = opening_differences(as_of=as_of, branch_ids=branch_ids)
+    return {'unbalanced_opening_entries': d['entries'], 'opening_difference': d['net_difference'],
+            'warnings': [d['warning']] if d['warning'] else []}
 
 
 def _section(acc_type, totals):
@@ -154,7 +164,8 @@ def balance_sheet(as_of=None, branch=None):
             'total_equity': str(total_equity_incl),
             'total_liabilities_and_equity': str(money(total_liabilities + total_equity_incl)),
             'balanced': total_assets == money(total_liabilities + total_equity_incl),
-            'difference': str(money(total_assets - total_liabilities - total_equity_incl))}
+            'difference': str(money(total_assets - total_liabilities - total_equity_incl)),
+            **_opening_difference_block(as_of, branch)}
 
 
 def general_ledger(account, date_from=None, date_to=None, branch=None, limit=2000):
@@ -178,7 +189,8 @@ def general_ledger(account, date_from=None, date_to=None, branch=None, limit=200
                     'memo': l.memo, 'status': je.status, 'is_reversal': je.is_reversal,
                     'source_module': je.source_module, 'source_event': je.source_event,
                     'source_number': je.source_number, 'reference_id': str(je.reference_id) if je.reference_id else None,
-                    'debit': str(l.debit), 'credit': str(l.credit), 'balance': str(money(running))})
+                    'debit': str(l.debit), 'credit': str(l.credit), 'balance': str(money(running)),
+                    'unbalanced_opening': bool((je.metadata or {}).get('unbalanced'))})
     return {'account': {'id': str(account.pk), 'code': account.code, 'name': account.name,
                         'account_type': acc_type, 'normal_balance': account.normal_balance},
             'date_from': date_from.isoformat() if date_from else None, 'date_to': date_to.isoformat() if date_to else None,

@@ -85,19 +85,23 @@ function ReturnForm({ kind, onSaved }) {
       .catch(() => setSuppliers([]));
   }, [kind]);
 
-  // Bill search (debounced).
+  // Bill search (debounced). A purchase return lists the chosen supplier's bills; the text typed
+  // narrows them. Once a bill is picked the box shows its label — that is not a new search.
+  const billSupplier = kind === 'purchase' && mode === 'bill' ? party.id : '';
+  const docLabel = (o) => (o ? `${o.number} — ${o.party_name || ''}` : '');
   useEffect(() => {
     if (mode !== 'bill') return undefined;
     let alive = true;
     setDocLoading(true);
+    const term = doc && docQuery === docLabel(doc) ? '' : docQuery.trim();
     const t = setTimeout(() => {
-      searchSourceDocuments(kind, docQuery.trim())
+      searchSourceDocuments(kind, term, billSupplier)
         .then((rows) => { if (alive) setDocOptions(rows); })
         .catch(() => { if (alive) setDocOptions([]); })
         .finally(() => { if (alive) setDocLoading(false); });
     }, 250);
     return () => { alive = false; clearTimeout(t); };
-  }, [docQuery, mode, kind]);
+  }, [docQuery, mode, kind, billSupplier]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pickDocument = async (d) => {
     setDoc(d);
@@ -216,7 +220,9 @@ function ReturnForm({ kind, onSaved }) {
         body.customer_name = party.name;
         body.customer_phone = party.phone;
       }
-      if (kind === 'purchase' && mode === 'manual') body.supplier = party.id;
+      // Against a bill the server takes the bill's supplier; sending the chosen one lets it
+      // refuse a bill of a different supplier instead of filing the return under the wrong one.
+      if (kind === 'purchase' && party.id) body.supplier = party.id;
       const saved = await createReturn(kind, body);
       setLastSaved(saved);
       const failed = saved.accounting?.failed?.length;
@@ -256,10 +262,21 @@ function ReturnForm({ kind, onSaved }) {
 
         <Box sx={{ mt: 2 }}>
           {mode === 'bill' ? (
-            <Autocomplete
+            <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
+            {kind === 'purchase' && (
+              <Autocomplete sx={{ width: { md: 320 } }} options={suppliers} getOptionLabel={(s) => s?.name || ''}
+                value={suppliers.find((s) => s.id === party.id) || null}
+                isOptionEqualToValue={(a, b) => a.id === b.id}
+                onChange={(_, s) => {
+                  setParty({ id: s?.id || '', name: s?.name || '', phone: s?.phone || '' });
+                  if (doc && s && doc.party_id !== s.id) { setDoc(null); setLines([]); setDocQuery(''); }
+                }}
+                renderInput={(params) => <TextField {...params} size="small" label="Supplier (lists their bills)" />} />
+            )}
+            <Autocomplete sx={{ flex: 1 }}
               options={docOptions} value={doc} loading={docLoading} filterOptions={(x) => x}
               onChange={(_, v) => pickDocument(v)} inputValue={docQuery} onInputChange={(_, v) => setDocQuery(v)}
-              getOptionLabel={(o) => (o ? `${o.number} — ${o.party_name || ''}` : '')}
+              getOptionLabel={docLabel}
               isOptionEqualToValue={(a, b) => a.id === b.id}
               renderOption={(props, o) => (
                 <li {...props} key={o.id}>
@@ -272,6 +289,13 @@ function ReturnForm({ kind, onSaved }) {
                       {fmtDate(o.date)} · {o.party_name || '—'}{o.party_phone ? ` · ${o.party_phone}` : ''}
                       {o.supplier_invoice_number ? ` · Supplier bill ${o.supplier_invoice_number}` : ''}
                     </Typography>
+                    {o.due !== undefined && (
+                      <Typography variant="caption" color={Number(o.due) > 0 ? 'warning.dark' : 'success.dark'} sx={{ display: 'block' }}>
+                        {Number(o.due) > 0 ? `Due ${fmtMoney(o.due)}` : 'Fully settled'}
+                        {Number(o.returned_value) > 0 ? ` · ${fmtMoney(o.returned_value)} already returned on credit` : ''}
+                        {o.returnable_units === 0 ? ' · nothing left to return' : ''}
+                      </Typography>
+                    )}
                   </Box>
                 </li>
               )}
@@ -281,8 +305,9 @@ function ReturnForm({ kind, onSaved }) {
                   InputProps={{ ...params.InputProps, startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
                     endAdornment: <>{docLoading ? <CircularProgress size={16} /> : null}{params.InputProps.endAdornment}</> }} />
               )}
-              noOptionsText={docQuery ? 'No matching bills' : 'Type to search'}
+              noOptionsText={billSupplier ? 'No bills of this supplier match' : docQuery ? 'No matching bills' : 'Type to search'}
             />
+            </Stack>
           ) : (
             <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
               {kind === 'sales' ? (
@@ -303,6 +328,7 @@ function ReturnForm({ kind, onSaved }) {
         {doc && (
           <Typography variant="body2" sx={{ mt: 1.5 }}>
             <b>{doc.number}</b> · {fmtDate(doc.date)} · {cfg.party}: <b>{doc.party_name || '—'}</b>{doc.party_phone ? ` (${doc.party_phone})` : ''} · Bill total {fmtMoney(doc.total)}
+            {kind === 'purchase' && doc.due !== undefined && <> · Still owed on it <b>{fmtMoney(doc.due)}</b></>}
           </Typography>
         )}
       </Card>
@@ -445,6 +471,19 @@ function ReturnForm({ kind, onSaved }) {
                   {s.mode === 'CREDIT' && (
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>{cfg.creditText}. No cash / bank movement.</Typography>
                   )}
+                  {s.mode === 'CREDIT' && kind === 'purchase' && toNum(s.amount) > 0 && (() => {
+                    // Mirrors the server: the credit first lowers this bill's due; anything beyond it
+                    // (or all of it, with no bill) stays as supplier credit to adjust later.
+                    const owed = mode === 'bill' && doc ? toNum(doc.due) : 0;
+                    const onBill = Math.min(toNum(s.amount), owed);
+                    const extra = round2(toNum(s.amount) - onBill);
+                    return (
+                      <Typography variant="caption" color={extra > 0 ? 'warning.dark' : 'success.dark'} sx={{ display: 'block', mt: 0.5 }}>
+                        {onBill > 0 ? `${fmtMoney(onBill)} lowers what is owed on ${doc.number}. ` : ''}
+                        {extra > 0 ? `${fmtMoney(extra)} becomes supplier credit — use Payment Voucher → Bill to Bill → Adjust Credit to set it against another bill.` : ''}
+                      </Typography>
+                    );
+                  })()}
                 </Box>
               );
             })}

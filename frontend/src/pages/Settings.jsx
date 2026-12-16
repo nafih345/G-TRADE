@@ -22,6 +22,7 @@ import { useBranch } from '../context/BranchContext';
 import ConfirmActionDialog from '../components/common/ConfirmActionDialog';
 import BillDesignerDashboard from '../components/settings/billing/BillDesignerDashboard';
 import BarcodeLabelSettings from '../components/settings/BarcodeLabelSettings';
+import ClinicalPrintSettingsCard from '../components/settings/billing/ClinicalPrintSettingsCard';
 import BankMasterSettings from '../components/settings/BankMasterSettings';
 import StoreProfileSettings from '../components/settings/store/StoreProfileSettings';
 import BusinessLocalizationSettings from '../components/settings/business/BusinessLocalizationSettings';
@@ -324,6 +325,7 @@ export default function Settings() {
               </Grid>
             </Grid>
           </Card>
+          <ClinicalPrintSettingsCard />
           <BarcodeLabelSettings />
         </>
       )}

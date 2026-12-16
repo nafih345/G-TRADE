@@ -93,3 +93,54 @@ class SalesReportTests(APITestCase):
         self.assertEqual(len(self._report()), 2)
         [quote] = self._report(document_type='QUOTATION')
         self.assertEqual(quote['payment']['mode'], '—')
+
+
+class SalesReportCostAndBalancesTests(SalesReportTests):
+    """Sale Items Profit / Bill wise Profit (cost only for users who may see it) and the Customer
+    Sales Ledger & Balances endpoint, which used to show 0.00 for every customer."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth import get_user_model
+        Product.objects.filter(pk=self.frame.pk).update(cost_price=1200)
+        User = get_user_model()
+        self.owner = User.objects.create_user(username='owner', password='x', role='SUPER_ADMIN')
+        self.cashier = User.objects.create_user(username='till', password='x', role='CASHIER')
+
+    def test_owner_sees_cost_and_profit_with_bill_discount_shared_by_lines(self):
+        self.client.force_authenticate(self.owner)
+        self._bill()
+        res = self.client.get(f'{self.url}report/', {'date_from': '2026-10-01', 'date_to': '2026-10-31'})
+        self.assertTrue(res.data['can_view_cost'])
+        [row] = res.data['results']
+        # Net 2800, no tax: revenue 2800, frame cost 1200, the lens has no product (cost 0).
+        self.assertEqual(row['costing'], {'revenue': '2800.00', 'cost': '1200.00', 'profit': '1600.00'})
+        frame, lens = row['lines']
+        self.assertEqual((frame['cost'], frame['revenue'], frame['profit']), ('1200.00', '1866.67', '666.67'))
+        self.assertEqual((lens['cost'], lens['revenue']), ('0.00', '933.33'))
+
+    def test_cost_is_left_out_for_staff_who_may_not_see_it(self):
+        self.client.force_authenticate(self.cashier)
+        self._bill()
+        res = self.client.get(f'{self.url}report/', {'date_from': '2026-10-01', 'date_to': '2026-10-31'})
+        self.assertFalse(res.data['can_view_cost'])
+        [row] = res.data['results']
+        self.assertNotIn('costing', row)
+        self.assertNotIn('cost', row['lines'][0])
+
+    def test_customer_balances_owed_across_all_dates_billed_in_range(self):
+        self._bill()                                           # Oct: 2800 billed, 1800 paid → 1000 due
+        self._bill(invoice_date='2026-09-10', payment_splits={'cash': 2300})   # Sep: 500 still due
+        self._bill(document_type='ORDER', invoice_date='2026-10-20', payment_splits={'cash': 800})
+        self._bill(invoice_date='2026-10-21', status='CANCELLED', payment_splits={})
+        self._bill(document_type='QUOTATION', status='DRAFT', payment_splits={}, invoice_date='2026-10-22')
+        res = self.client.get(f'{self.url}customer-balances/', {'date_from': '2026-10-01', 'date_to': '2026-10-31'})
+        self.assertEqual(res.status_code, 200, res.content)
+        [row] = res.data['results']
+        self.assertEqual(row['name'], 'Asha Menon')
+        self.assertEqual((row['bills'], row['invoices'], row['orders']), (2, 1, 1))
+        self.assertEqual((row['billed'], row['paid']), ('5600.00', '2600.00'))
+        self.assertEqual(row['invoice_due'], '1500.00')       # includes September's open bill
+        self.assertEqual(row['order_balance'], '2000.00')
+        self.assertEqual(row['outstanding'], '3500.00')
+        self.assertEqual(row['last_bill_date'], '2026-10-20')

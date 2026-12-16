@@ -449,6 +449,14 @@ FunctionEnd
   ${If} $0 != 0
     DetailPrint "G OPTICALS: update agent not registered (error $0); updates stay available from the app."
   ${EndIf}
+  ; Automatic daily backup (gtrade_ctl/daily_backup.py): SYSTEM task at the backup time (default 2 PM)
+  ; with a wake timer and run-when-available. The GTrade-App service runs the same schedule on its own,
+  ; so a failure here only loses the wake-up and the full test restore. Skipped on a Workstation.
+  DetailPrint "G OPTICALS: registering the automatic daily backup (2 PM)..."
+  !insertmacro gtCtl 'daily-backup register'
+  ${If} $0 != 0
+    DetailPrint "G OPTICALS: daily backup task not registered (error $0); the backup service still runs it."
+  ${EndIf}
   StrCpy $0 0
 !macroend
 

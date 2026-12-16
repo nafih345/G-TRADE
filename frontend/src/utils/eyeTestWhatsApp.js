@@ -6,6 +6,7 @@ import { eyeTestFeeTotal, eyeTestReceiptNo } from './eyeTestBill.js';
 import { formatCurrency, formatDate, getBusinessPrefs } from './localeFormat.js';
 import { callingCodeForCountry, normaliseTypedPhone, whatsappLink } from './offerWhatsApp.js';
 import { createPdf, fitText, textWidth, wrapText } from './simplePdf.js';
+import { professionalRoleLabel } from './professionalNames.js';
 
 const blank = (v) => v === undefined || v === null || String(v).trim() === '';
 const money = (v) => formatCurrency(Number(v) || 0);
@@ -157,7 +158,7 @@ export function buildEyeTestPdf(r = {}, store = {}, prefs = getBusinessPrefs()) 
     ['Patient Name', r.name], ['Test No', r.testNo],
     ['Patient ID', r.patientId], ['Date', formatDate(r.date || new Date(), prefs) || r.date],
     ['Age / Gender', [r.age, r.gender].filter((x) => !blank(x)).join(' / ')], ['Phone', r.phone],
-    ['Optometrist', r.optometrist],
+    [professionalRoleLabel(r.optometrist, 'Optometrist'), r.optometrist],
     kind === 'PAID' || kind === 'PARTIAL' ? ['Receipt No', eyeTestReceiptNo(r.testNo)] : ['Service', 'Eye Test & Checkup'],
   ];
   const addrLines = wrapText(r.address, 10, false, CW - 20 - 86, 2);
@@ -285,7 +286,7 @@ export function buildEyeTestPdf(r = {}, store = {}, prefs = getBusinessPrefs()) 
   ry += 30;
   pdf.line(rx0 - 150, ry, rx0, ry, { width: 0.8 });
   ry += 12;
-  pdf.text(rx0, ry, fitText(r.optometrist ? `${r.optometrist} (Optometrist)` : 'Authorised Signatory', 9.5, false, half), { size: 9.5, align: 'right' });
+  pdf.text(rx0, ry, fitText(r.optometrist ? `${r.optometrist} (${professionalRoleLabel(r.optometrist, 'Optometrist')})` : 'Authorised Signatory', 9.5, false, half), { size: 9.5, align: 'right' });
   ry += 12;
   const storeContact = [store.phone && `Ph: ${store.phone}`, store.email].filter(Boolean).join('  |  ');
   if (storeContact) pdf.text(rx0, ry, fitText(storeContact, 9, false, half), { size: 9, color: MUTED, align: 'right' });

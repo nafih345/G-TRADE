@@ -9,23 +9,33 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   Alert, Box, Button, Card, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Grid, IconButton,
-  InputAdornment, LinearProgress, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-  TextField, Tooltip, Typography,
+  InputAdornment, LinearProgress, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
+  Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
   Add as AddIcon, ContentCopy as CopyIcon, Refresh as RefreshIcon, Search as SearchIcon,
 } from '@mui/icons-material';
 import { apiErrorMessage } from '../../../utils/apiError';
 import { notify } from '../../../utils/notify';
-import { copy, fmtDate, isReauth, splitErrors } from '../clientApi';
+import { copy, fmtDate, fmtDateTime, isReauth, splitErrors } from '../clientApi';
 import {
   LICENCE_STATUS, LIC_API, RENEWAL_STATUS, activationMeta, daysLeftText, shortInstall,
 } from './licenceApi';
 import NewLicenceDialog from './NewLicenceDialog';
 import LicenceDetailDialog from './LicenceDetailDialog';
+import SubscriptionWizard from './SubscriptionWizard';
+import { InstallationsTable, PaymentsTable } from './SubscriptionParts';
 
-const CLIENT_FIELDS = [['name', 'Client / business name'], ['owner_name', 'Owner name'], ['email', 'Email'],
-  ['phone', 'Phone'], ['country', 'Country'], ['address', 'Address']];
+const CLIENT_FIELDS = [['name', 'Client / business name'], ['owner_name', 'Owner name'], ['contact_person', 'Contact person'],
+  ['email', 'Email'], ['phone', 'Phone'], ['gstin', 'GST / Tax no.'], ['country', 'Country'], ['address', 'Address']];
+
+// The wizard's client shape (vendor_licensing/subscriptions.client_profile) from a client detail.
+export const wizardClient = (d) => ({
+  kind: 'client', id: `client:${d.id}`, client_id: d.id, tenant_id: d.source_tenant_id ?? null, client_code: d.client_code,
+  name: d.name, owner_name: d.owner_name, contact_person: d.contact_person || d.owner_name, email: d.email, phone: d.phone,
+  address: d.address, gstin: d.gstin, country: d.country, registered_on: d.created_at, source: 'Windows Local client',
+  subscription_status: d.licence?.effective_status || 'NONE', current_subscription: null,
+});
 
 export const copyLicenceKey = async (lic) => {
   try {
@@ -52,6 +62,7 @@ function ClientDialog({ clientId, catalog, plans, onClose, onChanged }) {
   const [saving, setSaving] = useState(false);
   const [openLicence, setOpenLicence] = useState(null);
   const [newSubscription, setNewSubscription] = useState(false);
+  const [tab, setTab] = useState(0);
   const local = Boolean(catalog?.local);
 
   const load = useCallback(() => axios.get(`${LIC_API}clients/${clientId}/`).then(({ data: d }) => {
@@ -168,16 +179,43 @@ function ClientDialog({ clientId, catalog, plans, onClose, onChanged }) {
               Renewing keeps the same licence, client and installation (revision + 1); the customer pastes the new key and keeps every record.
               A new subscription for the same client and Installation ID replaces the old licence on their PC.
             </Typography>
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mt: 2 }}>
+              <Tab label={`Payments (${data.payments?.length || 0})`} />
+              <Tab label={`Installations (${data.installations?.length || 0})`} />
+              <Tab label={`Installation requests (${data.installation_requests?.length || 0})`} />
+              <Tab label={`History (${data.history?.length || 0})`} />
+            </Tabs>
+            {tab === 0 && <PaymentsTable catalog={catalog} rows={data.payments} showClient={false} onChanged={refreshAll} />}
+            {tab === 1 && <InstallationsTable rows={data.installations} showLicence onChanged={refreshAll} />}
+            {tab === 2 && <InstallationsTable rows={data.installation_requests} canRelease={false} />}
+            {tab === 3 && (
+              <Table size="small" aria-label="Client history">
+                <TableHead><TableRow><TableCell>When</TableCell><TableCell>Action</TableCell><TableCell>Subscription</TableCell><TableCell>By</TableCell><TableCell>Reason</TableCell></TableRow></TableHead>
+                <TableBody>
+                  {(data.history || []).map((h) => (
+                    <TableRow key={h.id}>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(h.created_at)}</TableCell><TableCell>{h.action}</TableCell>
+                      <TableCell sx={{ fontFamily: 'monospace' }}>{h.lic_id || '—'}</TableCell><TableCell>{h.actor}</TableCell>
+                      <TableCell sx={{ maxWidth: 360, wordBreak: 'break-word' }}>{h.reason}</TableCell>
+                    </TableRow>
+                  ))}
+                  {!(data.history || []).length && <TableRow><TableCell colSpan={5} align="center" sx={{ py: 3 }}>Nothing recorded yet.</TableCell></TableRow>}
+                </TableBody>
+              </Table>
+            )}
           </>
         )}
         {openLicence && (
           <LicenceDetailDialog licenceId={openLicence} plans={plans} catalog={catalog}
             onClose={() => { setOpenLicence(null); refreshAll(); }} onChanged={refreshAll} />
         )}
-        {newSubscription && data && (
+        {newSubscription && data && (local ? (
           <NewLicenceDialog existingClient={data} installation={data.licence?.install_id || ''}
             onClose={() => { setNewSubscription(false); refreshAll(); }} onCreated={refreshAll} />
-        )}
+        ) : (
+          <SubscriptionWizard catalog={catalog} plans={plans} initialClient={wizardClient(data)}
+            onClose={() => { setNewSubscription(false); refreshAll(); }} onCreated={refreshAll} />
+        ))}
       </DialogContent>
       <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>
     </Dialog>

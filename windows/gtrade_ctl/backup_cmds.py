@@ -57,6 +57,13 @@ def cmd_backup(args, sub=None):
         (lay.backups_dir / 'db' / 'index.json').write_text(json.dumps(idx, indent=1))
         return out({'copied_to': str(dest), 'verified': rep['ok']}, 0 if rep['ok'] else EXIT['backup'])
     # restore
+    return restore_from(args, lay, cfg, src)
+
+
+def restore_from(args, lay, cfg, src: Path):
+    """Restore a backup folder or a daily .gbackup file (unpacked into temp first). Needs --confirm and
+    Administrator rights; a pre-restore safety backup is always taken first."""
+    from . import backup as b
     if not args.confirm:
         return out({'error': 'Restoring replaces the live database with the backup (the current one is kept '
                              'under another name). Re-run with --confirm.'}, EXIT['config'])
@@ -67,7 +74,26 @@ def cmd_backup(args, sub=None):
         services.require_elevation('Restoring a backup')
         stop = lambda: services.stop_all(lay, include_db=False)  # noqa: E731
         start = lambda: services.start_all(lay)  # noqa: E731
-    pre = b.create_backup(lay, cfg, kind='pre-restore', include_media=True, actor='gtrade-ctl')
-    rep = b.restore_backup(lay, cfg, src, stop_app=stop, start_app=start)
+    unpacked = None
+    if Path(src).suffix.lower() == '.gbackup':
+        import uuid
+        from . import daily_backup
+        unpacked = lay.temp_dir / f'restore-{uuid.uuid4().hex[:8]}'
+        daily_backup.extract(Path(src), unpacked)   # verifies the container first
+        folder = unpacked
+    else:
+        folder = Path(src)
+    try:
+        pre = b.create_backup(lay, cfg, kind='pre-restore', include_media=True, actor='gtrade-ctl')
+        rep = b.restore_backup(lay, cfg, folder, stop_app=stop, start_app=start)
+    finally:
+        if unpacked is not None:
+            shutil.rmtree(unpacked, ignore_errors=True)
     rep['safety_backup_before_restore'] = pre['name']
+    rep['restored_from'] = str(src)
+    if unpacked is not None:
+        from . import daily_backup
+        daily_backup.append_history(lay, {'event': 'restore', 'status': 'restored', 'file': Path(src).name,
+                                          'safety_backup': pre['name'],
+                                          'previous_database_kept_as': rep.get('previous_database_kept_as')})
     return out(rep)

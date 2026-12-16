@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views
+from . import views_subscriptions as vs
 
 urlpatterns = [
     path('catalog/', views.CatalogView.as_view()),
@@ -26,4 +27,24 @@ urlpatterns = [
     path('licences/<uuid:pk>/change-start/', views.ChangeStartView.as_view()),
     path('tenants/<int:tenant_id>/subscriptions/', views.TenantSubscriptionsView.as_view()),
     path('audit/', views.AuditView.as_view()),
+    # Windows Local Subscriptions (views_subscriptions.py)
+    path('dashboard/', vs.DashboardView.as_view()),
+    path('settings/', vs.SettingsView.as_view()),
+    path('clients/picker/', vs.ClientPickerView.as_view()),
+    path('subscriptions/', vs.SubscriptionCreateView.as_view()),
+    path('subscriptions/preview/', vs.SubscriptionPreviewView.as_view()),
+    path('drafts/', vs.DraftListView.as_view()),
+    path('drafts/<uuid:pk>/', vs.DraftDetailView.as_view()),
+    path('payments/', vs.PaymentListView.as_view()),
+    path('payments/<uuid:pk>/', vs.PaymentDetailView.as_view()),
+    path('licences/<uuid:pk>/payments/', vs.LicencePaymentsView.as_view()),
+    path('licences/<uuid:pk>/change-terms/', vs.ChangeTermsView.as_view()),
+    path('licences/<uuid:pk>/installations/', vs.LicenceInstallationsView.as_view()),
+    path('installations/<uuid:pk>/key/', vs.InstallationKeyView.as_view()),
+    path('installations/<uuid:pk>/release/', vs.InstallationReleaseView.as_view()),
+    path('installation-requests/', vs.InstallationRequestListView.as_view()),
+    path('installation-requests/<uuid:pk>/approve/', vs.InstallationRequestApproveView.as_view()),
+    path('installation-requests/<uuid:pk>/reject/', vs.InstallationRequestRejectView.as_view()),
+    path('reminders/', vs.ReminderListView.as_view()),
+    path('expiry/run/', vs.ExpiryRunView.as_view()),
 ]

@@ -21,6 +21,7 @@ import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
 import { formatDate, formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
 import { printReadyScript } from '../../utils/printReady';
+import { printVoucher } from '../../utils/printVoucher';
 
 const NAVY = '#0f1e3d';
 const MODE_COLORS = { Cash: '#15803d', UPI: '#7c3aed', Card: '#0369a1', Bank: '#1d4ed8', Cheque: '#a16207' };
@@ -45,7 +46,9 @@ const params = (voucher, f, extra = {}) => ({
   account: f.account?.id, search: f.search.trim(), ...extra,
 });
 const accountsText = (list) => list.map(a => `${a.code} - ${a.name}`).join(', ');
-const payText = (p) => `${p.mode}${p.mode !== 'Cash' && p.account_name ? ` (${p.account_name})` : ''} ${money(p.amount)}`;
+// A bank line names the Bank Master account it used: bank – holder – masked number.
+const bankText = (p) => (p.bank ? p.bank.label : p.account_name);
+const payText = (p) => `${p.mode}${p.mode !== 'Cash' && p.account_name ? ` (${bankText(p)})` : ''}${p.reference ? ` Ref ${p.reference}` : ''} ${money(p.amount)}`;
 
 const head = { color: '#3730a3', fontWeight: 700, fontSize: 12.5, whiteSpace: 'nowrap', bgcolor: '#eef2ff', borderBottom: '1px solid #c7d2fe', py: 1.25 };
 
@@ -62,7 +65,7 @@ const PaymentChips = ({ payments }) => (
   <Stack direction="row" flexWrap="wrap" gap={0.5}>
     {payments.length === 0 && <Typography variant="caption" color="text.secondary">—</Typography>}
     {payments.map((p, i) => (
-      <Tooltip key={i} title={[p.account_name, p.memo].filter(Boolean).join(' · ')}>
+      <Tooltip key={i} title={[bankText(p), p.memo].filter(Boolean).join(' · ')}>
         <Chip size="small" variant="outlined" label={`${p.mode} ${money(p.amount)}`}
           sx={{ height: 22, fontSize: 11.5, fontWeight: 700, color: MODE_COLORS[p.mode], borderColor: MODE_COLORS[p.mode] }} />
       </Tooltip>
@@ -91,7 +94,7 @@ function SideTable({ label, list }) {
       <TableBody>
         {list.map(a => (
           <TableRow key={a.account_id}>
-            <TableCell>{a.code} - {a.name}</TableCell>
+            <TableCell>{a.code} - {a.name}{a.bank ? <Typography variant="caption" color="text.secondary" display="block">{a.bank.label}{a.bank.ifsc_code ? ` · ${a.bank.ifsc_code}` : ''}</Typography> : null}</TableCell>
             <TableCell sx={{ color: 'text.secondary' }}>{a.memo}</TableCell>
             <TableCell align="right">{money(a.amount)}</TableCell>
           </TableRow>
@@ -112,6 +115,10 @@ function VoucherDetails({ row, meta }) {
           {row.origin_label}{row.source_number && row.origin === 'auto' ? ` · ${row.source_number}` : ''}
           {row.branch ? ` · ${row.branch}` : ''}{row.created_by ? ` · Entered by ${row.created_by}` : ''}
           {row.reversed_by ? ` · Reversed by ${row.reversed_by}` : ''}
+          <Button size="small" startIcon={<PrintIcon fontSize="small" />} sx={{ ml: 1, py: 0, fontWeight: 700, textTransform: 'none' }}
+            onClick={(e) => { e.stopPropagation(); printVoucher({ id: row.id }); }} data-voucher-print={row.id}>
+            Print voucher
+          </Button>
         </Typography>
         <Grid container spacing={2}>
           <Grid item xs={12} md={6}><SideTable label={meta.debitLabel} list={row.debits} /></Grid>
@@ -126,6 +133,10 @@ function VoucherDetails({ row, meta }) {
         {row.origin_label}{row.source_number && row.origin === 'auto' ? ` · ${row.source_number}` : ''}
         {row.branch ? ` · ${row.branch}` : ''}{row.created_by ? ` · Entered by ${row.created_by}` : ''}
         {row.reversed_by ? ` · Reversed by ${row.reversed_by}` : ''}
+        <Button size="small" startIcon={<PrintIcon fontSize="small" />} sx={{ ml: 1, py: 0, fontWeight: 700, textTransform: 'none' }}
+          onClick={(e) => { e.stopPropagation(); printVoucher({ id: row.id }); }} data-voucher-print={row.id}>
+          Print voucher
+        </Button>
       </Typography>
       <Grid container spacing={2}>
         <Grid item xs={12} md={7}>
@@ -161,7 +172,15 @@ function VoucherDetails({ row, meta }) {
               {row.payments.map((p, i) => (
                 <TableRow key={i}>
                   <TableCell sx={{ fontWeight: 700, color: MODE_COLORS[p.mode] }}>{p.mode}</TableCell>
-                  <TableCell>{p.account_name}{p.memo ? <Typography component="span" variant="caption" color="text.secondary"> · {p.memo}</Typography> : null}</TableCell>
+                  <TableCell>
+                    {p.bank ? (
+                      <>
+                        <Typography variant="body2" fontWeight={700} component="span">{p.bank.bank_name}</Typography>
+                        <Typography variant="caption" component="span" color="text.secondary"> · {[p.bank.account_holder, p.bank.account_number_masked, p.bank.ifsc_code].filter(Boolean).join(' · ')}</Typography>
+                      </>
+                    ) : p.account_name}
+                    {p.memo ? <Typography component="span" variant="caption" color="text.secondary"> · {p.memo}</Typography> : null}
+                  </TableCell>
                   <TableCell align="right">{money(p.amount)}</TableCell>
                 </TableRow>
               ))}

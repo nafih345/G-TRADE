@@ -49,6 +49,24 @@ export function isPairSellable(product) {
   return [product.category, product.type, product.category_name].some(isSpectacleLensCategory);
 }
 
+/** A spectacle-lens product (Product Master saved it in Lens mode, or its category / pair rule
+ *  says lens). Lenses are made / bought to order, so zero stock never stops one being picked
+ *  for a customer order. Frames, accessories, contact lenses and solutions are not lenses here. */
+export function isLensProduct(product) {
+  if (!product) return false;
+  const mode = String((product.extra_data || {}).product_mode || product.product_mode || '').toUpperCase();
+  if (mode === 'LENS') return true;
+  // The category decides even when pair / single-lens selling is switched off for the product.
+  if ([product.category, product.type, product.category_name].some(isSpectacleLensCategory)) return true;
+  return isPairSellable(product);
+}
+
+/** Availability wording for a lens: 'IN_STOCK' when `qty` is on hand, otherwise 'TO_ORDER'. */
+export function lensAvailability(stock, qty = 1) {
+  const n = parseFloat(stock);
+  return Number.isFinite(n) && n >= Math.max(1, parseFloat(qty) || 1) ? 'IN_STOCK' : 'TO_ORDER';
+}
+
 // ---------------------------------------------------------------------------
 // Pricing
 // ---------------------------------------------------------------------------

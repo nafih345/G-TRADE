@@ -15,6 +15,7 @@ from apps.products.models import Product
 from apps.common.branch_mixins import BranchScopedViewSetMixin, _is_uuid
 from apps.financial.banks import validate_bank_account
 from apps.common.request_actor import actor_from_request
+from apps.deletions.mixins import ManagedDeleteMixin
 
 class SupplierSerializer(ModelSerializer):
     # Free text, not EmailField: email is informational here, and strict validation rejected
@@ -91,7 +92,8 @@ def _sequence_number(doc_type, model, field, client_number=None):
         raise serializers.ValidationError({field: [f'This entry was already saved as {dup.number}.']})
 
 
-class SupplierViewSet(viewsets.ModelViewSet):
+class SupplierViewSet(ManagedDeleteMixin, viewsets.ModelViewSet):
+    delete_policy = 'purchase.supplier'  # DELETE goes through Delete Management (apps.deletions)
     queryset = Supplier.objects.filter(is_deleted=False).order_by('supplier_code', 'name')
     serializer_class = SupplierSerializer
     # Small master list: return every supplier in one response. The global PAGE_SIZE=20 cut the
@@ -118,7 +120,8 @@ class SupplierViewSet(viewsets.ModelViewSet):
         # this only covers a hook that failed to run.
         get_or_create_supplier_ledger_account(supplier)
 
-class PurchaseOrderViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class PurchaseOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+    delete_policy = 'purchase.order'  # DELETE goes through Delete Management (apps.deletions)
     queryset = PurchaseOrder.objects.all()
     serializer_class = PurchaseOrderSerializer
     authentication_classes = []
@@ -357,19 +360,30 @@ def _accounting_status(invoice_id):
     }
 
 
-class PurchaseInvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class PurchaseInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     edit_module = 'purchase'
     edit_ref_fields = ('invoice_number', 'supplier_invoice_number')
     edit_draft_statuses = ('DRAFT',)
     edit_exempt_fields = ('attachment',)
     # Joined/prefetched so serializing a list (or the save response) costs a few queries
     # instead of supplier + bank + every line's product, one round trip each.
+    delete_policy = 'purchase.invoice'  # DELETE goes through Delete Management (apps.deletions)
     queryset = PurchaseInvoice.objects.all().order_by('-purchase_date', '-created_at') \
         .select_related('supplier', 'bank_account') \
         .prefetch_related(Prefetch('items', queryset=PurchaseInvoiceItem.objects.select_related('product')))
     serializer_class = PurchaseInvoiceSerializer
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+
+    @action(detail=False, methods=['get'], url_path='report')
+    def report(self, request):
+        """Purchase reports: ?date_from=&date_to=&status= — every Purchase Entry in range, unpaged
+        (the list endpoint pages at 20, which left the reports short), see purchase_report.py."""
+        from .purchase_report import build_purchase_report, purchase_report_queryset
+
+        base = super().get_queryset()
+        return Response({'results': build_purchase_report(purchase_report_queryset(base, request.query_params),
+                                                          payment_status=request.query_params.get('payment_status'))})
 
     def create(self, request, *args, **kwargs):
         response = super().create(request, *args, **kwargs)

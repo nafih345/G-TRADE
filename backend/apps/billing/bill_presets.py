@@ -11,7 +11,7 @@ import copy
 
 from .bill_fields import validate_config
 
-PRESET_GENERATION = 2  # bump when presets are added so existing installs receive them
+PRESET_GENERATION = 4  # bump when presets are added so existing installs receive them
 
 
 def E(eid, etype, x, y, w, h, style=None, **kw):
@@ -133,9 +133,9 @@ def words_el(eid, x, y, w, h):
              labelStyle=LABEL, hideIfEmpty=True)
 
 
-def signature_el(eid, x, y, w, h, label='Authorised Signatory'):
+def signature_el(eid, x, y, w, h, label='Authorised Signatory', show_company=True):
     return E(eid, 'signature', x, y, w, h, {'fontSize': 8, 'align': 'center'},
-             label=label, showLine=True, showCompany=True)
+             label=label, showLine=True, showCompany=show_company)
 
 
 def terms_el(eid, x, y, w, h, text, title='Terms & Conditions'):
@@ -491,6 +491,242 @@ def purchase_return_a4():
                   header_h=62, summary_h=46, footer_h=8, theme_over={'name': 'Rust', 'primary': '#9a3412', 'headerBg': '#9a3412'})
 
 
+# ---------------------------------------------------------------------------
+# Optical order / prescription prints (generation 3). The Prescription box (customer's full Rx:
+# SPH / CYL / AXIS / ADD / PRISM / BASE / VA / PD, PDs, doctor, review date, notes) is not an
+# element: the engine draws it under the header for these document types (prescriptionBox.js).
+# ---------------------------------------------------------------------------
+
+def _optical_header(W, title_rows, *, party_rows=True, primary='#0f766e', name_size=13, meta_w=56):
+    left_w = W - meta_w - 2
+    return [
+        E('logo', 'logo', 0, 0, 18, 14, {}, fit='contain'),
+        E('company', 'companyBlock', 20, 0, left_w - 20, 20, {'fontSize': 7, 'shrinkToFit': True},
+          show={'name': True, 'tagline': False, 'address': True, 'phone': True, 'email': True,
+                'website': False, 'gstin': False, 'pan': False}, nameSize=name_size, nameColor=primary, protected=True),
+        E('title', 'field', W - meta_w, 0, meta_w, 7, {'fontSize': 11, 'fontWeight': 800, 'align': 'right', 'color': primary,
+                                                        'uppercase': True, 'shrinkToFit': True},
+          field='document.title', labelPosition='none', hideIfEmpty=False, protected=True),
+        meta_list('meta', W - meta_w, 8, meta_w, 14, title_rows, label_w=21),
+        E('rule', 'line', 0, 23, W, 1, {}, orientation='h', thickness=0.6, color=primary),
+        E('party', 'partyBlock', 0, 25, W, 21, {**BOXED, 'fontSize': 8}, title='Customer', variant='billing',
+          show={'title': True, 'name': True, 'code': True, 'phone': True, 'email': False, 'address': party_rows,
+                'gstin': False}, protected=True),
+    ]
+
+
+def lens_order_a5():
+    W = 132
+    primary = '#0f766e'
+    header = _optical_header(W, [('document.number', 'Order No'), ('document.date', 'Order Date'),
+                                 ('document.orderStatus', 'Status'), ('document.salesperson', 'Optometrist')],
+                             primary=primary)
+    columns = [col('slno', '#', 6, 'center'), col('name', 'Frame / Lens', 64), col('qty', 'Qty', 10, 'center'),
+               col('total', 'Amount', 20, 'right')]
+    summary = [
+        totals_el('totals', 70, 0, 62, 24, ['grandTotal', 'paid', 'balance'],
+                  always=('grandTotal', 'paid', 'balance'), primary=primary, font=8),
+        E('notes', 'field', 0, 0, 66, 12, {'fontSize': 7.5}, field='document.notes', label='Notes', labelPosition='top',
+          labelStyle=LABEL),
+        signature_el('sign', 0, 14, 40, 11, 'Customer Signature', show_company=False),
+        signature_el('sign2', 72, 25, 60, 9, 'Authorised Signatory'),
+    ]
+    footer = [E('fnote', 'text', 0, 0, W, 5, {'fontSize': 7, 'color': '#64748b', 'align': 'center'},
+                text='Order confirmed. We will inform you when your spectacles are ready for collection.')]
+    return config(header, summary, footer,
+                  items_band(columns, headerStyle={'bg': '#ccfbf1', 'color': '#134e4a', 'fontSize': 7.5, 'fontWeight': 700},
+                             bodyStyle={'fontSize': 8}, rowPadding=1.2, zebra=False, borders='grid',
+                             borderColor='#99f6e4', showPower=True),
+                  header_h=47, summary_h=35, footer_h=6, theme_over={'name': 'Teal', 'primary': primary, 'fontSize': 8})
+
+
+def order_rx_a4():
+    W = 190
+    primary = '#0f766e'
+    header = a4_header(W, title_rows=[('document.number', 'Order No'), ('document.date', 'Order Date'),
+                                      ('document.orderStatus', 'Order Status'), ('document.paymentStatus', 'Payment')],
+                       party_title='Customer',
+                       extra_rows=[('document.salesperson', 'Doctor / Optom.'), ('document.fulfillmentStatus', 'Lab Stage'),
+                                   ('document.deliveryDate', 'Delivered'), ('document.branch', 'Branch')],
+                       height=56, primary=primary)
+    columns = [col('slno', '#', 5, 'center'), col('name', 'Frame / Lens / Service', 55), col('qty', 'Qty', 8, 'center'),
+               col('rate', 'Rate', 14, 'right'), col('discount', 'Disc', 9, 'right'), col('total', 'Amount', 14, 'right')]
+    summary = [
+        totals_el('totals', 120, 0, 70, 36, ['subtotal', 'discount', 'tax', 'roundOff', 'grandTotal', 'paid', 'balance'],
+                  always=('grandTotal', 'paid', 'balance'), primary=primary),
+        E('notes', 'field', 0, 0, 112, 16, {'fontSize': 8}, field='document.notes', label='Notes', labelPosition='top',
+          labelStyle=LABEL),
+        signature_el('sign', 0, 22, 55, 14, 'Customer Signature', show_company=False),
+        signature_el('sign2', 60, 22, 55, 14, 'Doctor / Optometrist', show_company=False),
+    ]
+    return config(header, summary, a4_footer(W, 'Thank you! Your prescription is kept on file for your next visit.'),
+                  items_band(columns, showPower=True, showBrand=False,
+                             headerStyle={'bg': '#134e4a', 'color': '#ffffff', 'fontSize': 8, 'fontWeight': 700}),
+                  header_h=56, summary_h=38, footer_h=8, page={'headerOnEveryPage': True},
+                  theme_over={'name': 'Teal', 'primary': primary, 'headerBg': '#134e4a'})
+
+
+
+# ---------------------------------------------------------------------------
+# Eye Test / Clinical Examination / Prescription prints (generation 4). The examination itself is
+# the clinical block (bands.clinical): sections the engine fills from the saved visit and flows
+# across pages. Header / patient panel / signature are ordinary elements, so they can be moved,
+# relabelled, restyled or removed in the designer like on any bill.
+# ---------------------------------------------------------------------------
+
+SECTION_LABELS = {
+    'rx': 'Final Prescription (Rx)', 'va': 'Visual Acuity', 'autoRef': 'Auto Refraction',
+    'retinoscopy': 'Retinoscopy', 'keratometry': 'Keratometry', 'previousGlasses': 'Previous Glasses',
+    'history': 'History & Complaints', 'findings': 'Clinical Findings', 'clinical': 'Diagnosis, Advice & Review',
+}
+RX_COLUMN_LABELS = {'sph': 'SPH', 'cyl': 'CYL', 'axis': 'AXIS', 'add': 'ADD', 'prism': 'PRISM', 'base': 'BASE',
+                    'va': 'VA', 'nva': 'N.VA', 'pd': 'PD'}
+CLINICAL_ITEM_LABELS = {
+    'diagnosis': 'Diagnosis', 'icd': 'ICD Code', 'assessment': 'Ocular Assessment',
+    'observations': 'Clinical Observations', 'procedure': 'Procedure', 'medicine': 'Medicine',
+    'advice': "Doctor's Advice", 'ergonomics': 'Ergonomics Advice', 'lensRec': 'Lens Recommendation',
+    'frameRec': 'Frame Recommendation', 'clAdvice': 'Contact Lens Advice', 'dispensing': 'Dispensing Remarks',
+    'notes': 'Examination Notes', 'nextReview': 'Next Review Date', 'followUp': 'Follow-up Interval',
+}
+# Sections shown by default per document type (in this order); the rest are listed hidden.
+CLINICAL_DEFAULT_SECTIONS = {
+    'EYE_TEST_REPORT': ['rx', 'va', 'autoRef', 'keratometry', 'findings', 'clinical'],
+    'CLINICAL_EXAM': ['history', 'previousGlasses', 'va', 'autoRef', 'retinoscopy', 'keratometry', 'rx',
+                      'findings', 'clinical'],
+    'EYE_TEST_RX': ['rx', 'va', 'findings', 'clinical'],
+    'PRESCRIPTION': ['rx', 'clinical'],
+}
+SECTION_ORDER = ['history', 'previousGlasses', 'rx', 'va', 'autoRef', 'retinoscopy', 'keratometry', 'findings',
+                 'clinical']
+DEFAULT_RX_COLUMNS = ['sph', 'cyl', 'axis', 'add', 'prism', 'base', 'va', 'nva', 'pd']
+RX_ONLY_ITEMS = ['notes', 'lensRec', 'advice', 'nextReview']
+
+
+def clinical_band(doc_type, *, rx_columns=None, rx_hidden=('nva',), items=None, font=8.5, value=10,
+                  primary='#0f766e', thermal=False):
+    shown = CLINICAL_DEFAULT_SECTIONS[doc_type]
+    order = shown + [k for k in SECTION_ORDER if k not in shown]
+    cols = rx_columns or DEFAULT_RX_COLUMNS
+    item_keys = items or list(CLINICAL_ITEM_LABELS)
+    return {
+        'visible': True, 'marginTop': 2 if not thermal else 1, 'marginBottom': 2,
+        'sections': [{'key': k, 'label': SECTION_LABELS[k], 'visible': k in shown} for k in order],
+        'rxColumns': [{'key': k, 'label': RX_COLUMN_LABELS[k], 'visible': k not in rx_hidden} for k in cols]
+                     + [{'key': k, 'label': RX_COLUMN_LABELS[k], 'visible': False}
+                        for k in DEFAULT_RX_COLUMNS if k not in cols],
+        'clinicalItems': [{'key': k, 'label': CLINICAL_ITEM_LABELS[k], 'visible': k in item_keys}
+                          for k in item_keys] + [{'key': k, 'label': CLINICAL_ITEM_LABELS[k], 'visible': False}
+                                                 for k in CLINICAL_ITEM_LABELS if k not in item_keys],
+        'style': {
+            'fontSize': font, 'valueSize': value, 'titleSize': font, 'titleColor': primary if not thermal else '#000000',
+            'headerBg': '#e2e8f0' if not thermal else '#ffffff', 'headerColor': '#0f172a',
+            'borderColor': '#94a3b8' if not thermal else '#000000', 'borders': 'grid' if not thermal else 'rows',
+            'rowPadding': 0.9 if not thermal else 0.6, 'gap': 2.5 if not thermal else 1.5, 'eyeLabels': 'both',
+            'boldValues': True, 'showPdRow': True,
+        },
+    }
+
+
+def _patient_panel(W, y, primary, *, compact=False):
+    """Boxed two-column patient / examination details."""
+    h = 17 if compact else 19
+    half = (W - 6) / 2
+    left = [('patient.name', 'Patient Name'), ('patient.id', 'Patient ID'), ('patient.ageGender', 'Age / Gender'),
+            ('patient.phone', 'Mobile')]
+    right = [('exam.number', 'Exam No'), ('exam.date', 'Exam Date'), ('exam.examiner', 'Doctor / Optom.'),
+             ('patient.address', 'Address')]
+    lw = 22 if W < 150 else 25
+    font = 7.5 if W < 150 else 8.5
+    return [
+        E('pbox', 'box', 0, y, W, h, {'bg': '#f8fafc', 'borderWidth': 0.3, 'borderColor': '#cbd5e1', 'radius': 1.5}),
+        E('patient', 'fieldList', 2, y + 1.2, half, h - 2, {'fontSize': font},
+          fields=[{'field': f, 'label': l} for f, l in left], layout='rows', labelWidth=lw, hideEmpty=False,
+          separator=':', labelStyle=LABEL, protected=False),
+        E('visit', 'fieldList', 4 + half, y + 1.2, half - 2, h - 2, {'fontSize': font, 'shrinkToFit': True},
+          fields=[{'field': f, 'label': l} for f, l in right], layout='rows', labelWidth=lw, hideEmpty=False,
+          separator=':', labelStyle=LABEL, protected=False),
+    ]
+
+
+def eye_test_page(doc_type, W=186, *, name_size=16, primary='#0f766e', landscape=False):
+    """A4 / A5, portrait or landscape: letterhead, patient panel, clinical block, signature."""
+    small = W < 150
+    meta_w = 56 if small else 66
+    left_w = W - meta_w - 3
+    logo_w, logo_h = (20, 15) if small else (26, 19)
+    header = [
+        E('logo', 'logo', 0, 0, logo_w, logo_h, {}, fit='contain'),
+        E('company', 'companyBlock', logo_w + 3, 0, left_w - logo_w - 3, logo_h + 2,
+          {'fontSize': 7 if small else 8, 'lineHeight': 1.3, 'shrinkToFit': True},
+          show={'name': True, 'tagline': True, 'address': True, 'phone': True, 'email': True,
+                'website': not small, 'gstin': False, 'pan': False},
+          nameSize=name_size, nameColor=primary, protected=True),
+        E('title', 'field', W - meta_w, 0, meta_w, 8, {'fontSize': 11 if small else 13, 'fontWeight': 800,
+                                                        'align': 'right', 'color': primary, 'uppercase': True,
+                                                        'shrinkToFit': True},
+          field='document.title', labelPosition='none', hideIfEmpty=False, protected=True),
+        meta_list('meta', W - meta_w, 9, meta_w, 12, [('exam.number', 'Test No'), ('exam.date', 'Date'),
+                                                      ('exam.time', 'Time')], label_w=18),
+        E('rule', 'line', 0, logo_h + 3.5, W, 1, {}, orientation='h', thickness=0.7, color=primary),
+    ]
+    header += _patient_panel(W, logo_h + 5.5, primary, compact=small)
+    header_h = logo_h + 5.5 + (17 if small else 19) + 1
+    sig_w = 50 if small else 60
+    summary = [
+        E('examiner', 'field', W - sig_w, 0, sig_w, 5, {'fontSize': 8.5, 'fontWeight': 700, 'align': 'center'},
+          field='exam.examiner', labelPosition='none', hideIfEmpty=True),
+        signature_el('sign', W - sig_w, 5, sig_w, 11, 'Doctor / Optometrist Signature', show_company=False),
+        E('disclaimer', 'text', 0, 6, W - sig_w - 6, 10, {'fontSize': 7, 'color': '#64748b', 'lineHeight': 1.3},
+          text='This report records the examination on the date shown. Please bring it on your next visit.'),
+    ]
+    footer = [
+        E('frule', 'line', 0, 0, W, 1, {}, orientation='h', thickness=0.3, color='#cbd5e1'),
+        E('fnote', 'text', 0, 1.2, W - 40, 4.5, {'fontSize': 7, 'color': '#64748b'},
+          text='{{company.name}} · {{company.phone}}'),
+        E('fpage', 'pageNumber', W - 40, 1.2, 40, 4.5, {'fontSize': 7, 'color': '#64748b', 'align': 'right'},
+          format='Page {page} of {pages}'),
+    ]
+    cfg = config(header, summary, footer, header_h=header_h, summary_h=17, footer_h=6,
+                 page={'headerOnEveryPage': True},
+                 theme_over={'name': 'Teal', 'primary': primary, 'fontSize': 8.5 if not small else 8})
+    cfg['bands']['clinical'] = clinical_band(
+        doc_type, font=8 if small else (9 if landscape else 8.5), value=9.5 if small else 10.5, primary=primary,
+        items=RX_ONLY_ITEMS if doc_type == 'PRESCRIPTION' else None)
+    return cfg
+
+
+def eye_test_thermal(doc_type='PRESCRIPTION', width_mm=80):
+    W = width_mm - 6
+    fs = 8
+    mono = "'Courier New', Courier, monospace"
+    header = [
+        E('logo', 'logo', W / 2 - 9, 0, 18, 9, {'align': 'center'}, fit='contain'),
+        E('company', 'companyBlock', 0, 9.5, W, 15, {'fontSize': fs - 0.5, 'align': 'center', 'shrinkToFit': True},
+          show={'name': True, 'tagline': False, 'address': True, 'phone': True, 'email': False,
+                'website': False, 'gstin': False, 'pan': False}, nameSize=fs + 4, nameColor='#000000', protected=True),
+        E('rule1', 'line', 0, 25, W, 1, {}, orientation='h', thickness=0.3, color='#000000', lineStyle='dashed'),
+        E('title', 'field', 0, 26, W, 4.5, {'fontSize': fs + 1, 'fontWeight': 800, 'align': 'center', 'uppercase': True,
+                                            'shrinkToFit': True},
+          field='document.title', labelPosition='none', hideIfEmpty=False, protected=True),
+        meta_list('meta', 0, 31, W, 23.5, [('patient.name', 'Name'), ('patient.id', 'ID'), ('patient.ageGender', 'Age'),
+                                           ('exam.number', 'Test'), ('exam.date', 'Date')], label_w=11),
+        E('rule2', 'line', 0, 55, W, 1, {}, orientation='h', thickness=0.3, color='#000000', lineStyle='dashed'),
+    ]
+    summary = [
+        E('examiner', 'field', 0, 1, W, 4, {'fontSize': fs, 'align': 'center', 'fontWeight': 700},
+          field='exam.examiner', labelPosition='none', hideIfEmpty=True),
+        E('sign', 'text', 0, 5, W, 4, {'fontSize': fs, 'align': 'center'}, text='Doctor / Optometrist'),
+    ]
+    cfg = config(header, summary, [], header_h=56.5, summary_h=10, footer_h=0,
+                 theme_over={'name': 'Thermal', 'primary': '#000000', 'accent': '#000000', 'text': '#000000',
+                             'muted': '#000000', 'border': '#000000', 'fontFamily': mono, 'fontSize': fs})
+    cfg['bands']['clinical'] = clinical_band(doc_type, rx_columns=['sph', 'cyl', 'axis', 'add', 'va', 'prism', 'base',
+                                                                    'nva', 'pd'],
+                                             rx_hidden=('prism', 'base', 'nva', 'pd'), items=RX_ONLY_ITEMS,
+                                             font=7.5, value=8, thermal=True)
+    return cfg
+
+
 def _m(v):
     return {'top': v, 'right': v, 'bottom': v, 'left': v}
 
@@ -532,6 +768,48 @@ VISUAL_PRESETS = [
     {'preset_key': 'purchase-return-a4', 'name': 'Purchase Return / Debit Note (A4)', 'template_type': 'CUSTOM',
      'description': 'Return-to-vendor debit note with batch numbers.',
      'paper_size': 'A4', 'orientation': 'portrait', 'margins': _m(10), 'build': purchase_return_a4},
+    {'preset_key': 'lens-order-a5', 'name': 'Lens Order Confirmation (A5)', 'template_type': 'CUSTOM',
+     'description': 'Order confirmation: status, frame + lens with power, full prescription, advance and balance.',
+     'paper_size': 'A5', 'orientation': 'portrait', 'margins': _m(8), 'build': lens_order_a5},
+    {'preset_key': 'prescription-a5', 'name': 'Prescription / Rx (A5)', 'template_type': 'CUSTOM',
+     'description': 'Customer prescription: OD / OS SPH, CYL, AXIS, ADD, prism, VA, PD, doctor and review date.',
+     'paper_size': 'A5', 'orientation': 'portrait', 'margins': _m(8),
+     'build': lambda: eye_test_page('PRESCRIPTION', 132, name_size=13, primary='#1e3a8a')},
+    {'preset_key': 'prescription-a4', 'name': 'Prescription / Rx (A4)', 'template_type': 'CUSTOM',
+     'description': 'Full-page customer prescription with doctor signature.',
+     'paper_size': 'A4', 'orientation': 'portrait', 'margins': _m(12),
+     'build': lambda: eye_test_page('PRESCRIPTION', 186, primary='#1e3a8a')},
+    {'preset_key': 'prescription-80', 'name': 'Prescription / Rx (80 mm)', 'template_type': 'THERMAL_80',
+     'description': 'Prescription on an 80 mm roll.',
+     'paper_size': '80mm', 'orientation': 'portrait', 'margins': _m(3), 'build': lambda: eye_test_thermal('PRESCRIPTION', 80)},
+    {'preset_key': 'order-rx-a4', 'name': 'Order + Prescription (A4)', 'template_type': 'CUSTOM',
+     'description': 'Sales order with the full prescription, lines, payment and both signatures.',
+     'paper_size': 'A4', 'orientation': 'portrait', 'margins': _m(10), 'build': order_rx_a4},
+    # Eye Test prints (generation 4).
+    {'preset_key': 'eye-test-report-a4', 'name': 'Eye Test Report (A4)', 'template_type': 'CUSTOM',
+     'description': 'Letterhead, patient details, final Rx, visual acuity, refraction, findings, diagnosis and advice.',
+     'paper_size': 'A4', 'orientation': 'portrait', 'margins': _m(12),
+     'build': lambda: eye_test_page('EYE_TEST_REPORT', 186)},
+    {'preset_key': 'eye-test-report-a5', 'name': 'Eye Test Report (A5)', 'template_type': 'CUSTOM',
+     'description': 'Half-page eye test report; long examinations continue on a second page.',
+     'paper_size': 'A5', 'orientation': 'portrait', 'margins': _m(8),
+     'build': lambda: eye_test_page('EYE_TEST_REPORT', 132, name_size=13)},
+    {'preset_key': 'eye-test-report-a4l', 'name': 'Eye Test Report (A4 landscape)', 'template_type': 'CUSTOM',
+     'description': 'Wide eye test report for landscape paper.',
+     'paper_size': 'A4', 'orientation': 'landscape', 'margins': _m(10),
+     'build': lambda: eye_test_page('EYE_TEST_REPORT', 277, name_size=17, landscape=True)},
+    {'preset_key': 'clinical-exam-a4', 'name': 'Clinical Examination Report (A4)', 'template_type': 'CUSTOM',
+     'description': 'Full clinical record: history, previous glasses, acuity, refraction, findings, Rx and advice.',
+     'paper_size': 'A4', 'orientation': 'portrait', 'margins': _m(12),
+     'build': lambda: eye_test_page('CLINICAL_EXAM', 186, primary='#1e3a8a')},
+    {'preset_key': 'eye-test-rx-a4', 'name': 'Eye Test + Prescription (A4)', 'template_type': 'CUSTOM',
+     'description': 'The prescription first, then acuity, findings, diagnosis, advice and next review.',
+     'paper_size': 'A4', 'orientation': 'portrait', 'margins': _m(12),
+     'build': lambda: eye_test_page('EYE_TEST_RX', 186)},
+    {'preset_key': 'eye-test-rx-a5l', 'name': 'Eye Test + Prescription (A5 landscape)', 'template_type': 'CUSTOM',
+     'description': 'Combined eye test and prescription on landscape A5.',
+     'paper_size': 'A5', 'orientation': 'landscape', 'margins': _m(8),
+     'build': lambda: eye_test_page('EYE_TEST_RX', 194, name_size=14, landscape=True)},
 ]
 
 # Recommended starter template per document type.
@@ -544,6 +822,12 @@ VISUAL_DEFAULT_ASSIGNMENTS = {
     'PAYMENT_RECEIPT': 'receipt-a5',
     'SALES_RETURN': 'sales-return-a4',
     'PURCHASE_RETURN': 'purchase-return-a4',
+    'LENS_ORDER': 'lens-order-a5',
+    'PRESCRIPTION': 'prescription-a5',
+    'ORDER_RX': 'order-rx-a4',
+    'EYE_TEST_REPORT': 'eye-test-report-a4',
+    'CLINICAL_EXAM': 'clinical-exam-a4',
+    'EYE_TEST_RX': 'eye-test-rx-a4',
 }
 DEFAULT_PRESET_KEY = 'classic-a4'
 

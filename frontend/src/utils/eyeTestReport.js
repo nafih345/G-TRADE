@@ -9,8 +9,9 @@
 // visit was never saved to the server, and the report then says the bill links are unavailable.
 // Pure (no imports beyond eyeTestBill.js) so Node's test runner can load it.
 
-import { FEE_STATUS_LABELS, eyeTestReceiptNo, payModeLabel } from './eyeTestBill.js';
+import { FEE_STATUS_LABELS, eyeTestReceiptNo, payModeLabel, procedureLines } from './eyeTestBill.js';
 import { formatCurrency } from './localeFormat.js';
+import { professionalRoleLabel } from './professionalNames.js';
 
 const blank = (v) => v === undefined || v === null || String(v).trim() === '' || String(v).trim() === '—';
 const pick = (...vals) => {
@@ -182,6 +183,8 @@ export function reportFromExam(row = {}, billing = null) {
       available: Boolean(billing),
       feeStatus,
       isFreeTest: fee.is_free_test ?? row.is_free_test ?? row.isFreeTest ?? feeStatus === 'FREE',
+      // Eye Test Master picks at the price each was charged (server snapshot first).
+      testTypes: [fee.test_types, row.test_types, row.testTypes, diag.testTypes].find((v) => Array.isArray(v) && v.length) || [],
       procedureCharge: num(pick(fee.procedure_charge, row.procedure_charge, diag.procedureCharge)),
       medicineCharge: num(pick(fee.medicine_charge, row.medicine_charge, diag.medicineCharge)),
       medicalAidCharge: num(pick(fee.medical_aid_charge, row.medical_aid_charge, diag.medicalAidCharge)),
@@ -265,7 +268,7 @@ export function buildEyeTestReportHtml(r, { store = {}, paperSize = 'A4' } = {})
   const feePairs = [
     ['Fee Status', statusLabel],
     ...(b.isFreeTest ? [] : [
-      ['Procedure Charge', money(b.procedureCharge)],
+      ...procedureLines(b, 'Procedure Charge').map(([label, amt]) => [label, amt < 0 ? `− ${money(-amt)}` : money(amt)]),
       ...(b.medicineCharge ? [['Medicine Charge', money(b.medicineCharge)]] : []),
       ...(b.medicalAidCharge ? [[`Medical Aid Cover${pt.medicalAid ? ` (${pt.medicalAid})` : ''}`, `− ${money(b.medicalAidCharge)}`]] : []),
       ['Eye Test Fee', money(b.amount)],
@@ -341,7 +344,7 @@ export function buildEyeTestReportHtml(r, { store = {}, paperSize = 'A4' } = {})
     </div>
   </div>
   ${sections.join('\n')}
-  <div class="sign"><div>Patient Signature</div><div>${esc(v.optometrist || 'Optometrist')}<br><small>Optometrist / Doctor</small></div></div>
+  <div class="sign"><div>Patient Signature</div><div>${esc(v.optometrist || 'Optometrist')}<br><small>${esc(professionalRoleLabel(v.optometrist))}</small></div></div>
   <div class="foot">This report reflects the eye examination recorded on ${cell(when)}${v.testNo ? ` under Test No ${esc(v.testNo)}` : ''}.</div>
 </body></html>`;
 }

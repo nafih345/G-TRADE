@@ -12,6 +12,7 @@ import {
   Inventory as StockIcon,
   ReceiptLong as InvoiceIcon,
   Edit as EditIcon,
+  Print as PrintIcon,
 } from '@mui/icons-material';
 import { useDebounce } from '../../hooks/useDebounce';
 import { rxCells } from '../../utils/lensPurchaseOrders';
@@ -19,6 +20,10 @@ import {
   LENS_QUEUE_API, QUEUE_STATUSES, queueStatusMeta, needsPurchase, awaitingReceipt, awaitingStockEntry,
   canBillOrder, firstPo, lensUnitText,
 } from '../../utils/lensOrderQueue';
+import { savedOrderIndicator } from '../../utils/spectacleOrder';
+import { printSavedOrder } from '../../utils/printOrderRx';
+import OrderPrintActions, { OrderStatusChip } from './OrderPrintActions';
+import { notify } from '../../utils/notify';
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const RECEIVABLE_PO = ['PENDING', 'ORDERED', 'PARTIALLY_RECEIVED'];
@@ -74,6 +79,13 @@ export default function LensOrdersQueue({ onCreateLensPurchase, onReceiveLensPO,
 
   const counts = useMemo(() => rows.reduce((acc, r) => ({ ...acc, [r.queue_status]: (acc[r.queue_status] || 0) + 1 }), {}), [rows]);
   const shown = statusFilter === 'ALL' ? rows : rows.filter(r => r.queue_status === statusFilter);
+
+  // Order bill straight to the printer window: every line (frame + lens), the Rx and the payment
+  // summary. Billed rows print as the invoice they became.
+  const printRow = (row) => printSavedOrder(row.id, {
+    documentType: row.billed ? 'SALES_INVOICE' : 'ORDER_BILL',
+    onError: () => notify('Could not load this order from the server to print it — check the connection and try again.', 'error'),
+  });
 
   const actionFor = (row) => {
     if (needsPurchase(row)) {
@@ -164,6 +176,7 @@ export default function LensOrdersQueue({ onCreateLensPurchase, onReceiveLensPO,
                   const t = row.totals || {};
                   const products = [...new Set(row.lenses.map(l => l.product_name))];
                   const index = [...new Set(row.lenses.map(l => l.lens_index).filter(Boolean))].join(', ');
+                  const mix = savedOrderIndicator(null, row);
                   return (
                     <TableRow key={row.id} hover sx={{ verticalAlign: 'top' }}>
                       <TableCell>
@@ -182,6 +195,16 @@ export default function LensOrdersQueue({ onCreateLensPurchase, onReceiveLensPO,
                         <Typography variant="caption" color="text.secondary" display="block">
                           {lensUnitText(row.lenses)}{index ? ` · Index ${index}` : ''}
                         </Typography>
+                        {(row.frames || []).map(f => (
+                          <Typography key={f.sales_order_item} variant="caption" display="block" data-frame-line={f.product}
+                            sx={{ fontWeight: 800, color: f.ready ? 'success.main' : 'error.main' }}>
+                            👓 {f.product_name}{f.quantity > 1 ? ` × ${f.quantity}` : ''} — {row.billed ? 'billed' : f.ready ? 'In Stock (Ready)' : 'Out of Stock'}
+                          </Typography>
+                        ))}
+                        {mix && (
+                          <Chip size="small" color={mix.tone} variant="outlined" label={mix.message} data-mixed-order={row.id}
+                            sx={{ mt: 0.5, height: 'auto', maxWidth: 300, fontWeight: 700, '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25, fontSize: '0.66rem' } }} />
+                        )}
                       </TableCell>
                       <TableCell sx={{ minWidth: 220 }}><RxTable lenses={row.lenses} /></TableCell>
                       <TableCell>
@@ -197,6 +220,7 @@ export default function LensOrdersQueue({ onCreateLensPurchase, onReceiveLensPO,
                       </TableCell>
                       <TableCell>
                         <Chip size="small" color={meta.color} label={meta.label} sx={{ fontWeight: 800 }} />
+                        <Box sx={{ mt: 0.5 }}><OrderStatusChip doc={row} /></Box>
                         <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
                           {t.ordered || 0}/{t.required || 0} ordered · {t.received || 0} received
                         </Typography>
@@ -204,6 +228,14 @@ export default function LensOrdersQueue({ onCreateLensPurchase, onReceiveLensPO,
                       <TableCell>
                         <Stack direction="row" spacing={0.5} alignItems="center">
                           {actionFor(row)}
+                          <Tooltip title={row.billed ? 'Print Invoice / Rx' : 'Print Order / Rx — order bill with frame + lens, prescription and payment summary'}>
+                            <Button size="small" variant="outlined" startIcon={<PrintIcon />} onClick={() => printRow(row)} data-print-order-rx={row.id}
+                              sx={{ fontWeight: 800, textTransform: 'none', whiteSpace: 'nowrap' }}>
+                              Print Order / Rx
+                            </Button>
+                          </Tooltip>
+                          <OrderPrintActions order={row} showChip={false} onChanged={(inv) => setRows((prev) => prev.map((r) => (r.id === inv.id
+                            ? { ...r, order_status: inv.order_status, order_status_label: inv.order_status_label } : r)))} />
                           {!row.billed && (
                             <Tooltip title="Open the order in New Sale">
                               <IconButton size="small" onClick={() => onEditInNewSale?.(row)}><EditIcon fontSize="small" /></IconButton>

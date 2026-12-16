@@ -719,8 +719,9 @@ def cmd_uninstall(args, sub=None):
         result['services'] = svc.uninstall_all(lay, dry_run=not svc.is_elevated())
         result['firewall'] = firewall.remove(dry_run=not svc.is_elevated())
     if svc.is_elevated():  # the unattended Update Agent's scheduled tasks go with the program
-        from . import update_agent
+        from . import daily_backup, update_agent
         result['update_agent'] = update_agent.unregister()
+        result['daily_backup_task'] = daily_backup.unregister_task()  # the backup FILES are kept
     client = _client_dir() / 'client.json'
     if client.exists():
         client.unlink()

@@ -13,6 +13,11 @@ from rest_framework.test import APITestCase
 from apps.sales.eye_test_fees import EYE_TEST_FEE_KIND
 from apps.sales.models import Customer, EyeExamination
 
+def _delete_admin():
+    from django.contrib.auth import get_user_model
+    return get_user_model().objects.create_user(username='delete_admin', password='x', role='SUPER_ADMIN')
+
+
 
 class EyeTestFeeMixin:
     exams_url = '/api/sales/eye-examinations/'
@@ -145,6 +150,8 @@ class FeeSettlementTests(EyeTestFeeMixin, APITestCase):
 
         bill = self._bill(self._fee_line(exam), document_type='ORDER')
         self.assertEqual(self._status(exam), ('BILLED', bill['id']))
+        # Deletes go through Delete Management, which needs to know who is asking.
+        self.client.force_authenticate(_delete_admin())
         res = self.client.delete(f"{self.invoices_url}{bill['id']}/")
         self.assertIn(res.status_code, (200, 204), res.content)
         self.assertEqual(self._status(exam), ('PENDING', None))

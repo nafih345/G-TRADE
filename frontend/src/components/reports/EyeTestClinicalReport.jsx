@@ -102,6 +102,10 @@ const toRow = (item) => {
     gender: normGender(r.patient.gender),
     phone: r.patient.phone,
     testType: (r.visit.testType || '').toUpperCase(),
+    // Each Eye Test Master pick on its own (a visit may carry several); older visits: their one type.
+    testTypeList: (Array.isArray(item.test_types) && item.test_types.length
+      ? item.test_types.map(t => String(t?.name || '').toUpperCase())
+      : [(r.visit.testType || '').toUpperCase()]).filter(Boolean),
     optometrist: r.visit.optometrist,
     vaRight: vaText(r.visualAcuity.od),
     vaLeft: vaText(r.visualAcuity.os),
@@ -183,7 +187,7 @@ export default function EyeTestClinicalReport() {
 
   // Filter dropdown options come from the records themselves
   const testTypeOptions = useMemo(
-    () => [...new Set(examinations.map(e => e.testType).filter(Boolean))].sort(),
+    () => [...new Set(examinations.flatMap(e => e.testTypeList || [e.testType]).filter(Boolean))].sort(),
     [examinations]
   );
   const optometristOptions = useMemo(
@@ -222,7 +226,7 @@ export default function EyeTestClinicalReport() {
       if (filters.patientId && !has(item.patientId, filters.patientId.toLowerCase())) return false;
       if (filters.name && !has(item.name, filters.name.toLowerCase())) return false;
       if (filters.phone && !has(item.phone, filters.phone.toLowerCase())) return false;
-      if (filters.testType !== 'ALL' && item.testType !== filters.testType) return false;
+      if (filters.testType !== 'ALL' && !(item.testTypeList || [item.testType]).includes(filters.testType)) return false;
       if (filters.optometrist !== 'ALL' && item.optometrist !== filters.optometrist) return false;
       if (filters.gender !== 'ALL' && item.gender !== filters.gender) return false;
       if (filters.feeStatus !== 'ALL' && item.feeStatus !== filters.feeStatus) return false;
@@ -318,8 +322,8 @@ export default function EyeTestClinicalReport() {
 
     const typeMap = {};
     filteredExaminations.forEach(e => {
-      const t = e.testType || 'NOT SPECIFIED';
-      typeMap[t] = (typeMap[t] || 0) + 1;
+      const types = e.testTypeList?.length ? e.testTypeList : ['NOT SPECIFIED'];
+      types.forEach(t => { typeMap[t] = (typeMap[t] || 0) + 1; });
     });
     const typeDistribution = Object.keys(typeMap).map(type => ({
       name: type.replace(' EYE TEST', '').replace(' EVALUATION', ''),
@@ -337,7 +341,7 @@ export default function EyeTestClinicalReport() {
 
     const doctorMap = {};
     filteredExaminations.forEach(e => {
-      const doc = (e.optometrist || 'Not recorded').replace(/^Dr\.?\s*/i, '').replace(/\s*\(.*\)\s*$/, '');
+      const doc = (e.optometrist || 'Not recorded').replace(/^(Dr|Opt)\b\.?\s*/i, '').replace(/\s*\(.*\)\s*$/, '');
       doctorMap[doc] = (doctorMap[doc] || 0) + 1;
     });
     const doctorDistribution = Object.keys(doctorMap).map(doc => ({

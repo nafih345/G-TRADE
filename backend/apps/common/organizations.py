@@ -539,7 +539,7 @@ def _snapshot(source_id, sections):
                 'is_active', 'description'))
         if 'services' in sections:
             snap['services'] = list(Service.objects.values('name', 'description', 'default_price', 'tax_percentage',
-                                                           'is_active'))
+                                                           'tax_applicable', 'tax_type', 'category', 'is_active'))
         if 'suppliers' in sections:
             snap['suppliers'] = list(Supplier.objects.values(
                 'name', 'company_name', 'contact_person', 'email', 'phone', 'gstin', 'address', 'city',

@@ -19,17 +19,21 @@ A row shows:
 Reversal entries are not rows: the voucher they reverse is listed as REVERSED with the reversal's
 number. Totals count POSTED vouchers only, so a reversed or draft voucher never inflates them.
 """
+import re
 from collections import OrderedDict, defaultdict
 from decimal import Decimal
 
 from django.db.models import Q
 
 from .accounting_catalog import SOURCES
+from .bankbook import _memo_reference
+from .banks import bank_snapshots
 from .daybook import MODES, _local_time, _mode, _money_account_ids, _reference_and_party, _source_lookups
 from .models import JournalEntry, LedgerEntry
 from .services import money
 
 ZERO = Decimal('0')
+_REF_DATE = re.compile(r'\s*\(\d{4}-\d{2}-\d{2}\)\s*$')
 MAX_PAGE_SIZE = 500
 MAX_EXPORT_ROWS = 20000
 MANUAL = Q(source_module='financial', source_event='voucher') | Q(source_module='')
@@ -70,7 +74,8 @@ def _row(je, lines, money_ids, look):
                 d['memo'].append(l.memo)
         mode = _mode(l, acc, money_ids)
         if mode:
-            p = payments.setdefault((mode, acc.pk), {'mode': mode, 'account_name': acc.name, 'amount': ZERO, 'memo': []})
+            p = payments.setdefault((mode, acc.pk), {'mode': mode, 'account_id': str(acc.pk), 'account_name': acc.name,
+                                                     'amount': ZERO, 'memo': []})
             p['amount'] += abs(amount)
             if l.memo and l.memo not in p['memo']:
                 p['memo'].append(l.memo)
@@ -101,9 +106,66 @@ def _row(je, lines, money_ids, look):
         'branch': je.branch.name if je.branch_id else '',
         'created_by': je.created_by.username if je.created_by_id else '',
     }
+    _attach_banks(row, meta)
     row['_text'] = ' '.join([row['voucher_no'], row['reference'], row['party'], row['narration'], row['source_number'],
                              *(f"{a['code']} {a['name']} {a['memo']}" for a in row['debits'] + row['credits']),
                              *(p['memo'] for p in row['payments'])]).lower()
+    return row
+
+
+def _utr(memo):
+    """'Bank Transfer UTR123 (2026-12-14)' -> 'UTR123': the reference typed on a pay line."""
+    ref = _memo_reference(memo or '')
+    return _REF_DATE.sub('', ref).strip()
+
+
+def _attach_banks(row, meta):
+    """Masked bank details on every money line that is a Bank Master account: the snapshot taken
+    when the voucher was posted (metadata['bank_accounts']) wins, else the master as it is now."""
+    saved = {b.get('account_id'): b for b in (meta.get('bank_accounts') or []) if isinstance(b, dict)}
+    row['_bank_ids'] = [e['account_id'] for e in row['payments'] + row['debits'] + row['credits']
+                        if e.get('account_id') and e['account_id'] not in saved]
+    row['_saved_banks'] = saved
+
+
+def _resolve_banks(rows):
+    """One query for the live bank details of every row, then each entry gets its `bank`."""
+    live = bank_snapshots({i for r in rows for i in r.pop('_bank_ids', [])})
+    for r in rows:
+        saved = r.pop('_saved_banks', {})
+        for e in r['payments'] + r['debits'] + r['credits']:
+            bank = saved.get(e.get('account_id')) or live.get(e.get('account_id'))
+            if bank:
+                e['bank'] = bank
+        for p in r['payments']:
+            p['reference'] = _utr(p.get('memo'))
+        r['_text'] += ' ' + ' '.join(p['bank']['label'].lower() for p in r['payments'] if p.get('bank'))
+
+
+def voucher_print(pk=None, number=None):
+    """Everything a Payment / Receipt / Contra / Journal voucher print shows, for one voucher
+    (by id, or by voucher number). Bank details are masked: a printed voucher never carries a
+    full account number."""
+    qs = (JournalEntry.objects.filter(is_reversal=False, is_deleted=False, voucher_type__code__in=list(TITLES))
+          .select_related('voucher_type', 'branch', 'reversed_entry', 'created_by', 'posted_by'))
+    je = qs.filter(pk=pk).first() if pk else qs.filter(entry_number=(number or '').strip()).first()
+    if je is None:
+        raise VoucherReportError('Voucher not found.')
+    lines = list(LedgerEntry.objects.filter(journal_entry=je).select_related('account__account_group').order_by('id'))
+    row = _row(je, lines, _money_account_ids(), _source_lookups([je]))
+    _resolve_banks([row])
+    row = {k: v for k, v in row.items() if not k.startswith('_')}
+    row['title'] = TITLES[je.voucher_type.code]
+    row['branch_id'] = str(je.branch_id) if je.branch_id else None
+    row['posted_by'] = je.posted_by.username if je.posted_by_id else row.get('created_by', '')
+    banks = [p for p in row['payments'] if p.get('bank')]
+    if je.voucher_type.code == 'CV':
+        # Transfer: money leaves the credited bank / cash account and lands in the debited one.
+        row['transfer'] = {
+            'source': [{**c, 'bank': c.get('bank')} for c in row['credits']],
+            'destination': [{**d, 'bank': d.get('bank')} for d in row['debits']],
+        }
+    row['bank_lines'] = banks
     return row
 
 
@@ -145,6 +207,7 @@ def voucher_report(voucher, date_from, date_to, branch_ids=None, search='', stat
     look = _source_lookups(entries)
     money_ids = _money_account_ids()
     rows = [_row(je, lines_by_entry[je.pk], money_ids, look) for je in entries]
+    _resolve_banks(rows)
 
     modes = [m for m in (modes or []) if m in MODES]
     if modes:

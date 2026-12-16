@@ -14,6 +14,7 @@ import VoucherSearchDialog from './VoucherSearchDialog';
 import PaymentModeDetails from '../common/PaymentModeDetails';
 import ChequeDetailsDialog, { DaysLeftChip } from './ChequeDetailsDialog';
 import SettlementBreakdownDialog from './SettlementBreakdownDialog';
+import SupplierCreditAdjustDialog from './SupplierCreditAdjustDialog';
 import { useAuth } from '../../context/AuthContext';
 import { canUseFeature } from '../../utils/moduleAccess';
 import { fifoAllocate } from '../../utils/billSettlement';
@@ -22,6 +23,10 @@ import {
 } from '../../utils/cheques';
 import useBankAccounts from '../../hooks/useBankAccounts';
 import { formatMoney, formatDate } from '../../utils/localeFormat';
+import BankAccountDetailsCard from '../common/BankAccountDetailsCard';
+import { bankRoleLabel, canViewFullAccountNumber } from '../../utils/bankAccounts';
+import VoucherPrintOptionsDialog from './VoucherPrintOptionsDialog';
+import { printVoucher } from '../../utils/printVoucher';
 
 const today = () => new Date().toISOString().split('T')[0];
 const num = (v) => parseFloat(v) || 0;
@@ -125,6 +130,9 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
   const [billRows, setBillRows] = useState([]);
   const [billsLoading, setBillsLoading] = useState(false);
   const [billsError, setBillsError] = useState('');
+  // Supplier credits that can be adjusted against the loaded bills: [{party, available, count}].
+  const [supplierCredits, setSupplierCredits] = useState([]);
+  const [adjustFor, setAdjustFor] = useState(null);   // the supplier whose Adjust Credit dialog is open
   const [search, setSearch] = useState(null);   // { type: 'account', lineId } | { type: 'party' }
   const [saving, setSaving] = useState(false);
   const [chequeEdit, setChequeEdit] = useState(null);   // { lineId, row }: a posted voucher's cheque being corrected
@@ -136,6 +144,9 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
   const [allocMode, setAllocMode] = useState('auto');
   const [onAccount, setOnAccount] = useState(false);
   const [savedNumbers, setSavedNumbers] = useState([]);
+  // The posted journal(s) the Print button prints: [{ id } | { number }].
+  const [printRefs, setPrintRefs] = useState([]);
+  const [printOptions, setPrintOptions] = useState(false);
   const [breakdown, setBreakdown] = useState(null);
   const { user } = useAuth();
   const billSettlementOn = canUseFeature(user, 'bill_settlement');
@@ -221,11 +232,38 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
     if (!isContra && !isBill && !cashAccount && paymentLines.some(p => p.payMode === 'Cash' && num(p.amount) > 0)) {
       out.push('No Cash account found in the Chart of Accounts.');
     }
+    if (isContra) {
+      // A transfer needs two different accounts: money leaves the source and lands in the destination.
+      const sources = new Set(paymentLines.filter(p => num(p.amount) > 0)
+        .map(p => (p.payMode === 'Cash' ? cashAccount?.id : bankFor(p))).filter(Boolean));
+      const same = tickedLines.find(l => l.account && sources.has(l.account.id));
+      if (same) out.push(`${same.account.name} is both the source and the destination — pick a different Transfer To account.`);
+    }
     return out;
   }, [voucherState.date, isBill, billParties, selectedBills, billRows, accountLines, tickedLines, paymentLines, voucherTotal, isBalanced,
       totalPaidAmount, cashAccount, defaultBankId, hasReceiving, unallocated, onAccount, onAccountAmount, receivingNum, totalAllocated]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isValid = problems.length === 0;
+
+  // The Bank Master accounts this voucher moves money through, shown in full (masked number)
+  // under the payment lines: source for payments / transfers, destination for receipts / transfers.
+  const bankCards = useMemo(() => {
+    const byId = new Map(banks.map(b => [b.id, b]));
+    const out = [];
+    paymentLines.forEach((p, i) => {
+      if (p.payMode === 'Cash' || num(p.amount) <= 0) return;
+      const bank = byId.get(bankFor(p));
+      if (bank) out.push({ key: `pay-${p.id}`, bank, amount: num(p.amount), reference: p.payMode === CHEQUE_MODE ? p.cheque?.chequeNumber : p.refNo,
+        title: `${bankRoleLabel(voucherType, 'source')}${paymentLines.length > 1 ? ` · line ${i + 1}` : ''}` });
+    });
+    if (isContra) {
+      tickedLines.forEach((l) => {
+        const bank = l.account && byId.get(l.account.id);
+        if (bank && num(l.amount) > 0) out.push({ key: `dest-${l.id}`, bank, amount: num(l.amount), title: bankRoleLabel('CONTRA', 'destination') });
+      });
+    }
+    return out;
+  }, [banks, paymentLines, tickedLines, isContra, voucherType, defaultBankId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------------------------------------------------------------------------------------
   // Account grid
@@ -301,6 +339,8 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
           return { ...b, narration: old?.narration || '', selected: !!old?.selected && num(amount) > 0, amount };
         });
       });
+      setSupplierCredits(answers.map((d, i) => ({ party: parties[i], available: num(d.available_credit), count: (d.credits || []).length }))
+        .filter(c => c.party.kind === 'supplier' && c.available > 0));
       const totals = new Map(answers.map((d, i) => [`${parties[i].kind}:${parties[i].id}`, d.total_due]));
       setBillParties(ps => ps.map(p => (totals.has(`${p.kind}:${p.id}`) ? { ...p, outstanding: totals.get(`${p.kind}:${p.id}`) } : p)));
       const inRange = dates.from || dates.to ? ' in that date range' : '';
@@ -317,6 +357,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
     setBillParties(parties);
     setBillDates(dates);
     setBillRows([]);
+    setSupplierCredits([]);
     setReceiving('');
     setReceivingSource('');
     setAllocMode('auto');
@@ -497,12 +538,14 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
     setBillParties([]);
     setBillDates({ from: '', to: '' });
     setBillRows([]);
+    setSupplierCredits([]);
     setBillsError('');
     setReceiving('');
     setReceivingSource('');
     setAllocMode('auto');
     setOnAccount(false);
     setSavedNumbers([]);
+    setPrintRefs([]);
   };
 
   const handleReset = () => {
@@ -547,7 +590,10 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
       idempotency_key: voucherState.idempotencyKey,
       lines,
     });
-    if (saved) setVoucherState(prev => ({ ...prev, isSaved: true, voucherNo: saved.entry_number }));
+    if (saved) {
+      setVoucherState(prev => ({ ...prev, isSaved: true, voucherNo: saved.entry_number }));
+      setPrintRefs([saved.id ? { id: saved.id } : { number: saved.entry_number }]);
+    }
   };
 
   const toPayment = (p, amount) => ({
@@ -615,6 +661,8 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
       const number = numbers.join(', ');
       setVoucherState(prev => ({ ...prev, isSaved: true, voucherNo: number }));
       setSavedNumbers(numbers.filter(Boolean));
+      // Receipts are booked as receipt rows whose journals carry their own numbers.
+      setPrintRefs((isReceipt ? journals : numbers).filter(Boolean).map(n => ({ number: n })));
       if (duplicate) showToast(`${number} was already saved — nothing was posted twice.`, 'info');
       else if (isReceipt && failed.length) {
         showToast(`${number} saved, but ${failed.length} receipt(s) could not be booked yet: ${failed[0].error} (see Accounting Integration).`, 'warning');
@@ -708,7 +756,15 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
               {savedNumbers.length > 1 ? `Settlement Breakdown (${savedNumbers.length})` : 'Settlement Breakdown'}
             </Button>
           )}
-          <Button variant="outlined" size="small" startIcon={<PrintIcon />} disabled={!locked} onClick={() => window.print()}>Print</Button>
+          <Tooltip title={locked ? 'Print the voucher with the bank account details (masked)' : 'Save the voucher first'}>
+            <span>
+              <Button variant="outlined" size="small" startIcon={<PrintIcon />} disabled={!locked} data-vf-action="print"
+                onClick={() => (printRefs.length ? printVoucher(printRefs) : window.print())}>Print</Button>
+            </span>
+          </Tooltip>
+          {canViewFullAccountNumber(user) && (
+            <Button variant="text" size="small" onClick={() => setPrintOptions(true)} sx={{ fontWeight: 700, textTransform: 'none' }}>Print Options</Button>
+          )}
           <Button variant="outlined" size="small" startIcon={<RefreshIcon />} onClick={handleReset}>Refresh</Button>
         </Stack>
       </Paper>
@@ -800,7 +856,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
         <Card variant="outlined" sx={{ borderRadius: 4, overflow: 'hidden', mb: 3 }}>
           <Box sx={{ p: 2, px: 3, bgcolor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
             <Typography variant="subtitle1" fontWeight={850}>
-              Account Lines ({isReceipt ? 'Credit Accounts' : isPayment ? 'Debit Accounts' : 'Cash/Bank Accounts'})
+              Account Lines ({isReceipt ? 'Credit Accounts' : isPayment ? 'Debit Accounts' : 'Transfer To — Destination Cash/Bank Account'})
             </Typography>
             <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={handleAddAccountLine} disabled={locked} sx={{ backgroundColor: '#2563eb', fontWeight: 700 }}>
               Add Line
@@ -913,6 +969,15 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
           </Box>
           <Box sx={{ height: 4 }}>{billsLoading && <LinearProgress />}</Box>
           {billsError && <Alert severity="error" sx={{ m: 2 }}>{billsError}</Alert>}
+          {supplierCredits.map(c => (
+            <Alert key={c.party.id} severity="info" sx={{ mx: 2, mt: 1 }}
+              action={<Button size="small" variant="outlined" disabled={locked} onClick={() => setAdjustFor(c.party)}>Adjust Credit</Button>}>
+              <b>{c.party.name}</b> has <b>{money(c.available)}</b> unapplied credit ({c.count} return / advance / payment entr{c.count === 1 ? 'y' : 'ies'}).
+              Adjust it against these bills before paying, so the same amount is not paid twice.
+            </Alert>
+          ))}
+          <SupplierCreditAdjustDialog open={!!adjustFor} supplier={adjustFor} onClose={() => setAdjustFor(null)}
+            onDone={() => loadDueBills()} />
           <TableContainer component={Paper} elevation={0} sx={{ maxHeight: 460 }}>
             {/* Fits one screen: account details ride in the bill number's tooltip, so no sideways scroll. */}
             <Table size="small" stickyHeader sx={{ '& .MuiTableCell-root': { px: 1 } }}>
@@ -1059,7 +1124,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
                 <TableCell sx={{ fontWeight: 700, minWidth: 160 }}>{refHeader}</TableCell>
                 <TableCell sx={{ fontWeight: 700, minWidth: 140 }}>{refDateHeader}</TableCell>
                 <TableCell sx={{ fontWeight: 700, minWidth: 220 }}>
-                  {isReceipt ? 'Received In (Bank Account)' : isPayment ? 'Paid From (Bank Account)' : 'Bank Account'} * <Typography component="span" variant="caption" color="text.secondary">(non-cash)</Typography>
+                  {isReceipt ? 'Received In (Bank Account)' : isPayment ? 'Paid From (Bank Account)' : 'Transfer From (Source Bank)'} * <Typography component="span" variant="caption" color="text.secondary">(non-cash)</Typography>
                 </TableCell>
                 <TableCell sx={{ fontWeight: 700, width: 50 }} align="center">Act</TableCell>
               </TableRow>
@@ -1184,6 +1249,23 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
             </TableBody>
           </Table>
         </TableContainer>
+        {bankCards.length > 0 && (
+          <Box sx={{ p: 2, px: 3, borderTop: '1px solid #e2e8f0', bgcolor: '#f8fafc' }} data-vf-bank-details>
+            <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap" sx={{ mb: 1.25 }}>
+              <Typography variant="subtitle2" fontWeight={850}>Bank Account Details — verify before saving</Typography>
+              {!isContra && currentPartyName && (
+                <Typography variant="caption" color="text.secondary">
+                  {isReceipt ? 'Received from' : 'Payee'}: <b>{currentPartyName}</b> (the party — not necessarily the account holder)
+                </Typography>
+              )}
+            </Stack>
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(auto-fill, minmax(300px, 1fr))' } }}>
+              {bankCards.map((c) => (
+                <BankAccountDetailsCard key={c.key} bank={c.bank} title={c.title} reference={c.reference} amount={c.amount ? money(c.amount) : ''} />
+              ))}
+            </Box>
+          </Box>
+        )}
       </Card>
 
       {/* 5. STICKY FOOTER WITH RUNNING TOTALS & INLINE VALIDATION */}
@@ -1267,6 +1349,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
         onSelect={(parties, { dates }) => { closeSearch('[data-vf="party"]'); selectParties(parties, dates); }}
       />
       <SettlementBreakdownDialog open={!!breakdown} query={breakdown} onClose={() => setBreakdown(null)} />
+      <VoucherPrintOptionsDialog open={printOptions} onClose={() => setPrintOptions(false)} />
       <ChequeDetailsDialog
         open={!!chequeEdit}
         row={chequeEdit?.row}

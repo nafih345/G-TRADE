@@ -26,18 +26,34 @@ import {
 } from '../accounts/reportKit';
 
 const PRESETS = [
-  ['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This Week'], ['month', 'This Month'],
-  ['fy', 'This Financial Year'], ['custom', 'Custom Range'],
+  ['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This Week'], ['last_week', 'Last Week'],
+  ['month', 'This Month'], ['last_month', 'Last Month'], ['fy', 'This Financial Year'],
+  ['prev_fy', 'Previous Financial Year'], ['all', 'All Time'], ['custom', 'Custom Range'],
 ];
+// Whole periods (a week runs Monday to Sunday, a month to its last day), so an entry dated later in
+// the current week / month / year is never cut off by "to today". All Time is sent as all_time=1:
+// the server takes every posting from the first to the last.
 const presetRange = (key) => {
   const d = new Date();
+  const monday = (x) => { const s = new Date(x); s.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return s; };
+  const plus = (x, n) => { const s = new Date(x); s.setDate(s.getDate() + n); return s; };
   if (key === 'today') return [todayYmd(), todayYmd()];
   if (key === 'yesterday') { d.setDate(d.getDate() - 1); return [ymd(d), ymd(d)]; }
-  if (key === 'week') { const s = new Date(d); s.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return [ymd(s), todayYmd()]; }
-  if (key === 'month') return [monthStart(), todayYmd()];
-  if (key === 'fy') return [fyStart(), todayYmd()];
+  if (key === 'week') { const s = monday(d); return [ymd(s), ymd(plus(s, 6))]; }
+  if (key === 'last_week') { const s = plus(monday(d), -7); return [ymd(s), ymd(plus(s, 6))]; }
+  if (key === 'month') return [monthStart(), ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0))];
+  if (key === 'last_month') return [ymd(new Date(d.getFullYear(), d.getMonth() - 1, 1)), ymd(new Date(d.getFullYear(), d.getMonth(), 0))];
+  if (key === 'fy' || key === 'prev_fy') {
+    const start = new Date(`${fyStart()}T00:00:00`);
+    if (key === 'prev_fy') start.setFullYear(start.getFullYear() - 1);
+    const end = new Date(start.getFullYear() + 1, start.getMonth(), 0);
+    return [ymd(start), ymd(end)];
+  }
+  if (key === 'all') return ['', todayYmd()];
   return null;
 };
+// Books that only answer one bounded period (the server refuses an open range for these).
+const NO_ALL_TIME = ['day_book', 'cash_book', 'bank_book', 'cheque_register', 'transactions', 'profit_loss'];
 
 // Statements whose From date is not used: the trial balance summary is "as on" the To date.
 const asOnOnly = (f) => f.type === 'trial_balance' && f.tbMode !== 'detailed';
@@ -52,16 +68,23 @@ const defaultFilters = (type = 'chart_of_accounts') => {
     cashAccount: '', bankAccount: '', chequeDirection: '', chequeStatus: '',
     ledgerAccount: '', tbMode: 'summary', compare: false, layout: 'vertical', source: '',
     channel: 'all', moneyAccount: '', direction: '', controlAccount: '',
+    partyKind: 'supplier', party: null, showEntries: false, voucherStatus: 'posted',
   };
 };
 
 function toParams(f) {
-  const p = { type: f.type, from_date: asOnOnly(f) ? '' : f.dateFrom, to_date: f.dateTo, branch: f.branch };
+  const allTime = f.preset === 'all' && !NO_ALL_TIME.includes(f.type);
+  const p = { type: f.type, from_date: asOnOnly(f) || allTime ? '' : f.dateFrom, to_date: allTime ? '' : f.dateTo, branch: f.branch,
+    ...(allTime ? { all_time: 1 } : {}) };
   switch (f.type) {
     case 'chart_of_accounts':
-      return { ...p, scope: f.scope, account_group: f.accountGroup, account_id: f.coaAccount, hide_zero: f.hideZero ? 1 : '' };
+      return { ...p, scope: f.scope, account_group: f.accountGroup, account_id: f.coaAccount, hide_zero: f.hideZero ? 1 : '',
+        show_entries: f.accountGroup && f.showEntries ? 1 : '' };
+    case 'party':
+      return { ...p, party_kind: f.party?.kind || f.partyKind, party_id: f.party?.id || '' };
     case 'vouchers':
-      return { ...p, voucher_type: f.voucherType, origin: f.origin, show_reversed: f.showReversed ? 1 : '' };
+      return { ...p, voucher_type: f.voucherType, origin: f.origin, show_reversed: f.showReversed ? 1 : '', status: f.voucherStatus,
+        account_id: f.ledgerAccount };
     case 'day_book':
       return { ...p, show_reversed: f.showReversed ? 1 : '' };
     case 'cash_book':
@@ -123,6 +146,37 @@ const ROW_SX = {
   total: { bgcolor: '#e2e8f0', '& td': { fontWeight: 850, color: NAVY, borderTop: `2px solid ${NAVY}` } },
 };
 const PAGE = 500;
+
+/** Supplier / dealer / customer search for the Party Statement (GET statements/parties/). */
+function PartyPicker({ kind, value, onChange, sx }) {
+  const [input, setInput] = useState('');
+  const [list, setList] = useState([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    const t = setTimeout(() => {
+      finGet('statements/parties/', { kind, q: input }).then((d) => { if (live) setList(d.results || []); })
+        .catch(() => { if (live) setList([]); }).finally(() => { if (live) setLoading(false); });
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [kind, input]);
+  return (
+    <Autocomplete size="small" options={list} value={value} loading={loading} filterOptions={(x) => x}
+      getOptionLabel={(o) => (o ? `${o.name}${o.code ? ` (${o.code})` : ''}` : '')}
+      isOptionEqualToValue={(o, v) => o.id === v.id}
+      onInputChange={(e, v, reason) => { if (reason === 'input') setInput(v); }}
+      onChange={(e, v) => onChange(v)}
+      renderOption={(props, o) => (
+        <li {...props} key={o.id}>
+          <Box><Typography variant="body2" fontWeight={700}>{o.name}{o.code ? ` · ${o.code}` : ''}</Typography>
+            <Typography variant="caption" color="text.secondary">{[o.phone, o.ledger_account].filter(Boolean).join(' · ')}</Typography></Box>
+        </li>
+      )}
+      renderInput={(params) => <TextField {...params} label={`${{ supplier: 'Supplier', dealer: 'Dealer', customer: 'Customer' }[kind] || 'Party'}`} required placeholder="Search name, code or phone" sx={fieldSx} />}
+      sx={{ minWidth: 280, flex: '1 1 260px', ...sx }} />
+  );
+}
 
 function StatementTable({ table, onVoucher, onAccount }) {
   const [shown, setShown] = useState(PAGE);
@@ -190,7 +244,7 @@ function StatementTable({ table, onVoucher, onAccount }) {
 
 const periodLabel = (data) => {
   if (!data) return '';
-  if (!data.date_from) return `As on ${formatDate(data.date_to)}`;
+  if (!data.date_from) return data.type === 'trial_balance' || data.type === 'balance_sheet' ? `As on ${formatDate(data.date_to)}` : `All time to ${formatDate(data.date_to)}`;
   return data.date_from === data.date_to ? formatDate(data.date_from) : `${formatDate(data.date_from)} to ${formatDate(data.date_to)}`;
 };
 
@@ -276,12 +330,21 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
     && (!scopeInfo?.parent || a.scope === draft.scope)));
   const scopedGroups = (options?.groups || []).filter(g => !scopeType || g.account_type === scopeType);
 
-  const openLedger = (accountId) => run({ ...draft, type: 'ledger', ledgerAccount: accountId });
+  // Drill-down: from the Chart of Accounts it stays there and opens the account's complete statement;
+  // from the other statements it opens the Ledger Statement (the same engine, same table).
+  const openLedger = (accountId) => (['chart_of_accounts', 'sub_ledgers'].includes(data?.type)
+    ? run({ ...draft, type: 'chart_of_accounts', scope: 'ALL', accountGroup: '', coaAccount: accountId })
+    : run({ ...draft, type: 'ledger', ledgerAccount: accountId }));
 
   const fileBase = data ? `${data.type}_${data.date_from || 'as-on'}_${data.date_to}` : 'statement';
 
   const buildPrint = (asPdf) => {
-    const meta = [['Statement', data.entity], ['Period', periodLabel(data)], ['Branch', data.branch?.label || 'All branches']];
+    const meta = [['Statement', data.entity], ['Period', periodLabel(data)], ['Branch', data.branch?.label || 'All branches'],
+      data.account && ['Account Code', data.account.code], data.account && ['Account Group', data.account.group || data.account.account_type],
+      data.party && [data.party.kind_label, `${data.party.name}${data.party.code ? ` (${data.party.code})` : ''}`],
+      data.party && (data.party.phone || data.party.email) && ['Contact', [data.party.phone, data.party.email].filter(Boolean).join(' · ')],
+      data.party?.gstin && ['GSTIN', data.party.gstin], data.party?.address && ['Address', data.party.address],
+      ['Generated', new Date().toLocaleString()]].filter(Boolean);
     const cards = printCards(data.summary.map(s => [s.label, s.format === 'count' ? String(s.value ?? 0)
       : s.format === 'percent' ? cellText(s.value, 'percent') : cellText(s.value ?? 0, s.format)]));
     const bal = data.balanced === null || data.balanced === undefined ? ''
@@ -293,7 +356,7 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
     const html = printShell({
       title: asPdf ? fileBase : data.title, company, logo: storeProfile.logo_data_url, meta,
       body: `${PRINT_CSS}<h2 style="margin-top:0">${esc(data.title)}</h2>${cards}${bal}${tables}${notes}`,
-      landscape: data.tables.some(t => t.columns.length > 6),
+      landscape: data.tables.some(t => t.columns.length > 6), pageNumbers: true,
       footNote: asPdf ? 'Choose "Save as PDF" as the printer to keep this statement as a PDF file.' : '',
     });
     return html;
@@ -347,7 +410,25 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
             {scopedGroups.map(g => <MenuItem key={g.id} value={g.id}>{g.name}</MenuItem>)}
           </TextField>
           {accountPicker('coaAccount', 'Account (with sub-accounts)', scopedAccounts)}
+          {draft.accountGroup && !draft.coaAccount && (
+            <FormControlLabel control={<Checkbox size="small" checked={draft.showEntries} onChange={set('showEntries')} />} label="List the group's transactions" />
+          )}
           <FormControlLabel control={<Checkbox size="small" checked={draft.hideZero} onChange={set('hideZero')} />} label="Hide zero balances" />
+          {['ALL', 'LIABILITIES', 'CURRENT_LIABILITIES', 'ASSETS', 'CURRENT_ASSETS'].includes(draft.scope) && (
+            <Button size="small" variant="text" sx={{ fontWeight: 700 }}
+              onClick={() => setDraft(d => ({ ...d, type: 'party', partyKind: ['LIABILITIES', 'CURRENT_LIABILITIES'].includes(d.scope) ? 'supplier' : 'customer', party: null }))}>
+              {['LIABILITIES', 'CURRENT_LIABILITIES'].includes(draft.scope) ? 'Supplier statement…' : 'Customer / dealer statement…'}
+            </Button>
+          )}
+        </>);
+      case 'party':
+        return (<>
+          <TextField select size="small" label="Party Type" value={draft.partyKind} sx={{ minWidth: 170, ...fieldSx }}
+            onChange={(e) => setDraft(d => ({ ...d, partyKind: e.target.value, party: null }))}>
+            {(options?.party_kinds || [{ value: 'supplier', label: 'Supplier' }, { value: 'customer', label: 'Customer' }, { value: 'dealer', label: 'Wholesale Dealer' }])
+              .map(k => <MenuItem key={k.value} value={k.value}>{k.label}</MenuItem>)}
+          </TextField>
+          <PartyPicker kind={draft.partyKind} value={draft.party} onChange={(v) => setDraft(d => ({ ...d, party: v }))} />
         </>);
       case 'vouchers':
         return (<>
@@ -359,6 +440,10 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
             <MenuItem value="manual">Manual vouchers</MenuItem>
             <MenuItem value="auto">Auto-posted</MenuItem>
           </TextField>
+          <TextField select size="small" label="Status" value={draft.voucherStatus} onChange={set('voucherStatus')} sx={{ minWidth: 200, ...fieldSx }}>
+            {(options?.voucher_statuses || [{ value: 'posted', label: 'Posted' }]).map(v => <MenuItem key={v.value} value={v.value}>{v.label}</MenuItem>)}
+          </TextField>
+          {accountPicker('ledgerAccount', 'Account (optional)', accounts)}
           <FormControlLabel control={<Checkbox size="small" checked={draft.showReversed} onChange={set('showReversed')} />} label="Show reversed" />
         </>);
       case 'day_book':
@@ -459,10 +544,17 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
   const submit = (e) => {
     e.preventDefault();
     if (draft.type === 'ledger' && !draft.ledgerAccount) { notify('Choose a ledger account.', 'warning'); return; }
+    if (draft.type === 'party' && !draft.party) { notify('Choose the supplier, customer or dealer.', 'warning'); return; }
+    if (draft.preset === 'all' && NO_ALL_TIME.includes(draft.type)) { notify('This book needs a From and To date — choose a period.', 'warning'); return; }
     run(draft);
   };
 
   const drillable = data && ['chart_of_accounts', 'trial_balance', 'profit_loss', 'balance_sheet', 'sub_ledgers'].includes(data.type);
+  const infoLine = data && [
+    data.account && `Code ${data.account.code}`, data.account?.group && `Group: ${data.account.group}`,
+    data.account?.parent && `Under: ${data.account.parent}`,
+    data.party?.address, data.party?.ledger_account && `Ledger: ${data.party.ledger_account.code}`,
+  ].filter(Boolean).join('  |  ');
   const sideBySide = data?.layout === 'horizontal' && data.tables.length === 2;
 
   return (
@@ -512,6 +604,7 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
                 <Typography variant="caption" color="text.secondary" fontWeight={800}>{company.name || 'Company'} · {data.branch?.label || 'All branches'}</Typography>
                 <Typography variant="h6" fontWeight={850} sx={{ color: NAVY, letterSpacing: 0.3 }}>{data.title.toUpperCase()}</Typography>
                 <Typography variant="body2" color="text.secondary">{data.entity}{data.subtitle ? ` · ${data.subtitle}` : ''}</Typography>
+                {infoLine && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{infoLine}</Typography>}
               </Box>
               <Stack alignItems={{ md: 'flex-end' }} gap={0.75}>
                 <Chip label={periodLabel(data)} sx={{ fontWeight: 700 }} />
@@ -534,7 +627,8 @@ export default function FinancialStatements({ defaultType = 'chart_of_accounts' 
                 ))}
               </Grid>
             )}
-            {data.notes.map(note => <Alert key={note} severity="info" sx={{ mb: 1.5 }}>{note}</Alert>)}
+            {(data.warnings || []).map(w => <Alert key={`w-${w}`} severity="error" sx={{ mb: 1.5 }}>{w}</Alert>)}
+            {data.notes.filter(note => !(data.warnings || []).includes(note)).map(note => <Alert key={note} severity="info" sx={{ mb: 1.5 }}>{note}</Alert>)}
             {drillable && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>Click an account to open its ledger statement; click a voucher number to view the voucher.</Typography>}
             <Grid container spacing={2}>
               {data.tables.map(t => (

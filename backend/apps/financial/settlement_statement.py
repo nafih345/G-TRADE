@@ -26,7 +26,7 @@ ZERO = Decimal('0.00')
 MAX_ROWS = 2000
 _CANCELLED = ('cancelled', 'canceled', 'void', 'voided', 'failed', 'reversed')
 BILL_KIND_LABEL = {'invoice': 'Sales Invoice', 'wholesale_invoice': 'Wholesale Invoice',
-                   'purchase_invoice': 'Purchase Entry'}
+                   'purchase_invoice': 'Purchase Entry', 'opening_balance': 'Opening Balance'}
 
 
 def _s(v):
@@ -223,7 +223,8 @@ def settlement_detail(number=None, journal=None, branch_ids=None):
     live = {}
     party_kind = {'invoice': 'customer', 'wholesale_invoice': 'dealer', 'purchase_invoice': 'supplier'}
     for bill_kind, ids in kinds.items():
-        for bills in open_bills(party_kind[bill_kind], bill_ids=ids).values():
+        # Opening Entry bills belong to the settlement's own party kind.
+        for bills in open_bills(party_kind.get(bill_kind, s.party_kind), bill_ids=ids).values():
             for b in bills:
                 live[b['id']] = b['due']
     row = _settlement_row(s, _dead_receipt_settlements([s]), live_due=live)
@@ -380,6 +381,43 @@ def _supplier_entries(party_id, branch_ids):
     return entries
 
 
+def _opening_entries(party_kind, party_id, branch_ids):
+    """Opening Entry bills of this party (opening_entries.py) and the RV / PV journals that
+    settled them. Supplier payments are already listed from their BillSettlement, so only the
+    bills' settled_by links are added for suppliers."""
+    from .opening_entries import BILL_KIND, opening_bill_lines
+    lines = opening_bill_lines(party_kind, party_ids=[party_id], branch_ids=branch_ids)
+    if not lines:
+        return []
+    ids = {str(l.pk) for l in lines}
+    settled_by, receipts = {}, []
+    for je in JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
+                                          metadata__has_key='bill_allocations').order_by('date', 'created_at'):
+        mine = [a for a in (je.metadata or {}).get('bill_allocations') or []
+                if a.get('kind') == BILL_KIND and a.get('id') in ids]
+        if not mine:
+            continue
+        for a in mine:
+            settled_by.setdefault(a['id'], []).append({'number': je.entry_number, 'receipt': '', 'date': _d(je.date),
+                                                       'amount': _s(money(a.get('amount')))})
+        if party_kind != 'supplier':
+            amount = sum((money(a.get('amount')) for a in mine), ZERO)
+            receipts.append(_entry(_d(je.date), 'RECEIPT', je.entry_number,
+                                   'Receipt Voucher — opening balance' + (f" ({je.metadata.get('settlement_number')})"
+                                                                         if (je.metadata or {}).get('settlement_number') else ''),
+                                   paid=amount, settles=[{'bill_number': a.get('number', ''), 'amount': _s(money(a.get('amount')))}
+                                                         for a in mine],
+                                   settlement=(je.metadata or {}).get('settlement_number', ''), created=_d(je.created_at)))
+    bills = []
+    for l in lines:
+        amount = l.debit if l.category == 'RECEIVABLE' else l.credit
+        number = l.bill_reference or f"{l.entry.number}/{l.position}"
+        bills.append(_entry(_d(l.bill_date or l.entry.opening_date), 'BILL', number,
+                            f"Opening balance ({l.entry.number})", bill=amount, ref=l.entry.number,
+                            settled_by=settled_by.get(str(l.pk)), created=_d(l.entry.created_at), bill_id=str(l.pk)))
+    return bills + receipts
+
+
 def party_ledger(party_kind, party_id, date_from=None, date_to=None, branch_ids=None):
     models = _party_models()
     if party_kind not in models:
@@ -388,7 +426,8 @@ def party_ledger(party_kind, party_id, date_from=None, date_to=None, branch_ids=
     if party is None:
         raise AccountingError('That party was not found.')
     builder = {'customer': _customer_entries, 'dealer': _dealer_entries, 'supplier': _supplier_entries}[party_kind]
-    entries = sorted(builder(party.pk, branch_ids), key=lambda e: tuple(str(x or '') for x in e['_order']))
+    entries = builder(party.pk, branch_ids) + _opening_entries(party_kind, party.pk, branch_ids)
+    entries = sorted(entries, key=lambda e: tuple(str(x or '') for x in e['_order']))
     df, dt = _d(date_from), _d(date_to)
     opening = ZERO
     rows, balance = [], ZERO

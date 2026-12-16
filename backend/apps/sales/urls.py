@@ -1,4 +1,6 @@
 from django.urls import path, include
+from .professionals import ProfessionalViewSet
+from .prescriptions import PrescriptionViewSet
 from rest_framework.routers import DefaultRouter
 from .dashboard import DashboardSummaryView
 from .views import (
@@ -16,6 +18,11 @@ router.register('appointments', AppointmentViewSet)
 router.register('invoices', InvoiceViewSet)
 router.register('payments', PaymentViewSet)
 router.register('services', ServiceViewSet)
+router.register('professionals', ProfessionalViewSet, basename='professional')
+# Eye Test Master (Test Types + prices) — apps/sales/eye_test_types.py
+from .eye_test_types import EyeTestTypeViewSet  # noqa: E402
+router.register('eye-test-types', EyeTestTypeViewSet, basename='eye-test-type')
+router.register('prescriptions', PrescriptionViewSet, basename='prescription')
 # Settings → Pricing Rules & Offers → Share on WhatsApp: numbers from Sales + Eye Test.
 from .offer_contacts import OfferContactsViewSet  # noqa: E402
 router.register('whatsapp/contacts', OfferContactsViewSet, basename='whatsapp-contacts')

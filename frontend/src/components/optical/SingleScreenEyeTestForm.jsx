@@ -6,7 +6,7 @@ import {
   TableRow, Stack, Divider, InputAdornment, Tooltip, Chip,
   Dialog, DialogTitle, DialogContent, DialogActions,
   IconButton, Menu, ListItemIcon, ListItemText, Autocomplete,
-  ToggleButton, ToggleButtonGroup, Switch, Alert
+  ToggleButton, ToggleButtonGroup, Switch, Alert, ListSubheader
 } from '@mui/material';
 import { 
   Search as SearchIcon, 
@@ -22,10 +22,11 @@ import {
   Close as CloseIcon,
   Edit as EditIcon,
   PersonAdd as PersonAddIcon,
-  Assessment as ReportIcon
+  Assessment as ReportIcon,
+  Add as AddIcon,
+  ListAlt as ListAltIcon
 } from '@mui/icons-material';
 import OrthopticsModal from './OrthopticsModal';
-import PrintPrescriptionCard from './PrintPrescriptionCard';
 import QuickDatePickerField from '../common/QuickDatePickerField';
 import {
   EYE_TEST_PAY_MODES, FEE_STATUS_LABELS, PAYMENT_CHOICES, PAY_NOW, NO_PAYMENT, PAY_AFTER_SALE,
@@ -33,10 +34,17 @@ import {
 } from '../../utils/eyeTestBill';
 import { printEyeTestBill, printEyeTestReceipt } from '../../utils/printEyeTestBill';
 import EyeTestReportDialog from './EyeTestReportDialog';
+import { EYE_TEST_PRINTS } from '../../utils/printEyeTest';
 import EyeTestWhatsAppButton from './EyeTestWhatsAppButton';
 import PaymentModeDetails from '../common/PaymentModeDetails';
 import { currencyPrefix, formatCurrency } from '../../utils/localeFormat.js';
 import CurrencySymbol from '../common/CurrencySymbol.jsx';
+import EyeTestMasterDialog from './EyeTestMasterDialog';
+import EyeTestMasterManager from './EyeTestMasterManager';
+import { useMasterData } from '../../utils/masterDataCache';
+import {
+  defaultTestType, pickTestTypes, selectableTestTypes, snapshotOf, testTypesLabel, testTypesTotal,
+} from '../../utils/eyeTestTypes';
 
 // Common medical aid / insurance schemes offered as quick picks on the charges bar. The field
 // is free-solo, so staff can still type any scheme not listed here.
@@ -64,6 +72,7 @@ export default function SingleScreenEyeTestForm({
   diagnosis = {}, setDiagnosis,
   prescription = { selectedLenses: [] }, setPrescription,
   doctorsList = [],
+  doctorGroups = {},
   onOpenSearchModal,
   onSaveDraft,
   savedExamId = null, // the saved visit's server id — "Send to WhatsApp" sends it via the API
@@ -139,9 +148,8 @@ export default function SingleScreenEyeTestForm({
     });
   };
 
-  // Modal states for Orthoptics and Print Rx
+  // Modal state for Orthoptics
   const [orthopticsOpen, setOrthopticsOpen] = useState(false);
-  const [printModalOpen, setPrintModalOpen] = useState(false);
 
   // Prints the Clinical Record & Invoice for a saved visit: patient details, the prescription,
   // the optometrist, the itemised charges (Medical Aid Charge = the medical aid's cover, shown as
@@ -153,8 +161,12 @@ export default function SingleScreenEyeTestForm({
 
   // Anchors the A4/A5 choice menu for the invoice print icon to whichever row's button was clicked
   const [invoicePrintMenu, setInvoicePrintMenu] = useState({ anchorEl: null, row: null });
-  // Eye Test Report for a directory row; the same patient's other visits are switchable inside.
+  // Eye Test prints (Eye Test Report / Clinical Examination / Prescription / Eye Test + Rx) for one
+  // visit, through the Bill & Invoice Designer templates; the same patient's other visits are
+  // switchable inside. Each print reads that visit's own saved values.
   const [reportRow, setReportRow] = useState(null);
+  const [reportType, setReportType] = useState('EYE_TEST_REPORT');
+  const openPrints = (row, type = 'EYE_TEST_REPORT') => { setReportType(type); setReportRow(row); };
 
   // Bottom Table Filter States
   const [historySearch, setHistorySearch] = useState('');
@@ -276,6 +288,56 @@ export default function SingleScreenEyeTestForm({
     }
   }, [diagnosis?.procedureCharge, diagnosis?.medicineCharge, diagnosis?.medicalAidCharge,
       diagnosis?.customerPaidAmount, customerPaidTouched]);
+
+  // ── Eye Test Master ────────────────────────────────────────────────────────────────────
+  // The visit's picks are snapshots ({id, code, name, price}) in diagnosis.testTypes; a pick
+  // keeps the price it was made at (utils/eyeTestTypes.js), and the server re-checks it.
+  const { data: eyeTestMaster, loading: eyeTestMasterLoading } = useMasterData('eyeTestTypes');
+  const [testMasterAdd, setTestMasterAdd] = useState(false);
+  const [testMasterManage, setTestMasterManage] = useState(false);
+  const selectedTests = useMemo(() => (Array.isArray(diagnosis?.testTypes) ? diagnosis.testTypes : []), [diagnosis?.testTypes]);
+  // One test per visit; an older visit carrying several shows (and re-saves) its first.
+  const selectedTestId = selectedTests[0] ? String(selectedTests[0].id) : '';
+  const testOptions = useMemo(() => selectableTestTypes(eyeTestMaster, selectedTests), [eyeTestMaster, selectedTests]);
+
+  // Picking the test sets the charge to its price and Customer Paid follows it. A changed total
+  // also clears a payment choice made for the old amount, so Payment Details is confirmed again.
+  const applyTestSelection = useCallback((ids, master = eyeTestMaster) => {
+    if (isLocked) return;
+    setCustomerPaidTouched(false);
+    setDiagnosis(prev => {
+      const before = Array.isArray(prev.testTypes) ? prev.testTypes : [];
+      const picks = pickTestTypes(before, ids, master).slice(0, 1);
+      const total = testTypesTotal(picks);
+      const totalChanged = total !== testTypesTotal(before) || String(total) !== String(parseFloat(prev.procedureCharge) || 0);
+      return {
+        ...prev,
+        testTypes: picks,
+        testTypesTouched: true,
+        testType: testTypesLabel(picks),
+        procedureCharge: String(total),
+        // A changed test re-prices the visit: payable follows the new price (also on an edited
+        // visit whose old payment was a different amount) and Payment Details is confirmed again.
+        ...(totalChanged ? { customerPaidAmount: String(total), paymentChoice: '', payLater: false, paymentConfirmed: false } : {}),
+      };
+    });
+  }, [eyeTestMaster, isLocked, setDiagnosis]);
+
+  // A new visit starts on the master's "Free Eye Test" (the old default), once the list is in.
+  // A loaded visit (it has picks, or a saved free-text Test Type) is left as it is.
+  useEffect(() => {
+    if (isLocked || diagnosis?.testTypesTouched || selectedTests.length || diagnosis?.testType) return;
+    const def = defaultTestType(eyeTestMaster);
+    if (!def) return;
+    setDiagnosis(prev => (prev.testTypes?.length || prev.testType ? prev
+      : { ...prev, testTypes: [snapshotOf(def)], testType: snapshotOf(def).name }));
+  }, [eyeTestMaster, isLocked, diagnosis?.testTypesTouched, diagnosis?.testType, selectedTests.length, setDiagnosis]);
+
+  // "+" → saved: the new test becomes the visit's test straight away.
+  const handleTestMasterSaved = (saved) => {
+    if (!saved?.id || saved.is_active === false) return;
+    applyTestSelection([String(saved.id)], [...eyeTestMaster.filter(t => t.id !== saved.id), saved]);
+  };
 
   // Collapse repeats of the same visit before rendering. The directory is fed a merge of the
   // localStorage cache and the backend rows, so one exam can arrive two or three times (a
@@ -547,36 +609,86 @@ export default function SingleScreenEyeTestForm({
                     skipAdornmentsInTabOrder
                   />
                 </Box>
-                {/* FREE EYE TEST skips the payment screen on save; every other type is billable. */}
-                <Box sx={{ gridColumn: { md: '3 / 4' } }} data-et-field="charges">
+                {/* Test Type from the Eye Test Master — ONE test per visit; picking it fills the visit's
+                    charge with its price (₹0 = free). "+" adds a new test without leaving the screen
+                    (and selects it); the list icon manages the master. */}
+                <Box sx={{ gridColumn: { md: '3 / 4' }, display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }} data-et-field="charges">
                   <TextField
                     fullWidth
                     select
                     size="small"
                     label="Test Type"
-                    value={diagnosis.testType || 'FREE EYE TEST'}
-                    onChange={(e) => setDiagnosis(prev => ({ ...prev, testType: e.target.value }))}
-                    sx={{ '& .MuiSelect-select': { fontWeight: 800 } }}
+                    value={selectedTestId}
+                    onChange={(e) => { if (e.target.value) applyTestSelection([e.target.value]); }}
+                    InputLabelProps={{ shrink: true }}
+                    SelectProps={{
+                      displayEmpty: true,
+                      renderValue: () => {
+                        const t = selectedTests[0];
+                        const text = t
+                          ? `${t.name} · ${Number(t.price) > 0 ? formatCurrency(Number(t.price)) : 'FREE'}`
+                          : (diagnosis.testType || (eyeTestMasterLoading ? 'Loading tests…' : 'Select test'));
+                        return <span title={text}>{text}</span>;
+                      },
+                      MenuProps: { PaperProps: { sx: { maxHeight: 360 } } },
+                    }}
+                    inputProps={{ 'data-testid': 'eye-test-type-select' }}
+                    sx={{ minWidth: 0, '& .MuiSelect-select': { fontWeight: 800 } }}
                   >
-                    <MenuItem value="FREE EYE TEST">FREE EYE TEST</MenuItem>
-                    <MenuItem value="COMPREHENSIVE EYE TEST">COMPREHENSIVE EYE TEST</MenuItem>
-                    <MenuItem value="CONTACT LENS EVALUATION">CONTACT LENS EVALUATION</MenuItem>
-                    <MenuItem value="ROUTINE REFRACTION">ROUTINE REFRACTION</MenuItem>
+                    <MenuItem value="" sx={{ display: 'none' }} />
+                    {testOptions.length === 0 && (
+                      <MenuItem disabled value="__none">No active eye tests — add one with +</MenuItem>
+                    )}
+                    {testOptions.map(t => (
+                      <MenuItem key={t.id} value={t.id} dense sx={{ minWidth: 300 }}>
+                        <ListItemText
+                          primary={t.name}
+                          secondary={t.inactive ? 'Inactive — kept on this visit' : null}
+                          primaryTypographyProps={{ fontWeight: 700, fontSize: 14 }}
+                        />
+                        <Typography variant="body2" fontWeight={800} sx={{ ml: 2 }}>
+                          {t.price > 0 ? formatCurrency(t.price) : 'FREE'}
+                        </Typography>
+                      </MenuItem>
+                    ))}
                   </TextField>
+                  <Tooltip title="Add a new eye test (name + price)">
+                    <span>
+                      <IconButton size="small" color="primary" aria-label="Add eye test" data-testid="eye-test-type-add"
+                        onClick={() => setTestMasterAdd(true)}
+                        sx={{ border: '1px solid', borderColor: 'primary.main', borderRadius: 1.5, width: 32, height: 32 }}>
+                        <AddIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  <Tooltip title="Manage eye tests (edit prices, activate / deactivate)">
+                    <IconButton size="small" aria-label="Manage eye tests" onClick={() => setTestMasterManage(true)} sx={{ width: 32, height: 32 }}>
+                      <ListAltIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
                 </Box>
                 <Box sx={{ gridColumn: { md: '4 / 6' } }} data-et-field="optometrist">
                   <TextField
                     fullWidth
                     select
                     size="small"
-                    label="Optometrist"
+                    label="Optometrist / Doctor"
                     value={patientData.assignedOptometrist || ''}
                     onChange={(e) => setPatientData(prev => ({ ...prev, assignedOptometrist: e.target.value }))}
                   >
-                    <MenuItem value="">-- Select Optometrist --</MenuItem>
-                    {doctorsList.map((doc, i) => (
-                      <MenuItem key={i} value={doc}>{doc}</MenuItem>
-                    ))}
+                    <MenuItem value="">-- Select Optometrist / Doctor --</MenuItem>
+                    {/* A name saved on this visit that is no longer in the list still shows. */}
+                    {patientData.assignedOptometrist && !doctorsList.includes(patientData.assignedOptometrist) && (
+                      <MenuItem value={patientData.assignedOptometrist}>{patientData.assignedOptometrist}</MenuItem>
+                    )}
+                    {doctorsList.flatMap((doc, i) => {
+                      const group = doctorGroups[doc] || 'Other';
+                      const header = i === 0 || (doctorGroups[doctorsList[i - 1]] || 'Other') !== group;
+                      return [
+                        header && <ListSubheader key={`h-${group}`} sx={{ fontWeight: 800, lineHeight: '28px' }}>{group}</ListSubheader>,
+                        <MenuItem key={`d-${i}`} value={doc}>{doc}</MenuItem>,
+                      ].filter(Boolean);
+                    })}
                   </TextField>
                 </Box>
                 <Box sx={{ gridColumn: { md: '7 / 8' } }}>
@@ -1123,7 +1235,7 @@ export default function SingleScreenEyeTestForm({
           <Button variant="outlined" color="primary" disabled={isLocked} startIcon={<MedicalIcon />} data-et-action="orthoptics" onClick={() => setOrthopticsOpen(true)} sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}>
             Orthoptics Form
           </Button>
-          <Button variant="outlined" color="secondary" startIcon={<PrintIcon />} data-et-action="rxPrint" onClick={() => setPrintModalOpen(true)} sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}>
+          <Button variant="outlined" color="secondary" startIcon={<PrintIcon />} data-et-action="rxPrint" onClick={() => openPrints(currentVisit(), 'PRESCRIPTION')} sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}>
             Rx Print
           </Button>
           {isLocked && (
@@ -1256,34 +1368,42 @@ export default function SingleScreenEyeTestForm({
         </TableContainer>
       </Paper>
 
-      {/* Paper size choice for the invoice print icon above */}
+      {/* Print choices for a directory row: the designer-backed Eye Test prints, then the fee
+          invoice / receipt for the visit's charges. */}
       <Menu
         anchorEl={invoicePrintMenu.anchorEl}
         open={Boolean(invoicePrintMenu.anchorEl)}
         onClose={() => setInvoicePrintMenu({ anchorEl: null, row: null })}
       >
+        {EYE_TEST_PRINTS.map((p) => (
+          <MenuItem key={p.key} data-print-as={p.key} onClick={() => { openPrints(invoicePrintMenu.row, p.key); setInvoicePrintMenu({ anchorEl: null, row: null }); }}>
+            <ListItemIcon>{p.key === 'PRESCRIPTION' ? <EyeIcon fontSize="small" /> : <ReportIcon fontSize="small" />}</ListItemIcon>
+            <ListItemText>{p.label}</ListItemText>
+          </MenuItem>
+        ))}
+        <Divider />
         <MenuItem onClick={() => { handlePrintInvoice(invoicePrintMenu.row, 'A4'); setInvoicePrintMenu({ anchorEl: null, row: null }); }}>
           <ListItemIcon><PrintIcon fontSize="small" /></ListItemIcon>
-          <ListItemText>Print A4</ListItemText>
+          <ListItemText>Fee Invoice (A4)</ListItemText>
         </MenuItem>
         <MenuItem onClick={() => { handlePrintInvoice(invoicePrintMenu.row, 'A5'); setInvoicePrintMenu({ anchorEl: null, row: null }); }}>
           <ListItemIcon><PrintIcon fontSize="small" /></ListItemIcon>
-          <ListItemText>Print A5</ListItemText>
+          <ListItemText>Fee Invoice (A5)</ListItemText>
         </MenuItem>
         <MenuItem onClick={() => { printEyeTestReceipt(billRecordFromExam(invoicePrintMenu.row)); setInvoicePrintMenu({ anchorEl: null, row: null }); }}>
           <ListItemIcon><PrintIcon fontSize="small" /></ListItemIcon>
           <ListItemText>Payment Receipt (80 mm)</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => { setReportRow(invoicePrintMenu.row); setInvoicePrintMenu({ anchorEl: null, row: null }); }}>
-          <ListItemIcon><ReportIcon fontSize="small" /></ListItemIcon>
-          <ListItemText>Eye Test Report</ListItemText>
         </MenuItem>
       </Menu>
 
       <EyeTestReportDialog
         open={Boolean(reportRow)}
         exam={reportRow}
-        visits={reportRow?.patientId ? safeExams.filter(e => e.patientId === reportRow.patientId) : []}
+        initialType={reportType}
+        visits={reportRow ? (() => {
+          const same = reportRow.patientId ? safeExams.filter(e => e.patientId === reportRow.patientId) : [];
+          return same.includes(reportRow) ? same : [reportRow, ...same];
+        })() : []}
         onClose={() => setReportRow(null)}
       />
 
@@ -1295,36 +1415,14 @@ export default function SingleScreenEyeTestForm({
         setBinocularVision={setBinocularVision}
       />
 
-      {/* 🖨️ Hospital Letterhead Print Prescription Modal */}
-      <Dialog 
-        open={printModalOpen} 
-        onClose={() => setPrintModalOpen(false)} 
-        maxWidth="lg" 
-        fullWidth
-        PaperProps={{ style: { borderRadius: 12 } }}
-      >
-        <Box sx={{ p: 2, bgcolor: '#0f172a', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography variant="h6" fontWeight={800} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <PrintIcon color="secondary" /> Official Hospital Letterhead Prescription Preview
-          </Typography>
-          <Button size="small" onClick={() => setPrintModalOpen(false)} sx={{ color: '#fff', minWidth: 'auto' }}>
-            <CloseIcon />
-          </Button>
-        </Box>
-        <Box sx={{ p: 2, bgcolor: '#f8fafc' }}>
-          <PrintPrescriptionCard
-            patientData={{
-              ...patientData,
-              id: autoPatientId,
-              date: autoDate
-            }}
-            subjectiveRefraction={subjectiveRefraction}
-            diagnosis={diagnosis}
-            prescription={prescription}
-            medicalHistory={medicalHistory}
-          />
-        </Box>
-      </Dialog>
+      {/* Eye Test Master — "+" beside Test Type adds a test (and selects it); the list icon manages them. */}
+      <EyeTestMasterDialog
+        open={testMasterAdd}
+        existing={eyeTestMaster}
+        onClose={() => setTestMasterAdd(false)}
+        onSaved={handleTestMasterSaved}
+      />
+      <EyeTestMasterManager open={testMasterManage} onClose={() => setTestMasterManage(false)} />
 
       {/* 💳 Payment Details — opened by the Patient Details "Save" (and by Save Clinical Record
           if never confirmed). Charges on top for immediate entry, then how the visit is settled:
@@ -1334,10 +1432,18 @@ export default function SingleScreenEyeTestForm({
         <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
           <SaveIcon color="success" /> Payment Details — {patientData.name || 'Patient'}
           <Typography component="span" variant="body2" color="text.secondary" sx={{ ml: 'auto' }}>
-            Test No {testNo || 'assigned on save'} · {diagnosis.testType || 'FREE EYE TEST'}
+            Test No {testNo || 'assigned on save'} · {testTypesLabel(selectedTests, diagnosis.testType) || 'Eye Test'}
           </Typography>
         </DialogTitle>
         <DialogContent dividers>
+          {/* The visit's test at the price it was picked at — that price filled Procedure Charge. */}
+          {selectedTests[0] && (
+            <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', px: 1.5, py: 0.75, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#f8fafc' }}
+              data-testid="eye-test-payment-tests">
+              <Typography variant="body2" fontWeight={800}>{selectedTests[0].name}</Typography>
+              <Typography variant="body2" fontWeight={800}>{Number(selectedTests[0].price) > 0 ? formatCurrency(Number(selectedTests[0].price)) : 'FREE'}</Typography>
+            </Box>
+          )}
           <Grid container spacing={2} sx={paymentChoice === NO_PAYMENT ? { opacity: 0.45, pointerEvents: 'none' } : undefined}>
             <Grid item xs={6}>
               <TextField
@@ -1345,6 +1451,12 @@ export default function SingleScreenEyeTestForm({
                 value={diagnosis?.procedureCharge || '0'}
                 onChange={(e) => setDiagnosis(prev => ({ ...prev, procedureCharge: e.target.value }))}
                 onFocus={(e) => e.target.select()}
+                helperText={selectedTests.length
+                  ? (Math.abs((parseFloat(diagnosis?.procedureCharge) || 0) - testTypesTotal(selectedTests)) < 0.005
+                    ? 'From the selected test'
+                    : `Adjusted — test price ${formatCurrency(testTypesTotal(selectedTests))}`)
+                  : ' '}
+                inputProps={{ 'data-testid': 'eye-test-procedure-charge' }}
                 InputProps={{ startAdornment: <InputAdornment position="start"><CurrencySymbol /></InputAdornment> }}
               />
             </Grid>
@@ -1517,7 +1629,7 @@ export default function SingleScreenEyeTestForm({
           <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ display: 'block', mt: 2 }}>PRINT</Typography>
           <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
             <Button fullWidth variant={paymentChoice === PAY_AFTER_SALE ? 'outlined' : 'contained'} startIcon={<PrintIcon />} autoFocus={paymentChoice !== PAY_AFTER_SALE} onClick={() => printEyeTestBill(billRecordFromExam(currentVisit()), { paperSize: 'A4' })} sx={{ textTransform: 'none', fontWeight: 800 }}>
-              Record &amp; Invoice A4
+              Fee Invoice A4
             </Button>
             <Button fullWidth variant="outlined" startIcon={<PrintIcon />} onClick={() => printEyeTestBill(billRecordFromExam(currentVisit()), { paperSize: 'A5' })} sx={{ textTransform: 'none', fontWeight: 800 }}>
               A5
@@ -1527,10 +1639,16 @@ export default function SingleScreenEyeTestForm({
             onClick={() => printEyeTestReceipt(billRecordFromExam(currentVisit()))}>
             Payment Receipt (80 mm)
           </Button>
-          <Button fullWidth variant="outlined" color="secondary" startIcon={<EyeIcon />} sx={{ mt: 1, textTransform: 'none', fontWeight: 700 }}
-            onClick={() => { setPrintOptionsOpen(false); setPrintModalOpen(true); }}>
-            Rx Print (letterhead prescription)
-          </Button>
+          <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ display: 'block', mt: 2 }}>REPORTS (Bill &amp; Invoice Designer templates)</Typography>
+          <Stack direction="row" spacing={1} sx={{ mt: 0.5 }} flexWrap="wrap" useFlexGap>
+            {EYE_TEST_PRINTS.map((p) => (
+              <Button key={p.key} variant="outlined" color={p.key === 'PRESCRIPTION' ? 'secondary' : 'primary'} size="small"
+                startIcon={p.key === 'PRESCRIPTION' ? <EyeIcon /> : <ReportIcon />} data-print-as={p.key}
+                onClick={() => openPrints(currentVisit(), p.key)} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                {p.label}
+              </Button>
+            ))}
+          </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 2, py: 1.5 }}>
           <Button onClick={handlePrintOptionsDone} sx={{ textTransform: 'none', fontWeight: 700 }}>Done</Button>

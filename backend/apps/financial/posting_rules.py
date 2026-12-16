@@ -60,6 +60,20 @@ def invoice_is_live(inv):
             and inv.status not in ('DRAFT', 'CANCELLED'))
 
 
+def _line_revenue(it):
+    """A bill line's revenue before discounts and without tax: what its revenue account is
+    credited with (the discounts are debited to Discount Allowed, the tax credited to GST).
+
+    Lines saved since discounts were recorded (discount_amount set) give it exactly, so a service
+    line books its own Rs 200 even when other lines carry tax or discounts. Older lines keep the
+    old weight (their net subtotal) — re-booking an old bill on a payment update must not move
+    its revenue between accounts; `manage.py sales_discount_reconciliation` reports those bills."""
+    if getattr(it, 'discount_amount', None) is None:
+        return money(it.subtotal)
+    return (money(it.subtotal) - money(it.tax_amount) + money(it.discount_amount)
+            + money(getattr(it, 'bill_discount_share', None) or 0))
+
+
 def build_sales_invoice(inv, previous=None):
     if not invoice_is_live(inv):
         return None
@@ -77,7 +91,7 @@ def build_sales_invoice(inv, previous=None):
     weights = {}
     for it in items:
         role = 'SERVICE_REVENUE' if (it.item_type or '').upper() == 'SERVICE' else product_role
-        weights[role] = weights.get(role, Decimal('0')) + max(money(it.subtotal), ZERO)
+        weights[role] = weights.get(role, Decimal('0')) + max(_line_revenue(it), ZERO)
     split = _allocate(revenue, weights) or {product_role: revenue}
 
     receivable_role = 'WHOLESALE_RECEIVABLE' if wholesale else 'RETAIL_RECEIVABLE'

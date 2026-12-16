@@ -17,6 +17,7 @@ def favicon_silent_view(request):
 from django.conf import settings
 from django.conf.urls.static import static
 from apps.security.urls import security_urlpatterns, backup_urlpatterns
+from apps.deletions.urls import saved_report_urlpatterns
 
 _migrations_known_current = False
 _db_instance = None
@@ -266,15 +267,26 @@ urlpatterns = [
     path('api/financial/', include('apps.financial.urls')),
     path('api/security/', include(security_urlpatterns)),
     path('api/backups/', include(backup_urlpatterns)),
+    # Delete Management (preview / delete / void / reverse, requests, audit) and Saved Reports.
+    path('api/deletions/', include('apps.deletions.urls')),
+    path('api/saved-reports/', include(saved_report_urlpatterns)),
 ]
 
 if getattr(settings, 'GTRADE_EDITION', '') == 'local':
     # Django admin is neither tenant-scoped nor audited. The Windows edition's only superuser is the
     # Local Super Admin, who works through Client Management (scoped, audited), so /admin/ is off.
     urlpatterns = [p for p in urlpatterns if str(p.pattern) != 'admin/']
-    from apps.common.local_views import ServerBackupsView
+    from apps.common.local_views import (DailyBackupFlushView, DailyBackupHistoryView, DailyBackupRunView,
+                                         DailyBackupSettingsView, DailyBackupVerifyView, DailyBackupView,
+                                         ServerBackupsView)
     urlpatterns += [path('api/licensing/', include('apps.licensing.urls')),
-                    path('api/local/backups/', ServerBackupsView.as_view())]
+                    path('api/local/backups/', ServerBackupsView.as_view()),
+                    path('api/local/daily-backup/', DailyBackupView.as_view()),
+                    path('api/local/daily-backup/settings/', DailyBackupSettingsView.as_view()),
+                    path('api/local/daily-backup/run/', DailyBackupRunView.as_view()),
+                    path('api/local/daily-backup/verify/', DailyBackupVerifyView.as_view()),
+                    path('api/local/daily-backup/history/', DailyBackupHistoryView.as_view()),
+                    path('api/local/daily-backup/flush/', DailyBackupFlushView.as_view())]
 
 # The Windows local edition (config/settings_local.py) has DEBUG off and no cloud flag, but nginx
 # proxies /media/ here so the same public-only rule applies.

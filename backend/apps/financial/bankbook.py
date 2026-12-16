@@ -40,6 +40,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .accounting_catalog import PAYMENT_METHOD_ROLES
+from .banks import bank_snapshot, mask_number
 from .cashbook import _is_cash
 from .models import (
     BANK_MODE_CHOICES, AccountMapping, BankEntryDetail, ChartOfAccount, Cheque, JournalEntry, LedgerEntry,
@@ -112,11 +113,16 @@ def bank_accounts():
           .filter(bank_account_q()).order_by('code'))
     for acc in qs:
         detail = getattr(acc, 'bank_detail', None)
+        snap = bank_snapshot(acc, detail)
         rows.append({'id': str(acc.pk), 'code': acc.code, 'name': acc.name, 'status': acc.status,
                      'account_group': acc.account_group.name if acc.account_group_id else '',
                      'bank_name': detail.bank_name if detail else '',
-                     'account_number': detail.account_number if detail else '',
+                     'account_holder': snap['account_holder'],
+                     # Masked: the Bank Book never needs the full number.
+                     'account_number': snap['account_number_masked'],
                      'ifsc_code': detail.ifsc_code if detail else '',
+                     'branch_name': snap['branch_name'],
+                     'display_label': snap['label'],
                      'is_default': acc.pk == default_id})
     return rows
 
@@ -386,7 +392,8 @@ def _detail_rows(moves, accounts):
             'branch_id': str(je.branch_id) if je.branch_id else None,
             'branch_name': je.branch.name if je.branch_id else '',
             'bank_account_id': str(acc.pk), 'bank_account': _account_label(acc),
-            'bank_name': bank.bank_name if bank else '', 'bank_account_number': bank.account_number if bank else '',
+            'bank_name': bank.bank_name if bank else '', 'bank_account_number': mask_number(bank.account_number) if bank else '',
+            'bank_account_holder': bank.account_holder if bank else '',
             'voucher_kind': kind, 'voucher_kind_label': KIND_LABELS[kind],
             'voucher_type': je.voucher_type.code if je.voucher_type_id else '',
             # Bank-statement convention: money into the bank is a Credit, money out a Debit.

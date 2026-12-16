@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import secrets
+from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -24,14 +25,19 @@ from django.utils import timezone
 from apps.common import module_access
 
 from . import signing, tokens
-from .models import ClientLicense, LicenseAuditEvent, LicensedClient, LicenseIssuance, LicensePlan
+from .models import (ClientLicense, LicenseAuditEvent, LicensedClient, LicenseInstallation, LicenseIssuance,
+                     LicensePlan)
 
 # Cloud seats are a required number on Tenant; an explicitly unlimited plan stores this ceiling.
 UNLIMITED_SEATS = 100000
 UNLIMITED_COMPANIES = 1000
 LIMIT_LABELS = {'clients': 'Clients', 'companies': 'Companies', 'branches': 'Branches',
-                'branches_per_company': 'Branches per company', 'users': 'Named users'}
-TIERS = ('STANDARD', 'PROFESSIONAL', 'ENTERPRISE')
+                'branches_per_company': 'Branches per company', 'users': 'Named users',
+                'installations': 'Installations', 'storage_gb': 'Storage (GB)'}
+# Lowest number each limit accepts when it is not unlimited (hosted clients may be 0).
+LIMIT_MIN = {'clients': 0, 'companies': 0, 'branches': 0, 'branches_per_company': 0, 'users': 0,
+             'installations': 1, 'storage_gb': 1}
+TIERS = ('STANDARD', 'PROFESSIONAL', 'ENTERPRISE')   # default customer editions (VendorLicensingSettings.tiers)
 TENANT_PLAN = {(tokens.MONTHLY, 1): 'MONTHLY', (tokens.MONTHLY, 3): 'QUARTERLY', (tokens.MONTHLY, 6): 'HALF_YEARLY',
                (tokens.YEARLY, 1): 'ANNUAL'}
 LICENCE_DEACTIVATION = ('LICENCE_SUSPENDED', 'LICENCE_REVOKED')
@@ -66,6 +72,8 @@ def _jsonable(value):
         return [_jsonable(v) for v in value]
     if isinstance(value, (dt.date, dt.datetime)):
         return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
     return value
 
 
@@ -86,6 +94,87 @@ def clean_plan_modules(modules, settings_features):
     return mods, features
 
 
+# Licensed feature switches a plan / subscription can carry: the ERP's own switchable module
+# features (module_access.MODULE_FEATURES, e.g. wholesale_order_status) plus multi-company and
+# multi-branch, which the limits enforce (switched off = companies / branches capped at 1).
+STRUCTURAL_FEATURES = (
+    ('multi_company', None, 'Multi-Company', 'More than one company on the installation (Companies limit).'),
+    ('multi_branch', None, 'Multi-Branch', 'More than one branch (Branches / Branches per company limits).'),
+)
+
+
+def feature_catalog() -> list:
+    out = [{'key': f['key'], 'module': f['module'], 'modules': f['modules'], 'label': f['label'],
+            'description': f['description'], 'kind': 'module_feature'}
+           for f in module_access.module_feature_catalog()]
+    out += [{'key': k, 'module': m, 'modules': [], 'label': lbl, 'description': d, 'kind': 'limit'}
+            for k, m, lbl, d in STRUCTURAL_FEATURES]
+    return out
+
+
+def feature_label(key) -> str:
+    return next((f['label'] for f in feature_catalog() if f['key'] == key), key)
+
+
+def clean_features(features, modules) -> dict:
+    """{key: bool} limited to known feature keys; a module feature whose module is not enabled is
+    stored OFF (it could not be used anyway)."""
+    if features in (None, ''):
+        return {}
+    if not isinstance(features, dict):
+        raise LicenceError('Features must be a set of on / off switches.', field='features')
+    known = {f['key']: f for f in feature_catalog()}
+    out = {}
+    for key, value in features.items():
+        if key not in known:
+            raise LicenceError(f'Unknown feature "{key}".', field='features')
+        on = bool(value)
+        parents = known[key]['modules']
+        if on and parents and not any(m in (modules or []) for m in parents):
+            on = False
+        out[key] = on
+    return out
+
+
+def apply_structural_features(limits: dict, features: dict) -> dict:
+    """Multi-company / multi-branch OFF caps the matching limits at 1 (enforced by the existing limit
+    checks on both editions); ON or not set leaves the limits as configured."""
+    out = dict(limits or {})
+    if (features or {}).get('multi_company') is False:
+        out['companies'] = 1
+    if (features or {}).get('multi_branch') is False:
+        out['branches'] = 1
+        out['branches_per_company'] = 1
+    return out
+
+
+def tier_keys() -> list:
+    from .models import VendorLicensingSettings
+    row = VendorLicensingSettings.objects.filter(pk=1).first()
+    keys = [str(t.get('key') or '').upper() for t in (row.tiers if row and row.tiers else []) if t.get('key')]
+    return keys or list(TIERS)
+
+
+def check_install_free(install_id: str, client: LicensedClient, exclude_licence=None):
+    """Duplicate activation prevention: an Installation ID belongs to ONE client. It may move between
+    that client's own subscriptions (a new subscription replaces the old one on the PC), never to
+    another client's."""
+    if not install_id:
+        return
+    clash = (ClientLicense.objects.filter(install_id=install_id).exclude(status=tokens.REVOKED)
+             .exclude(client=client))
+    if exclude_licence is not None:
+        clash = clash.exclude(pk=exclude_licence.pk)
+    extra = (LicenseInstallation.objects.filter(install_id=install_id, status=LicenseInstallation.APPROVED)
+             .exclude(client=client).exclude(licence__status=tokens.REVOKED))
+    other = clash.select_related('client').first() or extra.select_related('client').first()
+    if other is not None:
+        code = other.client.client_code if other.client_id else '?'
+        raise LicenceError(f'Installation {install_id[:8]}… is already registered to another client ({code}). '
+                           'One installation holds one client\'s licence; release it there first.',
+                           field='installation', code='installation_in_use', status=409)
+
+
 # ---- clients --------------------------------------------------------------------------------------
 
 def _new_client_code():
@@ -95,7 +184,8 @@ def _new_client_code():
     return f'CL-{n:06d}'
 
 
-def create_client(*, edition, name, actor, tenant=None, owner_name='', email='', phone='', country='', address=''):
+def create_client(*, edition, name, actor, tenant=None, owner_name='', email='', phone='', country='', address='',
+                  contact_person='', gstin='', source_tenant=None):
     name = (name or '').strip()
     if not name:
         raise LicenceError('Enter the client name.', field='name')
@@ -105,7 +195,8 @@ def create_client(*, edition, name, actor, tenant=None, owner_name='', email='',
                 client = LicensedClient.objects.create(
                     client_code=_new_client_code(), name=name[:150], owner_name=(owner_name or '')[:150],
                     email=email or '', phone=(phone or '')[:20], country=(country or '')[:2].upper(),
-                    address=address or '', edition=edition, tenant=tenant, created_by=_actor(actor))
+                    address=address or '', contact_person=(contact_person or '')[:150], gstin=(gstin or '')[:30],
+                    edition=edition, tenant=tenant, source_tenant=source_tenant, created_by=_actor(actor))
             break
         except IntegrityError:
             if tenant is not None and LicensedClient.objects.filter(tenant=tenant).exists():
@@ -113,7 +204,8 @@ def create_client(*, edition, name, actor, tenant=None, owner_name='', email='',
             continue
     else:  # pragma: no cover - five simultaneous creations
         raise LicenceError('Could not allocate a client number; try again.')
-    audit('CLIENT_CREATED', _actor(actor), client=client, edition=edition, client_code=client.client_code)
+    audit('CLIENT_CREATED', _actor(actor), client=client, edition=edition, client_code=client.client_code,
+          source_tenant_id=source_tenant.pk if source_tenant is not None else None)
     return client
 
 
@@ -151,7 +243,28 @@ def payload_for(lic: ClientLicense, issued_at) -> dict:
         expires_on=lic.expires_on, limits=lic.limits, modules=lic.modules, settings_features=lic.settings_features,
         status=lic.status, status_reason=lic.status_reason if lic.status != tokens.ACTIVE else '',
         install_id=lic.install_id, fp_hashes=lic.install_fp or None, grace_days=lic.grace_days,
-        tenant_id=lic.client.tenant_id if lic.edition == tokens.CLOUD else None, tier=snap.get('tier', ''))
+        tenant_id=lic.client.tenant_id if lic.edition == tokens.CLOUD else None, tier=snap.get('tier', ''),
+        days=lic.duration_days, features=lic.features or None, trial=lic.is_trial)
+
+
+def payload_for_installation(lic: ClientLicense, inst: LicenseInstallation, issued_at) -> dict:
+    """The same licence (lic_id, revision, terms) bound to an additional installation."""
+    payload = payload_for(lic, issued_at)
+    payload['binding'] = 'INSTALLATION'
+    payload['install_id'] = inst.install_id
+    payload.pop('fp', None)
+    if inst.install_fp:
+        payload['fp'] = {'v': 1, 'hashes': dict(inst.install_fp), 'tolerance': 2}
+    return payload
+
+
+def _sign_installation(lic: ClientLicense, inst: LicenseInstallation, issued_at=None):
+    issued_at = issued_at or timezone.now()
+    token = signing.sign_token(payload_for_installation(lic, inst, issued_at))
+    inst.key_token, inst.key_hash, inst.key_id = token, token_hash(token), signing.key_id()
+    inst.revision, inst.issued_at = lic.revision, issued_at
+    inst.save(update_fields=['key_token', 'key_hash', 'key_id', 'revision', 'issued_at', 'updated_at'])
+    return inst
 
 
 def _sign(lic: ClientLicense, reason: str, actor, *, new=False):
@@ -167,6 +280,10 @@ def _sign(lic: ClientLicense, reason: str, actor, *, new=False):
                                    key_id=lic.key_id, status=lic.status, starts_on=lic.starts_on,
                                    expires_on=lic.expires_on, install_id=lic.install_id, issued_at=issued_at,
                                    issued_by=_actor(actor))
+    # Additional installations carry the same revision and terms: re-sign them with it.
+    if not new:
+        for inst in lic.installations.filter(status=LicenseInstallation.APPROVED, is_primary=False):
+            _sign_installation(lic, inst, issued_at)
     return lic
 
 
@@ -180,21 +297,27 @@ def _require_signing():
 # ---- terms / preview ------------------------------------------------------------------------------
 
 def terms_from_plan(plan: LicensePlan, starts_on: dt.date) -> dict:
-    expires_on = tokens.compute_expiry(plan.billing_cycle, plan.duration, starts_on)
+    expires_on = tokens.compute_expiry(plan.billing_cycle, plan.duration, starts_on, plan.duration_days)
     return {'plan': {'id': str(plan.pk), 'code': plan.code, 'name': plan.name}, 'edition': plan.edition,
-            'billing_cycle': plan.billing_cycle, 'duration': plan.duration, 'starts_on': starts_on,
-            'expires_on': expires_on, 'lifetime': expires_on is None, 'limits': plan.limits(),
+            'billing_cycle': plan.billing_cycle, 'duration': plan.duration, 'duration_days': plan.duration_days,
+            'starts_on': starts_on, 'expires_on': expires_on, 'lifetime': expires_on is None,
+            'limits': apply_structural_features(plan.limits(), plan.features),
             'modules': list(plan.modules or []), 'settings_features': plan.settings_features,
-            'grace_days': plan.grace_days, 'price': str(plan.price), 'currency': plan.currency}
+            'features': dict(plan.features or {}), 'tier': plan.tier or '',
+            'grace_days': plan.grace_days, 'price': str(plan.price), 'currency': plan.currency,
+            'tax_label': plan.tax_label, 'tax_percent': str(plan.tax_percent), 'tax_inclusive': plan.tax_inclusive,
+            'trial_days': plan.trial_days, 'host_requirements': plan.host_requirements}
 
 
 def terms_of(lic: ClientLicense) -> dict:
     snap = lic.plan_snapshot or {}
     return {'plan': {'id': str(lic.plan_id), 'code': snap.get('code', ''), 'name': snap.get('name', '')},
             'edition': lic.edition, 'billing_cycle': lic.billing_cycle, 'duration': lic.duration,
+            'duration_days': lic.duration_days,
             'starts_on': lic.starts_on, 'expires_on': lic.expires_on, 'lifetime': lic.is_lifetime,
             'limits': dict(lic.limits or {}), 'modules': list(lic.modules or []),
-            'settings_features': lic.settings_features, 'grace_days': lic.grace_days,
+            'settings_features': lic.settings_features, 'features': dict(lic.features or {}),
+            'grace_days': lic.grace_days,
             'price': snap.get('price'), 'currency': snap.get('currency'),
             'tier': snap.get('tier', ''), 'custom': bool(snap.get('custom'))}
 
@@ -208,7 +331,8 @@ def diff_terms(old: dict, new: dict) -> list:
     if old['plan']['id'] != new['plan']['id']:
         out.append({'field': 'plan', 'label': 'Plan', 'from': old['plan']['name'], 'to': new['plan']['name'],
                     'direction': 'change'})
-    if (old['billing_cycle'], old['duration']) != (new['billing_cycle'], new['duration']):
+    if ((old['billing_cycle'], old['duration'], old.get('duration_days') or 0)
+            != (new['billing_cycle'], new['duration'], new.get('duration_days') or 0)):
         out.append({'field': 'billing_cycle', 'label': 'Billing', 'from': _cycle_text(old), 'to': _cycle_text(new),
                     'direction': 'change'})
     if old['expires_on'] != new['expires_on']:
@@ -235,6 +359,12 @@ def diff_terms(old: dict, new: dict) -> list:
     if (old.get('tier') or '') != (new.get('tier') or ''):
         out.append({'field': 'tier', 'label': 'Edition', 'from': old.get('tier') or 'Standard',
                     'to': new.get('tier') or 'Standard', 'direction': 'change'})
+    old_f, new_f = old.get('features') or {}, new.get('features') or {}
+    for key in sorted(set(old_f) | set(new_f)):
+        if bool(old_f.get(key)) != bool(new_f.get(key)):
+            out.append({'field': f'features.{key}', 'label': f'Feature: {feature_label(key)}',
+                        'from': 'On' if old_f.get(key) else 'Off', 'to': 'On' if new_f.get(key) else 'Off',
+                        'direction': 'increase' if new_f.get(key) else 'decrease'})
     if old['settings_features'] != new['settings_features']:
         out.append({'field': 'settings_features', 'label': 'Settings sections',
                     'from': old['settings_features'] or 'All', 'to': new['settings_features'] or 'All',
@@ -242,11 +372,23 @@ def diff_terms(old: dict, new: dict) -> list:
     return out
 
 
+def period_text(cycle, duration, days=0) -> str:
+    duration, days = int(duration or 0), int(days or 0)
+    if tokens.no_expiry(cycle, duration, days):
+        return 'Lifetime' if cycle == tokens.LIFETIME else 'Free (no expiry)'
+    if cycle in tokens.PERIOD_CYCLES:
+        parts = []
+        if duration:
+            parts.append(f"{duration} month{'s' if duration != 1 else ''}")
+        if days:
+            parts.append(f"{days} day{'s' if days != 1 else ''}")
+        return ('Free · ' if cycle == tokens.FREE else '') + ' + '.join(parts)
+    unit = 'month' if cycle == tokens.MONTHLY else 'year'
+    return f"{duration} {unit}{'s' if duration != 1 else ''}"
+
+
 def _cycle_text(t):
-    if t['billing_cycle'] == tokens.LIFETIME:
-        return 'Lifetime'
-    unit = 'month' if t['billing_cycle'] == tokens.MONTHLY else 'year'
-    return f"{t['duration']} {unit}{'s' if t['duration'] != 1 else ''}"
+    return period_text(t['billing_cycle'], t['duration'], t.get('duration_days'))
 
 
 def usage_for(lic: ClientLicense) -> dict:
@@ -314,8 +456,9 @@ def apply_overrides(terms: dict, overrides: dict | None) -> dict:
             except (TypeError, ValueError):
                 raise LicenceError(f'{LIMIT_LABELS[key]}: enter a whole number, or leave it empty for unlimited.',
                                    field='limits')
-            if value < 0 or value > 100000:
-                raise LicenceError(f'{LIMIT_LABELS[key]}: enter 0 to 100000.', field='limits')
+            low = LIMIT_MIN.get(key, 0)
+            if value < low or value > 100000:
+                raise LicenceError(f'{LIMIT_LABELS[key]}: enter {low} to 100000, or Unlimited.', field='limits')
             out['limits'][key] = value
     if 'modules' in overrides:
         out['modules'], out['settings_features'] = clean_plan_modules(
@@ -334,17 +477,26 @@ def apply_overrides(terms: dict, overrides: dict | None) -> dict:
         if expires < terms['starts_on']:
             raise LicenceError('The expiry date is before the start date.', field='expires_on')
         out['expires_on'] = expires
+        out['lifetime'] = False
     if 'tier' in overrides:
         tier = str(overrides.get('tier') or '').upper()
-        if tier and tier not in TIERS:
-            raise LicenceError(f'Edition must be one of {", ".join(TIERS)}.', field='tier')
+        allowed = tier_keys()
+        if tier and tier not in allowed:
+            raise LicenceError(f'Edition must be one of {", ".join(allowed)}.', field='tier')
         out['tier'] = tier
+    if 'features' in overrides:
+        out['features'] = clean_features(overrides.get('features'), out['modules'])
+    elif 'modules' in overrides and out.get('features'):
+        out['features'] = clean_features(out['features'], out['modules'])
+    # Multi-Company / Multi-Branch switched off always caps those limits, whatever else changed.
+    out['limits'] = apply_structural_features(out['limits'], out.get('features'))
     out['custom'] = True
     return out
 
 
 def _snapshot(plan: LicensePlan, terms: dict) -> dict:
     snap = plan.snapshot()
+    snap['duration_days'] = terms.get('duration_days', plan.duration_days)
     if terms.get('custom'):
         snap['custom'] = True
     if terms.get('tier'):
@@ -353,10 +505,14 @@ def _snapshot(plan: LicensePlan, terms: dict) -> dict:
 
 
 def issue(*, client: LicensedClient, plan: LicensePlan, starts_on: dt.date, actor, install=None, ip='',
-          overrides=None) -> ClientLicense:
+          overrides=None, install_meta=None, is_trial=False, exclusive_install=False) -> ClientLicense:
+    """exclusive_install: refuse an installation already holding another client's licence. Always on
+    for the cloud vendor console; the Windows Local vendor's existing flow leaves it to the customer's
+    PC, which refuses a key for the wrong client at activation (unchanged Local behaviour)."""
     _check_plan_for(plan, client.edition)
     _require_signing()
     install = install or {}
+    install_meta = install_meta or {}
     if client.edition == tokens.CLOUD:
         if client.tenant_id is None:
             raise LicenceError('A Cloud Edition licence belongs to a cloud workspace. Create the client in Client '
@@ -366,17 +522,25 @@ def issue(*, client: LicensedClient, plan: LicensePlan, starts_on: dt.date, acto
                                field='client', code='licence_exists')
         install = {}
     terms = apply_overrides(terms_from_plan(plan, starts_on), overrides if client.edition != tokens.CLOUD else None)
+    if install.get('install_id') and (exclusive_install or not local_edition()):
+        check_install_free(install['install_id'], client)
     lic = ClientLicense(lic_id=_new_lic_id(), client=client, plan=plan, plan_snapshot=_snapshot(plan, terms),
                         edition=plan.edition, billing_cycle=plan.billing_cycle, duration=plan.duration,
+                        duration_days=plan.duration_days,
                         starts_on=starts_on, expires_on=terms['expires_on'], limits=dict(terms['limits']),
                         modules=list(terms['modules'] or []), settings_features=terms['settings_features'],
+                        features=dict(terms.get('features') or {}), is_trial=bool(is_trial),
                         grace_days=plan.grace_days, install_id=install.get('install_id', ''),
-                        install_fp=install.get('fp') or {}, created_by=_actor(actor))
+                        install_fp=install.get('fp') or {}, created_by=_actor(actor),
+                        install_name=(install_meta.get('name') or '')[:120],
+                        install_device=(install_meta.get('device_name') or '')[:120],
+                        installed_on=install_meta.get('installed_on') or None)
     with transaction.atomic():
         _sign(lic, 'CREATED', actor, new=True)
         audit('LICENCE_CREATED', _actor(actor), licence=lic, ip=ip, plan_code=plan.code, edition=plan.edition,
               starts_on=lic.starts_on, expires_on=lic.expires_on, install_id=lic.install_id,
-              custom_terms=bool(terms.get('custom')), limits=lic.limits, modules=lic.modules)
+              custom_terms=bool(terms.get('custom')), limits=lic.limits, modules=lic.modules,
+              features=lic.features, tier=lic.plan_snapshot.get('tier', ''), trial=lic.is_trial)
         if lic.edition == tokens.CLOUD:
             apply_to_tenant(lic, actor)
         else:
@@ -408,9 +572,14 @@ def renew(lic: ClientLicense, *, periods=1, actor, confirm=False, reason='', ip=
     new['plan'] = {'id': str(plan.pk), 'code': plan.code, 'name': plan.name}
     new['tier'] = (lic.plan_snapshot or {}).get('tier', '')
     new['custom'] = custom
-    new['billing_cycle'], new['duration'] = plan.billing_cycle, plan.duration
+    if not custom and not plan.features:
+        new['features'] = dict(lic.features or {})
+    new['billing_cycle'], new['duration'], new['duration_days'] = plan.billing_cycle, plan.duration, plan.duration_days
+    if tokens.no_expiry(plan.billing_cycle, plan.duration, plan.duration_days):
+        raise LicenceError('The plan has no expiry now; use Upgrade plan to move this subscription onto it.',
+                           code='lifetime')
     new['expires_on'] = tokens.extend_expiry(plan.billing_cycle, plan.duration, lic.expires_on,
-                                             timezone.localdate(), periods)
+                                             timezone.localdate(), periods, plan.duration_days)
     new['lifetime'] = False
     if overrides and lic.edition != tokens.CLOUD:
         new = apply_overrides(new, overrides)
@@ -425,11 +594,11 @@ def change_plan(lic: ClientLicense, plan: LicensePlan, *, actor, restart_period=
         raise LicenceError('The licence is already on this plan. Use Renew to extend it.', field='plan_id')
     today = timezone.localdate()
     new = terms_from_plan(plan, lic.starts_on)
-    if plan.billing_cycle == tokens.LIFETIME:
+    if tokens.no_expiry(plan.billing_cycle, plan.duration, plan.duration_days):
         new['expires_on'] = None
     elif restart_period or lic.is_lifetime or not lic.expires_on or lic.expires_on < today:
         # A new period starts today (or the old one has lapsed / had no end).
-        new['expires_on'] = tokens.compute_expiry(plan.billing_cycle, plan.duration, today)
+        new['expires_on'] = tokens.compute_expiry(plan.billing_cycle, plan.duration, today, plan.duration_days)
     else:
         new['expires_on'] = lic.expires_on  # the paid period is kept
     new['lifetime'] = new['expires_on'] is None
@@ -460,8 +629,10 @@ def _apply_change(lic, new, kind, *, actor, confirm, reason, ip, plan=None, extr
         else:
             lic.plan_snapshot = _snapshot(lic.plan, new)
         lic.billing_cycle, lic.duration = new['billing_cycle'], new['duration']
+        lic.duration_days = new.get('duration_days') or 0
         lic.expires_on = new['expires_on']
         lic.limits, lic.modules = dict(new['limits']), list(new['modules'])
+        lic.features = dict(new.get('features') or {})
         lic.settings_features, lic.grace_days = new['settings_features'], new['grace_days']
         _sign(lic, kind, actor)
         action = kind if kind != 'PLAN_CHANGED' else {'UPGRADE': 'PLAN_UPGRADED', 'DOWNGRADE': 'PLAN_DOWNGRADED'}.get(
@@ -547,7 +718,8 @@ def replace_key(lic, *, reason, actor, install=None, clear_binding=False, ip='')
     with transaction.atomic():
         lic = ClientLicense.objects.select_for_update().get(pk=lic.pk)
         old_install = lic.install_id
-        if install and install.get('install_id'):
+        if install and install.get('install_id') and not local_edition():
+            check_install_free(install['install_id'], lic.client, exclude_licence=lic)
             lic.install_id, lic.install_fp = install['install_id'], install.get('fp') or {}
         elif clear_binding:
             lic.install_id, lic.install_fp = '', {}
@@ -683,6 +855,26 @@ def activate_online(body: dict, ip='') -> tuple[int, dict]:
             return 400, {'error': 'This is a Cloud Edition licence; it cannot activate a Windows installation.'}
         known = lic.issuances.filter(token_hash=token_hash(key)).exists()
         same_install = bool(lic.install_id) and lic.install_id == install_id
+        extra = lic.installations.filter(status=LicenseInstallation.APPROVED, is_primary=False,
+                                         install_id=install_id).first()
+        if extra is not None and not known:
+            # An additional installation of this subscription activating its own (offline) key online.
+            if token_hash(key) != extra.key_hash:
+                audit('ACTIVATION_REFUSED', 'installation', licence=lic, ip=ip, error='superseded additional key',
+                      install_id=install_id)
+                return 409, {'error': 'This key was replaced by a newer key. Use the latest key from your vendor.',
+                             'crl': crl_token()}
+            if lic.status != tokens.ACTIVE:
+                audit('ACTIVATION_REFUSED', 'installation', licence=lic, ip=ip, error=lic.status.lower(),
+                      install_id=install_id)
+                return 403, {'error': f'Licence {lic.lic_id} is {lic.status.lower()} by the vendor.', 'crl': crl_token()}
+            now = timezone.now()
+            extra.activated_at = extra.activated_at or now
+            extra.last_checkin_at = now
+            extra.save(update_fields=['activated_at', 'last_checkin_at', 'updated_at'])
+            audit('ACTIVATED', 'installation', licence=lic, ip=ip, install_id=install_id, revision=lic.revision,
+                  how='ADDITIONAL_INSTALLATION', app_version=str(body.get('app_version') or '')[:20])
+            return 200, {'license': extra.key_token, 'crl': crl_token()}
 
         def refuse(code, message, why):
             audit('ACTIVATION_REFUSED', 'installation', licence=lic, ip=ip, error=why, install_id=install_id)
@@ -706,6 +898,11 @@ def activate_online(body: dict, ip='') -> tuple[int, dict]:
         if not same_install and token_hash(key) != lic.key_hash:
             return refuse(409, 'This key was replaced by a newer key. Use the latest key from your vendor.', 'superseded')
         reason = 'ACTIVATION_BOUND' if not lic.install_id else 'REACTIVATED_SAME_INSTALL'
+        if not lic.install_id:
+            try:
+                check_install_free(install_id, lic.client, exclude_licence=lic)
+            except LicenceError as exc:
+                return refuse(409, exc.message, 'installation used by another client')
         if not lic.install_id or (fp and not lic.install_fp):
             lic.install_id = install_id
             lic.install_fp = fp or lic.install_fp
@@ -726,6 +923,16 @@ def checkin_online(body: dict, ip='') -> tuple[int, dict]:
     install_id = str(body.get('install_id') or '')[:64]
     with transaction.atomic():
         lic = ClientLicense.objects.select_for_update().filter(lic_id=lic_id).first()
+        extra = None
+        if lic is not None and install_id and lic.install_id != install_id:
+            extra = lic.installations.filter(status=LicenseInstallation.APPROVED, is_primary=False,
+                                             install_id=install_id).first()
+        if extra is not None:
+            extra.last_checkin_at = timezone.now()
+            extra.activated_at = extra.activated_at or extra.last_checkin_at
+            extra.save(update_fields=['last_checkin_at', 'activated_at', 'updated_at'])
+            audit('CHECKIN', 'installation', licence=lic, ip=ip, revision=lic.revision, install_id=install_id)
+            return 200, {'license': extra.key_token, 'crl': crl_token()}
         if lic is None or not install_id or lic.install_id != install_id:
             audit('CHECKIN_REFUSED', 'installation', licence=lic, ip=ip, install_id=install_id)
             return 404, {'error': 'This installation is not the one the licence is bound to.', 'crl': crl_token()}
@@ -831,6 +1038,8 @@ def renewal_window_days(lic: ClientLicense) -> int:
     """How early a subscription counts as "renewal due": Monthly 7 days, Quarterly 15, longer 30
     (a fixed 30 days would mark every monthly subscription due from the day it was sold)."""
     months = lic.duration * (12 if lic.billing_cycle == tokens.YEARLY else 1)
+    if lic.billing_cycle in tokens.PERIOD_CYCLES:
+        months = (lic.duration or 0) + (lic.duration_days or 0) / 30
     return 7 if months <= 1 else (15 if months <= 3 else 30)
 
 
@@ -905,7 +1114,7 @@ def client_renewal_status(client: LicensedClient, current: ClientLicense | None 
     return state
 
 
-CLIENT_EDITABLE = ('name', 'owner_name', 'email', 'phone', 'country', 'address')
+CLIENT_EDITABLE = ('name', 'owner_name', 'contact_person', 'email', 'phone', 'country', 'address', 'gstin')
 
 
 def update_client(client: LicensedClient, data: dict, *, actor, ip='') -> LicensedClient:
@@ -931,7 +1140,8 @@ def update_client(client: LicensedClient, data: dict, *, actor, ip='') -> Licens
     return client
 
 
-def bind_installation(lic: ClientLicense, *, install: dict, actor, ip='') -> ClientLicense:
+def bind_installation(lic: ClientLicense, *, install: dict, actor, ip='', meta=None,
+                      exclusive_install=False) -> ClientLicense:
     """The customer's Installation ID arrived after the subscription was created: bind the licence to
     it (and to its machine when a request code was given) and sign the key that activates OFFLINE on
     that installation only. A licence already bound elsewhere moves only via replace_key (which voids
@@ -948,11 +1158,20 @@ def bind_installation(lic: ClientLicense, *, install: dict, actor, ip='') -> Cli
             raise LicenceError(f'Licence {lic.lic_id} is bound to installation {lic.install_id[:8]}…. To move it to '
                                'another PC use "Replacement key" (the old PC\'s key is then voided).',
                                field='installation', code='bound_elsewhere')
+    if exclusive_install or not local_edition():
+        check_install_free(install['install_id'], lic.client, exclude_licence=lic)
     _require_signing()
+    meta = meta or {}
     with transaction.atomic():
         lic = ClientLicense.objects.select_for_update().get(pk=lic.pk)
         lic.install_id = install['install_id']
         lic.install_fp = install.get('fp') or lic.install_fp or {}
+        if meta.get('name') is not None:
+            lic.install_name = (meta.get('name') or '')[:120]
+        if meta.get('device_name') is not None:
+            lic.install_device = (meta.get('device_name') or '')[:120]
+        if meta.get('installed_on'):
+            lic.installed_on = meta['installed_on']
         _sign(lic, 'BOUND', actor)
         audit('INSTALLATION_BOUND', _actor(actor), licence=lic, ip=ip, install_id=lic.install_id,
               machine=bool(lic.install_fp), revision=lic.revision)
@@ -1139,7 +1358,7 @@ def change_start(lic: ClientLicense, *, starts_on, reason, actor, ip='') -> Clie
         lic = ClientLicense.objects.select_for_update().get(pk=lic.pk)
         old = {'starts_on': lic.starts_on, 'expires_on': lic.expires_on}
         lic.starts_on = starts_on
-        lic.expires_on = tokens.compute_expiry(lic.billing_cycle, lic.duration, starts_on)
+        lic.expires_on = tokens.compute_expiry(lic.billing_cycle, lic.duration, starts_on, lic.duration_days)
         _sign(lic, 'START_CHANGED', actor)
         audit('START_DATE_CHANGED', _actor(actor), licence=lic, reason=reason, ip=ip, revision=lic.revision,
               changes={'starts_on': {'from': old['starts_on'], 'to': lic.starts_on},

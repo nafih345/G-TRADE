@@ -182,7 +182,7 @@ function PendingFormDialog({ open, row, accounts, onClose, onSaved }) {
             <Grid item xs={12} md={6}>
               <TextField select fullWidth label="Bank account" value={f.bankAccount} onChange={set('bankAccount')}>
                 <MenuItem value=""><em>Not decided</em></MenuItem>
-                {accounts.map(a => <MenuItem key={a.id} value={a.id}>{a.code} - {a.name}{a.account_number ? ` · A/c ${a.account_number}` : ''}</MenuItem>)}
+                {accounts.map(a => <MenuItem key={a.id} value={a.id}>{a.code} - {a.name}{a.account_holder ? ` · ${a.account_holder}` : ''}{a.account_number ? ` · A/c ${a.account_number}` : ''}</MenuItem>)}
               </TextField>
             </Grid>
             <Grid item xs={12} md={6}><TextField fullWidth label="Reference / UTR (if known)" value={f.reference} onChange={set('reference')} inputProps={{ maxLength: 80 }} /></Grid>

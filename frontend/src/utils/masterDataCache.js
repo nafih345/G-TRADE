@@ -22,7 +22,10 @@ export const MASTER_SOURCES = {
   categories: '/api/masters/categories/',
   brands: '/api/masters/brands/',
   units: '/api/masters/units/',
+  // Eye Test Master (Test Types + prices) — Eye Test screen only, so not prefetched at sign-in.
+  eyeTestTypes: '/api/sales/eye-test-types/',
 };
+const ON_DEMAND = new Set(['eyeTestTypes']);
 
 export const MASTER_CACHE_PREFIX = 'optical_master_cache:';
 const FRESH_MS = 30 * 1000;
@@ -125,7 +128,7 @@ export function invalidateMaster(name) {
 }
 
 /** Warm every master list in the background (after sign-in / app boot). */
-export function prefetchMasters(names = Object.keys(MASTER_SOURCES)) {
+export function prefetchMasters(names = Object.keys(MASTER_SOURCES).filter((n) => !ON_DEMAND.has(n))) {
   return Promise.allSettled(names.map((n) => loadMaster(n)));
 }
 

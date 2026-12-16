@@ -8,6 +8,7 @@
     python manage.py accounting restore-defaults [--commit]
     python manage.py accounting link-party-ledgers [--party supplier|dealer] [--commit]
     python manage.py accounting supplier-balances [--supplier SUP-1001] [--commit]
+    python manage.py accounting purchase-audit [--tenant 3] [--supplier SUP-1001]
 
 backfill and restore-defaults are dry runs unless --commit is given. Run reconcile first and
 review the list. restore-defaults puts back missing default accounts / posting-role mappings
@@ -17,6 +18,9 @@ ledger and re-books their posted documents onto it (new parties get one automati
 supplier-balances lists suppliers whose Outstanding differs from their AP sub-ledger (e.g. inflated
 by Purchase Entry edits before 2026-11-25) and, with --commit, sets it to the ledger balance where
 the ledger is complete for that supplier (see apps/purchasing/supplier_balances.py).
+purchase-audit is a read-only reconciliation report of purchase accounting (missing / duplicate /
+mismatched journals, wrong allocations, overpaid bills, unattributed vouchers, balances, credits);
+see apps/financial/purchase_audit.py. It never writes.
 """
 import json
 
@@ -35,9 +39,10 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('action', choices=['status', 'reconcile', 'backfill', 'retry-failures', 'recompute-balances', 'restore-defaults',
-                                               'link-party-ledgers', 'supplier-balances'])
+                                               'link-party-ledgers', 'supplier-balances', 'purchase-audit'])
         parser.add_argument('--party', choices=list(PARTIES), help='link-party-ledgers: only suppliers or only dealers')
-        parser.add_argument('--supplier', help='supplier-balances: only this supplier code')
+        parser.add_argument('--supplier', help='supplier-balances / purchase-audit: only this supplier code')
+        parser.add_argument('--tenant', type=int, help='purchase-audit: only this tenant (company) id')
         parser.add_argument('--source', choices=list(SOURCES))
         parser.add_argument('--from', dest='date_from')
         parser.add_argument('--to', dest='date_to')
@@ -46,7 +51,8 @@ class Command(BaseCommand):
     def out(self, data):
         self.stdout.write(json.dumps(data, indent=2, default=str))
 
-    def handle(self, action, source=None, date_from=None, date_to=None, commit=False, party=None, supplier=None, **opts):
+    def handle(self, action, source=None, date_from=None, date_to=None, commit=False, party=None, supplier=None,
+               tenant=None, **opts):
         df, dt = reports.parse_date(date_from), reports.parse_date(date_to)
         if action == 'status':
             self.out(integration.integration_status())
@@ -85,5 +91,21 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(
                 f"{len(rows)} supplier(s) differ from their ledger; {fixable} can be set from it, "
                 f"{len(rows) - fixable} skipped" + (f"; {done} updated." if commit else " (dry run - re-run with --commit).")))
+        elif action == 'purchase-audit':
+            from apps.common.models import Tenant
+            from apps.common.tenancy import use_tenant
+            from apps.financial.purchase_audit import audit_purchases
+            tenants = Tenant.objects.filter(pk=tenant) if tenant else Tenant.objects.order_by('pk')
+            reports_by_tenant = []
+            for t in tenants:
+                with use_tenant(t.pk):
+                    reports_by_tenant.append({'tenant': t.pk, 'name': t.name, **audit_purchases(supplier)})
+            self.out(reports_by_tenant)
+            for r in reports_by_tenant:
+                total = r['summary']['total_problems']
+                style = self.style.SUCCESS if not total else self.style.WARNING
+                self.stdout.write(style(f"[{r['tenant']}] {r['name']}: {total} problem(s); "
+                                        f"{r['summary']['credits_to_adjust']} supplier credit(s) open."))
+            self.stdout.write('Read-only audit: nothing was changed.')
         elif action == 'recompute-balances':
             self.stdout.write(f"{recompute_balance_cache()} cached balance(s) corrected.")

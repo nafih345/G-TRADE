@@ -37,7 +37,7 @@ class SecuritySettingsApiTests(SecurityTestBase):
         self.client.force_authenticate(self.owner)
         res = self.client.get('/api/security/settings/')
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.data['inactivity_timeout_minutes'], 30)
+        self.assertEqual(res.data['inactivity_timeout_minutes'], 300)  # 5 hours: product default
         version = res.data['version']
 
         res = self.client.patch('/api/security/settings/', {'inactivity_timeout_minutes': 15,
@@ -48,7 +48,7 @@ class SecuritySettingsApiTests(SecurityTestBase):
         self.assertEqual(res.data['version'], version + 1)
         log = SecurityAuditLog.objects.get(event='SECURITY_SETTINGS_UPDATED')
         self.assertEqual(log.actor_name, 'owner')
-        self.assertEqual(log.details['changes']['inactivity_timeout_minutes'], [30, 15])
+        self.assertEqual(log.details['changes']['inactivity_timeout_minutes'], [300, 15])
 
     def test_stale_version_is_refused(self):
         self.client.force_authenticate(self.owner)
@@ -133,6 +133,48 @@ class SessionTests(SecurityTestBase):
         self.assertEqual(self.client.post('/api/security/session/heartbeat/').status_code, 204)
         last = AuthSession.objects.get(user_id=self.owner.pk).last_activity_at
         self.assertLess(timezone.now() - last, timedelta(seconds=30))
+
+    def _age_session(self, **delta):
+        AuthSession.objects.filter(user_id=self.owner.pk).update(last_activity_at=timezone.now() - timedelta(**delta))
+        from apps.security import policy
+        policy._snapshots.clear()
+        policy._touched.clear()
+
+    def test_default_policy_is_five_hours(self):
+        self.assertEqual(SecuritySettings.load().inactivity_timeout_minutes, 300)
+        self.assertIn(300, SecuritySettings.TIMEOUT_CHOICES)
+        res = self.login()
+        self.assertEqual(res.data['session']['inactivity_timeout_minutes'], 300)
+
+    def test_five_hour_policy_keeps_a_session_idle_just_under_five_hours(self):
+        access = self.login().data['access']
+        self._age_session(hours=4, minutes=58)
+        self.bearer(access)
+        self.assertEqual(self.client.get('/api/auth/profile/').status_code, 200)
+        # ...and that request counted as activity, so the clock starts again.
+        last = AuthSession.objects.get(user_id=self.owner.pk).last_activity_at
+        self.assertLess(timezone.now() - last, timedelta(seconds=30))
+
+    def test_five_hour_policy_expires_a_session_idle_over_five_hours(self):
+        tokens = self.login().data
+        self._age_session(hours=5, minutes=1)
+        self.bearer(tokens['access'])
+        res = self.client.get('/api/auth/profile/')
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.data['code'], 'session_timeout')
+        session = AuthSession.objects.get(user_id=self.owner.pk)
+        self.assertEqual(session.end_reason, 'TIMEOUT')
+        # The refresh token of an expired session cannot mint a new access token either.
+        self.client.credentials()
+        res = self.client.post('/api/auth/token/refresh/', {'refresh': tokens['refresh']}, format='json')
+        self.assertEqual(res.status_code, 401)
+
+    def test_expired_session_cannot_be_revived_by_a_heartbeat(self):
+        access = self.login().data['access']
+        self._age_session(hours=6)
+        self.bearer(access)
+        self.assertEqual(self.client.post('/api/security/session/heartbeat/').status_code, 401)
+        self.assertEqual(self.client.get('/api/auth/profile/').status_code, 401)
 
     def test_token_without_session_is_rejected(self):
         legacy = RefreshToken.for_user(self.owner).access_token

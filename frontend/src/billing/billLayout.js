@@ -5,9 +5,10 @@
 import {
   FIELD_BY_ID, COLUMN_BY_KEY, ITEM_COLUMNS, TOTALS_ROW_BY_KEY,
 } from './billFields.js';
+import { normalizeClinical } from './clinicalBlock.js';
 
 export const BANDS = ['header', 'summary', 'footer'];
-export const BAND_LABELS = { header: 'Header', items: 'Items table', summary: 'Totals & summary', footer: 'Page footer' };
+export const BAND_LABELS = { header: 'Header', items: 'Items table', clinical: 'Clinical sections', summary: 'Totals & summary', footer: 'Page footer' };
 
 export const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 export const round = (n, step = 0.5) => Math.round((Number(n) || 0) / step) * step;
@@ -257,6 +258,8 @@ export function normalizeConfig(cfg) {
       },
       summary: band('summary'),
       footer: band('footer'),
+      // Eye Test / Clinical / Prescription templates only (billing/clinicalBlock.js).
+      ...(bands.clinical ? { clinical: normalizeClinical(bands.clinical) } : {}),
     },
   };
 }

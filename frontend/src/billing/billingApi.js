@@ -1,6 +1,7 @@
 // Thin wrapper over the /api/billing/* endpoints (see backend/apps/billing).
 // Every call degrades gracefully — callers fall back to the built-in presets in
 // templatePresets.js when the backend is unreachable so printing always works offline.
+import { DOC_TYPE_LABELS } from './billFields.js';
 import axios from 'axios';
 
 const BASE = '/api/billing';
@@ -62,16 +63,13 @@ export function updateBillingSettings(payload) {
   return axios.patch(`${BASE}/settings/`, payload).then(r => r.data);
 }
 
+// Every printable document type, in the order the assignment panel lists them (labels from
+// billFields.DOC_TYPE_LABELS, shared with the designer).
 export const DOCUMENT_TYPES = [
-  { key: 'SALES_INVOICE', label: 'Sales Invoice / Bill' },
-  { key: 'WHOLESALE_BILL', label: 'Wholesale Bill' },
-  { key: 'PURCHASE_BILL', label: 'Purchase Bill' },
-  { key: 'ORDER_BILL', label: 'Order Bill / Job Slip' },
-  { key: 'QUOTATION', label: 'Quotation' },
-  { key: 'PAYMENT_RECEIPT', label: 'Payment Receipt' },
-  { key: 'SALES_RETURN', label: 'Sales Return' },
-  { key: 'PURCHASE_RETURN', label: 'Purchase Return' },
-];
+  'SALES_INVOICE', 'WHOLESALE_BILL', 'PURCHASE_BILL', 'ORDER_BILL', 'QUOTATION', 'PAYMENT_RECEIPT',
+  'SALES_RETURN', 'PURCHASE_RETURN', 'LENS_ORDER', 'ORDER_RX', 'PRESCRIPTION',
+  'EYE_TEST_REPORT', 'CLINICAL_EXAM', 'EYE_TEST_RX',
+].map((key) => ({ key, label: DOC_TYPE_LABELS[key] }));
 
 export function fetchTemplate(id) {
   return axios.get(`${BASE}/templates/${id}/`).then(r => r.data);

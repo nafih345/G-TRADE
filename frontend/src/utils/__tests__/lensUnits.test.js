@@ -154,3 +154,32 @@ test('bill shows "1 Pair (2 Lenses)" / "per Pair" — and leaves frames alone', 
     assert.doesNotMatch(html.slice(html.lastIndexOf('Frame')), /per (Pair|Piece)/, `${name}: frame line has no unit text`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Zero-stock lens exception: only spectacle lenses
+// ---------------------------------------------------------------------------
+import { isLensProduct, lensAvailability } from '../lensUnits.js';
+
+test('isLensProduct: lens mode or lens category; frames, accessories, contact lenses, solutions are not', () => {
+  assert.equal(isLensProduct({ name: 'MOM', category: 'Single Vision', extra_data: { product_mode: 'LENS' } }), true);
+  assert.equal(isLensProduct({ name: 'HMC', category_name: 'Prescription Lenses' }), true);
+  // The screenshot case: Prescription Lenses category, pair selling switched off, no product_mode.
+  assert.equal(isLensProduct({ name: 'CR39', category: 'Prescription Lenses', extra_data: { lens_unit_selection: false } }), true);
+  assert.equal(isLensProduct({ name: 'CR39', type: 'PRESCRIPTION LENSES' }), true);
+  assert.equal(isLensProduct({ name: 'Rimless', category: 'Frames', extra_data: { product_mode: 'FRAME' } }), false);
+  assert.equal(isLensProduct({ name: 'Case', category: 'Accessories' }), false);
+  assert.equal(isLensProduct({ name: 'Acuvue', category: 'Contact Lenses' }), false);
+  assert.equal(isLensProduct({ name: 'Renu', category: 'Lens Solution' }), false);
+  assert.equal(isLensProduct({ name: 'Cloth', category: 'Lens Cleaning Cloth' }), false);
+  assert.equal(isLensProduct(null), false);
+});
+
+test('lensAvailability: in stock only when the quantity is on hand', () => {
+  assert.equal(lensAvailability(0), 'TO_ORDER');
+  assert.equal(lensAvailability('0'), 'TO_ORDER');
+  assert.equal(lensAvailability(-1), 'TO_ORDER');
+  assert.equal(lensAvailability(null), 'TO_ORDER');
+  assert.equal(lensAvailability(1), 'IN_STOCK');
+  assert.equal(lensAvailability(1, 2), 'TO_ORDER');
+  assert.equal(lensAvailability(3, 2), 'IN_STOCK');
+});

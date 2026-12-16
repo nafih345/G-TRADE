@@ -243,6 +243,33 @@ def main(argv=None):
               and (ctl_dir / 'update_agent_cmds.py').is_file() and (ctl_dir / 'update_agent_defaults.json').is_file()
               and (app / 'backend' / 'apps' / 'releases' / 'manifest.py').is_file())
         check('installer registers the update agent', 'gtRegisterUpdateAgent' in (WIN / 'installer' / 'installer.nsh').read_text(encoding='utf-8'))
+        # 1.0.4: automatic daily backup (2 PM, one file per day) + 5-hour session timeout
+        dbk = ctl_dir / 'daily_backup.py'
+        dbk_text = dbk.read_text(encoding='utf-8') if dbk.is_file() else ''
+        gsrv = (app / 'windows' / 'gtrade_server' / '__init__.py').read_text(encoding='utf-8')
+        check('daily backup engine + service runner + task packaged (2 PM default)',
+              "'time': '14:00'" in dbk_text and '<WakeToRun>true</WakeToRun>' in dbk_text
+              and (ctl_dir / 'daily_backup_cmds.py').is_file() and '_daily_backup_loop' in gsrv
+              and "'daily-backup register'" in (WIN / 'installer' / 'installer.nsh').read_text(encoding='utf-8'))
+        check('desktop updates the daily backup before closing',
+              all(f in af for f in ('lib/closeBackup.js', 'pages/closing-backup.html')))
+        sec_models = (app / 'backend' / 'apps' / 'security' / 'models.py').read_text(encoding='utf-8')
+        check('5-hour session timeout default + migration packaged',
+              'PositiveSmallIntegerField(default=300)' in sec_models
+              and (app / 'backend' / 'apps' / 'security' / 'migrations' / '0003_five_hour_session_timeout.py').is_file())
+        check('SPA has the daily backup dashboard + 5-hour timeout choice',
+              'Automatic Daily Backup' in all_js and 'Stay signed in' in all_js)
+        # 1.0.5: lens order lifecycle + customer prescription records + Rx print templates
+        sales_dir = app / 'backend' / 'apps' / 'sales'
+        check('order status + prescription records packaged (0044/0045)',
+              (sales_dir / 'order_status.py').is_file() and (sales_dir / 'prescriptions.py').is_file()
+              and (sales_dir / 'migrations' / '0044_order_status_prescriptions.py').is_file()
+              and (sales_dir / 'migrations' / '0045_backfill_order_status_prescriptions.py').is_file())
+        presets_py = (app / 'backend' / 'apps' / 'billing' / 'bill_presets.py').read_text(encoding='utf-8')
+        check('Lens Order / Prescription / Order+Rx print presets packaged',
+              all(k in presets_py for k in ("'lens-order-a5'", "'prescription-a5'", "'prescription-a4'", "'prescription-80'", "'order-rx-a4'")))
+        check('SPA has order status actions + prescription history',
+              'Update Order Status' in all_js and 'Prescription History' in all_js)
         check('VERSION file == desktop package version', (app / 'VERSION').read_text().strip() == VERSION, VERSION)
         check('SPA prints framed documents via the desktop preview + kind hints', 'printPreview' in all_js and 'gtrade-print-kind' in all_js)
         check('desktop exe present', (payload / 'G-TRADE.exe').is_file())

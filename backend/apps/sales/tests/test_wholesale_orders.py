@@ -17,6 +17,11 @@ ORDERS = '/api/sales/wholesale/orders/'
 QUOTES = '/api/sales/wholesale/quotations/'
 INVOICES = '/api/sales/wholesale/invoices/'
 
+def _delete_admin():
+    from django.contrib.auth import get_user_model
+    return get_user_model().objects.create_user(username='delete_admin', password='x', role='SUPER_ADMIN')
+
+
 
 class WholesaleOrderFlowTests(APITestCase):
     def setUp(self):
@@ -108,7 +113,11 @@ class WholesaleOrderFlowTests(APITestCase):
 
         inv2 = self._bill(order, number='WINV-300003').data
         self.assertEqual(WholesaleOrder.objects.get(pk=order['id']).status, 'BILLED')
-        self.assertEqual(self.client.delete(f"{INVOICES}{inv2['id']}/").status_code, 204)
+        self.client.force_authenticate(_delete_admin())  # Delete Management needs a signed-in user
+        # A billed invoice is voided through Delete Management (reason required), never hard-deleted.
+        res = self.client.post('/api/deletions/execute/', {'doc_type': 'wholesale.invoice', 'id': inv2['id'], 'action': 'void',
+                                                           'reason_code': 'MISTAKE'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(WholesaleOrder.objects.get(pk=order['id']).status, 'CONFIRMED')
         self.assertEqual(self._life(self.frame)['ordered'], 10)
 

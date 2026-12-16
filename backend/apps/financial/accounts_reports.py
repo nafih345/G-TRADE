@@ -239,6 +239,11 @@ def _aging_key(days):
 
 
 def _bill_branches(kind, bill_ids):
+    from .opening_entries import opening_bill_branches
+    return {**_document_bill_branches(kind, bill_ids), **opening_bill_branches(bill_ids)}
+
+
+def _document_bill_branches(kind, bill_ids):
     if kind == 'customer':
         from apps.sales.models import Invoice
         return dict(Invoice.all_objects.filter(pk__in=bill_ids).values_list('pk', 'branch_id'))
@@ -268,7 +273,9 @@ def _last_payments(kind, party_ids):
                   .values('customer_id', 'payment_date', 'amount', 'status')):
             if (p['status'] or '').upper() not in dead and money(p['amount'] or 0) > 0:
                 keep(p['customer_id'], p['payment_date'], p['amount'])
+        _voucher_payments(kind, party_ids, 'RV', keep)
     elif kind == 'dealer':
+        _voucher_payments(kind, party_ids, 'RV', keep)
         from apps.sales.models import WholesalePaymentCollection
         for c in (WholesalePaymentCollection.objects.filter(dealer_id__in=party_ids)
                   .order_by('payment_date', 'created_at').values('dealer_id', 'payment_date', 'amount_paid')):
@@ -286,6 +293,17 @@ def _last_payments(kind, party_ids):
             if party.get('kind') == 'supplier' and party.get('id') in wanted:
                 keep(wanted[party['id']], je['date'], je['total_amount'])
     return out
+
+
+def _voucher_payments(kind, party_ids, code, keep):
+    """Manual RV / PV journals naming the party in metadata (bill-to-bill vouchers, including
+    Opening Entry bill receipts)."""
+    wanted = {str(p): p for p in party_ids}
+    for je in (JournalEntry.objects.filter(voucher_type__code=code, status='POSTED', is_reversal=False,
+                                           metadata__has_key='party').values('date', 'total_amount', 'metadata')):
+        party = (je['metadata'] or {}).get('party') or {}
+        if party.get('kind') == kind and party.get('id') in wanted:
+            keep(wanted[party['id']], je['date'], je['total_amount'])
 
 
 def _control_balances(side, branch_ids):

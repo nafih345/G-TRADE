@@ -10,7 +10,7 @@ with every physical lens mapped to the customer order it was made for.
     /api/purchase/lens-orders/<id>/invoice-draft/       Purchase Entry lines for the received lenses
     /api/purchase/lens-orders/pending-requirements/     sales-order lenses still to be ordered
     /api/purchase/lens-orders/sales-queue/              Sales > Orders > Lenses: one row per customer order
-    /api/purchase/lens-orders/reserved-stock/           stocked lenses held for not-yet-billed orders
+    /api/purchase/lens-orders/reserved-stock/           stock held for not-yet-billed orders (lenses + frames)
     /api/purchase/lens-orders/order-draft/              Purchase Entry lines for one customer order (by Order Number)
 
 A "lens requirement" is one eye of one lens line on a sales Order / Invoice: a PAIR line needs
@@ -48,9 +48,11 @@ from apps.common.branch_mixins import BranchScopedViewSetMixin
 from apps.common.request_actor import get_actor
 from apps.products.models import Product
 from apps.sales.lens_units import LE, PAIR, PIECE, PIECES_PER_UNIT, RE, eye_value_errors
-from apps.sales.models import EyeExamination, Invoice
+from apps.sales import order_status as order_lifecycle
+from apps.sales.models import EyeExamination, Invoice, InvoiceItem
 
 from .models import LensPurchaseOrder, LensPurchaseOrderItem, LensPurchaseOrderPiece, Supplier
+from apps.deletions.mixins import ManagedDeleteMixin
 
 EYES = (RE, LE)
 EYE_LABEL = {RE: 'Right (OD)', LE: 'Left (OS)'}
@@ -862,6 +864,13 @@ def sync_sales_order(order, po):
     LensPurchaseOrderPiece.objects.filter(pk__in=[p.pk for p in pieces if p.receiving_status == 'RECEIVED']) \
         .exclude(fitting_status=fitting).update(fitting_status=fitting)
 
+    # Order lifecycle (Invoice.order_status): forward only, recorded in the order's history.
+    lifecycle = (order_lifecycle.READY_FOR_DELIVERY if stocked else order_lifecycle.FULLY_RECEIVED if all_in
+                 else order_lifecycle.PARTIALLY_RECEIVED if any_in else order_lifecycle.STOCK_ORDERED if pieces else '')
+    if lifecycle and order_lifecycle.is_order(order):
+        order_lifecycle.advance(order, lifecycle, note=f'Lens PO {po.po_number}' if po is not None else 'Lens order',
+                                actor=get_actor())
+
     current = (order.fulfillment_status or '').strip()
     if target is None or current.lower() not in _EARLY_STAGE_RANK:
         return
@@ -919,7 +928,7 @@ def _order_delivered(order):
     return bool(order.delivered_at) or (order.fulfillment_status or '').strip().lower().startswith('delivered')
 
 
-def order_queue_row(order, pieces):
+def order_queue_row(order, pieces, frame_holds=None):
     """One customer order for the Lenses queue: each lens requirement with what has been
     ordered / received / stocked for it, and the order's overall queue status."""
     lenses, pos = [], {}
@@ -977,8 +986,10 @@ def order_queue_row(order, pieces):
         'patient_code': customer.patient_code if customer else '',
         'test_no': getattr(order, 'test_no', '') or '',
         'queue_status': code, 'queue_status_label': QUEUE_STATUSES[code],
+        'order_status': order.order_status or '', 'order_status_label': order_lifecycle.label(order.order_status),
         'billed': (order.document_type or '').upper() == 'INVOICE',
         'lenses': lenses, 'purchase_orders': list(pos.values()), 'totals': dict(totals),
+        **frame_summary(order, frame_holds),
     }
 
 
@@ -991,6 +1002,87 @@ def _covered_by_stock(order, lenses):
     stock = {r['product']: r['stock_available'] for r in lenses}
     products = {str(it.product_id): it.product for it in order.items.all() if it.product_id}
     return all(stock[pid] >= stock_units(products.get(pid), n) for pid, n in need.items())
+
+
+def is_frame_line(item):
+    """A stocked, non-lens product line of a spectacle order: the frame (or an accessory). It is
+    sold from the shelf, so it never goes on a Lens PO; the order only holds it until billing."""
+    return bool(item.product_id) and not is_lens_line(item) and (item.item_type or '').upper() != 'SERVICE'
+
+
+def frame_holds_ahead():
+    """{(order_id, product_id): units} — frame units held by OLDER open Orders (first come, first
+    served by order date). Two open orders sharing the last frame must not both read "ready": the
+    shelf goes to the earlier order and the later one shows SHORT until stock arrives."""
+    running, ahead = {}, {}
+    for line in _open_frame_lines().order_by('invoice__invoice_date', 'invoice__created_at', 'invoice_id') \
+            .values('invoice_id', 'product_id', 'quantity'):
+        key = (line['invoice_id'], line['product_id'])
+        if key not in ahead:
+            ahead[key] = running.get(line['product_id'], 0)
+        running[line['product_id']] = running.get(line['product_id'], 0) + max(1, int(line['quantity'] or 1))
+    return ahead
+
+
+def frame_summary(order, holds_ahead=None):
+    """The order's frame / accessory lines and whether the shelf covers them.
+
+    frame_status: NONE (no frame line), READY (every frame in stock — held for this order until it
+    is billed) or SHORT (a frame is out of stock). An open Order does not deduct stock; billing it
+    (Order -> Invoice) takes the frame and the lens out together on the one invoice.
+    `holds_ahead` (frame_holds_ahead()) takes out units already promised to older open orders."""
+    frames = []
+    holds_ahead = holds_ahead or {}
+    for item in order.items.all():
+        if not is_frame_line(item):
+            continue
+        qty = max(1, int(item.quantity or 1))
+        on_hand = float(item.product.stock or 0) if item.product else 0.0
+        stock = max(0.0, on_hand - holds_ahead.get((order.pk, item.product_id), 0))
+        frames.append({'sales_order_item': str(item.pk), 'product': str(item.product_id),
+                       'product_name': item.product.name if item.product else (item.description or 'Frame'),
+                       'quantity': qty, 'stock_on_hand': on_hand, 'stock_available': stock,
+                       'ready': stock >= qty})
+    billed = (order.document_type or '').upper() == 'INVOICE'
+    if not frames:
+        frame_status = 'NONE'
+    elif billed or all(f['ready'] for f in frames):
+        frame_status = 'READY'
+    else:
+        frame_status = 'SHORT'
+    return {'frames': frames, 'frame_status': frame_status}
+
+
+def _open_frame_lines():
+    """Frame / accessory lines (stocked, not lens, not service) on open customer Orders."""
+    return InvoiceItem.objects.filter(
+        product__isnull=False, invoice__document_type__iexact='ORDER', invoice__is_deleted=False,
+        invoice__delivered_at__isnull=True,
+    ).exclude(invoice__status__iexact='CANCELLED').exclude(
+        invoice__fulfillment_status__istartswith='delivered',
+    ).exclude(selling_unit__in=(PAIR, PIECE)).exclude(item_type__iexact='LENS').exclude(
+        item_type__iexact='SERVICE',
+    )
+
+
+def reserved_frames(exclude_order=None):
+    """Frame / accessory units on open (not billed, not delivered, not cancelled) customer Orders.
+    Stock only moves when the order is billed, so until then these units are spoken for: New Sale
+    flags a sale that would leave such an order short."""
+    lines = _open_frame_lines().select_related('product', 'invoice')
+    if exclude_order:
+        lines = lines.exclude(invoice_id=exclude_order)
+    groups = {}
+    for line in lines:
+        g = groups.setdefault((line.product_id, line.invoice_id), {'product': line.product, 'order': line.invoice, 'units': 0})
+        g['units'] += max(1, int(line.quantity or 1))
+    return [{
+        'kind': 'FRAME', 'product': str(g['product'].pk), 'product_name': g['product'].name,
+        'pieces': g['units'], 'units': g['units'], 'sales_order': str(g['order'].pk),
+        'sales_order_number': g['order'].invoice_number,
+        'customer': str(g['order'].customer_id) if g['order'].customer_id else None,
+        'customer_name': g['order'].customer_name or '',
+    } for g in groups.values()]
 
 
 def reserved_stock(exclude_order=None):
@@ -1013,7 +1105,7 @@ def reserved_stock(exclude_order=None):
                               {'product': p.item.product, 'order': p.sales_order, 'pieces': 0})
         g['pieces'] += 1
     return [{
-        'product': str(g['product'].pk), 'product_name': g['product'].name, 'pieces': g['pieces'],
+        'kind': 'LENS', 'product': str(g['product'].pk), 'product_name': g['product'].name, 'pieces': g['pieces'],
         'units': stock_units(g['product'], g['pieces']), 'sales_order': str(g['order'].pk),
         'sales_order_number': g['order'].invoice_number,
         'customer': str(g['order'].customer_id) if g['order'].customer_id else None,
@@ -1069,7 +1161,8 @@ def invoice_draft_lines(po):
 # ViewSet
 # ---------------------------------------------------------------------------
 
-class LensPurchaseOrderViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class LensPurchaseOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+    delete_policy = 'purchase.lens_order'  # DELETE goes through Delete Management (apps.deletions)
     serializer_class = LensPurchaseOrderSerializer
     # Same access model as the other purchasing endpoints (see SupplierViewSet).
     authentication_classes = []
@@ -1122,12 +1215,8 @@ class LensPurchaseOrderViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
             _sync_orders(po)
             po.save(update_fields=['history'])
 
-    def destroy(self, request, *args, **kwargs):
-        po = self.get_object()
-        if po.status != 'DRAFT':
-            return Response({'detail': 'Only a draft can be deleted — cancel a submitted PO instead.'},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return super().destroy(request, *args, **kwargs)
+    # DELETE: ManagedDeleteMixin (policy purchase.lens_order) — drafts and cancelled POs only;
+    # a submitted PO is cancelled instead.
 
     def _locked(self):
         po = self.get_object()
@@ -1294,7 +1383,8 @@ class LensPurchaseOrderViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
         for piece in live_pieces().filter(sales_order_id__in=[o.pk for o in orders]).select_related(
                 'item__product', 'item__order__purchase_invoice', 'item__order__supplier'):
             by_order.setdefault(piece.sales_order_id, []).append(piece)
-        rows = [order_queue_row(o, by_order.get(o.pk, [])) for o in orders]
+        holds = frame_holds_ahead()
+        rows = [order_queue_row(o, by_order.get(o.pk, []), holds) for o in orders]
         wanted = {c.strip().upper() for c in (p.get('status') or '').split(',') if c.strip()}
         if wanted:
             rows = [r for r in rows if r['queue_status'] in wanted]
@@ -1302,8 +1392,10 @@ class LensPurchaseOrderViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='reserved-stock')
     def reserved_stock_view(self, request):
-        """?exclude_order= leaves out the order being billed (its own lenses aren't held from it)."""
-        return Response(reserved_stock(exclude_order=request.query_params.get('exclude_order') or None))
+        """Lenses received for, and frames sitting on, not-yet-billed customer Orders (`kind` LENS /
+        FRAME). ?exclude_order= leaves out the order being billed (its own stock isn't held from it)."""
+        exclude = request.query_params.get('exclude_order') or None
+        return Response(reserved_stock(exclude_order=exclude) + reserved_frames(exclude_order=exclude))
 
     @action(detail=False, methods=['get'], url_path='order-draft')
     def order_draft(self, request):

@@ -5,6 +5,7 @@ import { normalizeSalesRow, summarizeLines, rowCustomerName, rowPayment } from '
 import { apiErrorMessage } from '../utils/apiError';
 import { fetchAllPages } from '../utils/fetchAllPages';
 import { notify } from '../utils/notify';
+import { readAutoPrintOrder } from '../utils/spectacleOrder';
 import { ensureEditAccess } from '../utils/editPermissions';
 import { describeApiError } from '../utils/apiWriteGuard';
 import PaymentModeDetails from '../components/common/PaymentModeDetails';
@@ -47,6 +48,7 @@ import {
   BookOnline as AppointmentIcon
 } from '@mui/icons-material';
 import { currencyPrefix, formatCurrency, getCurrencySymbol, getTaxLabel } from '../utils/localeFormat.js';
+import { mapServiceRecord } from '../utils/billMath.js';
 
 // Each tab view is a large, self-contained sub-app (NewSaleWizard alone is ~2600 lines) that used
 // to be bundled eagerly into this page's chunk regardless of which tab the user actually opened —
@@ -56,10 +58,23 @@ const SalesDashboardView = lazy(() => import('../components/sales/SalesDashboard
 const NewSaleWizard = lazy(() => import('../components/sales/NewSaleWizard'));
 const PosBillingView = lazy(() => import('../components/sales/PosBillingView'));
 const OrdersManagerView = lazy(() => import('../components/sales/OrdersManagerView'));
+const PrescriptionHistoryPanel = lazy(() => import('../components/sales/PrescriptionHistoryPanel'));
 const PaymentsManagerView = lazy(() => import('../components/sales/PaymentsManagerView'));
 const PrintInvoiceModal = lazy(() => import('../components/sales/PrintInvoiceModal'));
 const ReturnEntryView = lazy(() => import('../components/returns/ReturnEntryView'));
 const ReturnsReportSection = lazy(() => import('../components/returns/ReturnsReportSection'));
+// Sales → Reports on the real bills (GET /api/sales/invoices/report/): components/reports/SalesSummaryReports.
+const salesReport = (name) => lazy(() => import('../components/reports/SalesSummaryReports').then((m) => ({ default: m[name] })));
+const DailySalesSummary = salesReport('DailySalesSummary');
+const MonthlySalesSummary = salesReport('MonthlySalesSummary');
+const CustomerSalesLedger = salesReport('CustomerSalesLedger');
+const CategoryRevenueReport = salesReport('CategoryRevenueReport');
+const SaleItemsProfit = salesReport('SaleItemsProfit');
+const SalesPendingReport = salesReport('SalesPendingReport');
+const LIVE_SALES_REPORTS = {
+  daily: DailySalesSummary, monthly: MonthlySalesSummary, customer: CustomerSalesLedger,
+  product: CategoryRevenueReport, 'items-profit': SaleItemsProfit, pending: SalesPendingReport,
+};
 
 const TabViewFallback = () => (
   <Box sx={{ pt: 2 }}><LinearProgress /></Box>
@@ -251,15 +266,8 @@ export default function SalesInvoice() {
         const svcList = unwrap(svcRes);
 
         if (Array.isArray(svcList) && svcList.length > 0) {
-          setServices(svcList.map(s => ({
-            id: String(s.id),
-            code: s.service_code || '',
-            name: s.name || '',
-            description: s.description || '',
-            price: parseFloat(s.default_price || 0),
-            taxRate: parseFloat(s.tax_percentage || 0),
-            isActive: s.is_active !== false
-          })));
+          // taxRate is the rate actually billed: 0 while the service's Tax Applicable is OFF.
+          setServices(svcList.map(mapServiceRecord));
         }
 
         // A successful answer replaces the list even when empty (a store with no products yet
@@ -294,11 +302,22 @@ export default function SalesInvoice() {
               // bills as paid.
               paidAmount: parseFloat(inv.paid_amount) || 0,
               status: inv.fulfillment_status || 'Order Received',
+              // The document's own status (DRAFT / PAID / … / CANCELLED) — a voided bill keeps its row
+              // and number but shows as Cancelled (Delete Management → Void).
+              docStatus: String(inv.status || '').toUpperCase(),
+              // Order lifecycle (Draft → … → Completed), set only by Confirm / Update Order Status
+              // and the automatic moves on the server.
+              orderStatus: inv.order_status || '',
+              orderStatusLabel: inv.order_status_label || '',
               deliveredAt: inv.delivered_at || null,
               fulfillmentNotes: inv.fulfillment_notes || '',
               paymentMethod: inv.payment_method || 'Cash',
               frame: inv.frame_name || '',
               lens: inv.lens_name || '',
+              // The Rx printed in the bill's Prescription box (saved with the bill, else the one
+              // the server resolved from the linked / latest eye test) — same on every device.
+              testNo: inv.test_no || '',
+              prescription: inv.prescription || {},
               // The bill's lines as stored, joined with their products — what the Sales
               // dashboard, Orders list and reprints use when this device has no local copy.
               items: (inv.items || []).map(it => ({
@@ -307,6 +326,8 @@ export default function SalesInvoice() {
                 item: it.display_name || it.description || it.product_name || '',
                 description: it.description || '',
                 itemType: it.item_type || 'PRODUCT',
+                // PAIR / PIECE on spectacle lens lines — tells a frame from a lens on mixed orders.
+                sellingUnit: it.selling_unit || '',
                 category: it.category_name || it.item_type || '',
                 color: it.color || '',
                 brand: it.brand || '',
@@ -957,6 +978,24 @@ export default function SalesInvoice() {
     }
   };
 
+  // Delete Management results for Orders / Invoices / Quotations rows: removed rows leave the
+  // list AND every local cache bucket (or the next refetch would merge the offline copy back in);
+  // voided rows stay, marked Cancelled. Stock / receipts changed on the server, so refetch.
+  const handleDocumentsDeleted = (changes) => {
+    const removed = new Set(changes.filter(c => c.removed).map(c => c.id));
+    const voided = new Set(changes.filter(c => !c.removed).map(c => c.id));
+    const strip = (list) => list.filter(o => !removed.has(o.id))
+      .map(o => (voided.has(o.id) ? { ...o, docStatus: 'CANCELLED' } : o));
+    setOrders(prev => strip(prev));
+    ['optical_sales_invoices', 'optical_sales_orders', 'optical_sales_quotations'].forEach((key) => {
+      try {
+        const list = JSON.parse(localStorage.getItem(key) || '[]');
+        if (Array.isArray(list)) localStorage.setItem(key, JSON.stringify(strip(list)));
+      } catch (e) { /* ignore malformed bucket */ }
+    });
+    if (changes.some(c => c.serverChanged !== false)) window.dispatchEvent(new Event('optical_stock_updated'));
+  };
+
   const bulkUpdateDocuments = async (ids, patch) => {
     const rows = orders.filter(o => ids.includes(o.id));
     await Promise.allSettled(rows.map(row => applyDocumentUpdate(row, patch)));
@@ -1047,6 +1086,14 @@ export default function SalesInvoice() {
             // the trimmed summary the Orders table displays, so merge rather than replace.
             setPrintableInvoice({ ...completedOrder, ...newOrd });
             setPrintModalOpen(true);
+            // New Sale → "Auto-print Order / Rx after saving" (this device): print the order bill
+            // at once, through a hidden frame — no pop-up to block after the save's await.
+            if (completedOrder.docType === 'Order' && readAutoPrintOrder()) {
+              import('../utils/printOrderRx')
+                .then(({ printDocumentInFrame }) => printDocumentInFrame({ ...completedOrder, ...newOrd, documentType: 'ORDER' }, 'ORDER_BILL'))
+                .then((ok) => { if (!ok) notify('Auto-print could not start — use Print in the receipt window.', 'warning'); })
+                .catch(() => notify('Auto-print could not start — use Print in the receipt window.', 'warning'));
+            }
           }}
         />
         </Suspense>
@@ -1129,8 +1176,14 @@ export default function SalesInvoice() {
           }}
           onPrintInvoice={(inv) => { setPrintableInvoice(inv); setPrintModalOpen(true); }}
           onFetchDocument={fetchDocumentDetail}
+          onOrderStatusChanged={(inv) => {
+            if (!inv?.id) return;
+            setOrders(prev => prev.map(o => (o.id === inv.id
+              ? { ...o, orderStatus: inv.order_status || '', orderStatusLabel: inv.order_status_label || '' } : o)));
+          }}
           onUpdateDocument={applyDocumentUpdate}
           onBulkUpdate={bulkUpdateDocuments}
+          onDocumentsDeleted={handleDocumentsDeleted}
           onConvertDocument={async (order, targetType) => {
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(order.id);
             const nextStatus = targetType === 'ORDER'
@@ -1149,6 +1202,11 @@ export default function SalesInvoice() {
               try {
                 const { data } = await axios.post(`/api/sales/invoices/${order.id}/convert/`, { document_type: targetType },
                   { __silentError: true });
+                if (data?.id) {
+                  // Converting moves the order's lifecycle too (Order Confirmed / Completed).
+                  setOrders(prev => prev.map(o => (o.id === data.id
+                    ? { ...o, orderStatus: data.order_status || '', orderStatusLabel: data.order_status_label || '' } : o)));
+                }
                 return { documentType: targetType, status: nextStatus, ...(data?.invoice_number ? { invoiceNumber: data.invoice_number } : {}) };
               } catch (err) {
                 // The server kept the old type: put the list back the way it really is.
@@ -1459,24 +1517,7 @@ export default function SalesInvoice() {
 
       {/* 7. REPORTS */}
       {activeTab === 'reports' && (() => {
-        // Dynamic Live Calculations from Sales & Optical Services Database
-        const getDailyReportData = () => {
-          if (orders.length === 0 && payments.length === 0) return [];
-          const dateMap = {};
-          [...orders, ...payments].forEach(item => {
-            const d = item.date || new Date().toISOString().split('T')[0];
-            const amt = parseFloat(item.total || item.amount || 0);
-            if (!dateMap[d]) {
-              dateMap[d] = { date: d, count: 0, revenue: 0, gst: 0, profit: 0 };
-            }
-            dateMap[d].count += 1;
-            dateMap[d].revenue += amt;
-            dateMap[d].gst += amt * 0.18;
-            dateMap[d].profit += amt * 0.40;
-          });
-          return Object.values(dateMap);
-        };
-
+        // Live figures for the remaining in-page reports (workflow, services, payments, optometrist).
         const getWorkflowReportData = () => {
           if (orders.length === 0) return [];
           const stages = ['Pending Lab', 'In Fitting', 'Ready', 'Delivered'];
@@ -1547,7 +1588,6 @@ export default function SalesInvoice() {
           return Object.values(map).sort((a, b) => b.revenue - a.revenue);
         };
 
-        const dailyData = getDailyReportData();
         const workflowData = getWorkflowReportData();
         const paymentMethodData = getPaymentMethodReportData();
         const optometristData = getOptometristReportData();
@@ -1593,6 +1633,7 @@ export default function SalesInvoice() {
           alert(`[${reportCategory.toUpperCase()}] Sales Report exported successfully as CSV!`);
         };
 
+        const LiveReport = LIVE_SALES_REPORTS[reportCategory];
         return (
           <Card sx={{ borderRadius: 4, border: '1px solid', borderColor: 'divider', p: 3 }}>
             <Box sx={{ mb: 3 }}>
@@ -1611,9 +1652,11 @@ export default function SalesInvoice() {
                   onChange={(e) => setReportCategory(e.target.value)}
                 >
                   <MenuItem value="daily">Daily Sales Summary</MenuItem>
-                  <MenuItem value="monthly">Monthly Sales Summary & {getTaxLabel()}</MenuItem>
+                  <MenuItem value="monthly">Monthly Sales Summary</MenuItem>
                   <MenuItem value="customer">Customer Sales Ledger & Balances</MenuItem>
-                  <MenuItem value="product">Product Category Revenue (Frames/Lenses)</MenuItem>
+                  <MenuItem value="pending">Sales Pending (Balance to Collect)</MenuItem>
+                  <MenuItem value="items-profit">Sale Items Profit</MenuItem>
+                  <MenuItem value="product">Product Category Revenue (Frames / Lenses / Eye Tests)</MenuItem>
                   <MenuItem value="workflow">Spectacle Orders Workflow Status</MenuItem>
                   <MenuItem value="services">Services Rendered (Repair / Fitting / Cleaning)</MenuItem>
                   <MenuItem value="payments">Payment Collections Ledger (Cash/UPI/Card)</MenuItem>
@@ -1621,6 +1664,7 @@ export default function SalesInvoice() {
                 </TextField>
               </Grid>
 
+              {!LiveReport && (
               <Grid item xs={12} md={7}>
                 <Stack direction="row" spacing={1.5} justifyContent={{ xs: 'flex-start', md: 'flex-end' }}>
                   <Button 
@@ -1647,155 +1691,16 @@ export default function SalesInvoice() {
                   </Button>
                 </Stack>
               </Grid>
+              )}
             </Grid>
 
+            {LiveReport && (
+              <Suspense fallback={<TabViewFallback />}>
+                <LiveReport title="" />
+              </Suspense>
+            )}
+            {!LiveReport && (
             <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 3 }}>
-              {reportCategory === 'daily' && (
-                <Table size="small">
-                  <TableHead sx={{ bgcolor: 'action.hover' }}>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Report Date</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Total Invoices / Receipts</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Collected {getTaxLabel()}</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Gross Revenue</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Est. Net Profit (40%)</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {dailyData.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={5} align="center" sx={{ py: 6 }}>
-                          <Typography variant="body2" color="text.secondary" fontWeight={500}>
-                            No sales report data currently in database.
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            Create invoices via POS Billing or New Sale to populate daily report analytics.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      dailyData.map((row, idx) => (
-                        <TableRow key={idx}>
-                          <TableCell sx={{ fontWeight: 700 }}>{row.date}</TableCell>
-                          <TableCell>{row.count} Transaction(s)</TableCell>
-                          <TableCell>{formatCurrency(row.gst)}</TableCell>
-                          <TableCell sx={{ fontWeight: 700, color: 'primary.main' }}>{formatCurrency(row.revenue)}</TableCell>
-                          <TableCell sx={{ color: 'success.main', fontWeight: 700 }}>{formatCurrency(row.profit)}</TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              )}
-
-              {reportCategory === 'monthly' && (
-                <Table size="small">
-                  <TableHead sx={{ bgcolor: 'action.hover' }}>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Billing Month</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Total Invoices</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>{getTaxLabel()} Output Tax</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Total Sales Revenue</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Estimated Net Profit</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {dailyData.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={5} align="center" sx={{ py: 6 }}>
-                          <Typography variant="body2" color="text.secondary" fontWeight={500}>
-                            No monthly sales report data currently in database.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      <TableRow>
-                        <TableCell sx={{ fontWeight: 700 }}>Current Month ({new Date().toISOString().substring(0, 7)})</TableCell>
-                        <TableCell>{orders.length + payments.length} Invoices</TableCell>
-                        <TableCell>{formatCurrency(orders.reduce((sum, o) => sum + (parseFloat(o.total) || 0), 0) * 0.18)}</TableCell>
-                        <TableCell sx={{ fontWeight: 700, color: 'primary.main' }}>{formatCurrency(orders.reduce((sum, o) => sum + (parseFloat(o.total) || 0), 0))}</TableCell>
-                        <TableCell sx={{ color: 'success.main', fontWeight: 700 }}>{formatCurrency(orders.reduce((sum, o) => sum + (parseFloat(o.total) || 0), 0) * 0.40)}</TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              )}
-
-              {reportCategory === 'customer' && (
-                <Table size="small">
-                  <TableHead sx={{ bgcolor: 'action.hover' }}>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Customer Name</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Phone Number</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Tier Status</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Outstanding Balance</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Loyalty Reward Points</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {customers.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={5} align="center" sx={{ py: 6 }}>
-                          <Typography variant="body2" color="text.secondary" fontWeight={500}>
-                            No registered customer profiles found in database ledger.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      customers.map(c => {
-                        const loyalty = getCustomerLoyalty(c);
-                        return (
-                        <TableRow key={c.id}>
-                          <TableCell sx={{ fontWeight: 600 }}>{c.name}</TableCell>
-                          <TableCell>{c.phone}</TableCell>
-                          <TableCell><Chip label={loyalty.tier} size="small" sx={{ fontWeight: 700 }} /></TableCell>
-                          <TableCell sx={{ color: c.balance > 0 ? 'error.main' : 'text.primary', fontWeight: 700 }}>{currencyPrefix()}{c.balance || 0}</TableCell>
-                          <TableCell sx={{ fontWeight: 700 }}>{loyalty.points} Pts</TableCell>
-                        </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              )}
-
-              {reportCategory === 'product' && (
-                <Table size="small">
-                  <TableHead sx={{ bgcolor: 'action.hover' }}>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Product Category</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Items Available Qty</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Total Sales Revenue</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Collected Tax ({getTaxLabel()})</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {products.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={4} align="center" sx={{ py: 6 }}>
-                          <Typography variant="body2" color="text.secondary" fontWeight={500}>
-                            No products registered in database for category breakdown.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      ['Frame', 'Lens', 'Contact Lens', 'Accessory'].map(cat => {
-                        const catProds = products.filter(p => (p.type || '').toLowerCase().includes(cat.toLowerCase()));
-                        const catRevenue = catProds.reduce((sum, p) => sum + parseFloat(p.price || 0), 0);
-                        return (
-                          <TableRow key={cat}>
-                            <TableCell sx={{ fontWeight: 700 }}>{cat}</TableCell>
-                            <TableCell>{catProds.length} Products</TableCell>
-                            <TableCell sx={{ fontWeight: 700 }}>{formatCurrency(catRevenue)}</TableCell>
-                            <TableCell>{formatCurrency(catRevenue * 0.18)}</TableCell>
-                          </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              )}
-
               {reportCategory === 'workflow' && (
                 <Table size="small">
                   <TableHead sx={{ bgcolor: 'action.hover' }}>
@@ -1838,13 +1743,13 @@ export default function SalesInvoice() {
                       <TableCell sx={{ fontWeight: 700 }}>Total Qty</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Open / Pending</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Service Revenue</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Collected Tax ({getTaxLabel()})</TableCell>
+                      {serviceTotals.tax > 0 && <TableCell sx={{ fontWeight: 700 }}>Collected Tax ({getTaxLabel()})</TableCell>}
                     </TableRow>
                   </TableHead>
                   <TableBody>
                     {serviceData.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={6} align="center" sx={{ py: 6 }}>
+                        <TableCell colSpan={serviceTotals.tax > 0 ? 6 : 5} align="center" sx={{ py: 6 }}>
                           <Typography variant="body2" color="text.secondary" fontWeight={500}>
                             No services billed yet in database.
                           </Typography>
@@ -1864,7 +1769,7 @@ export default function SalesInvoice() {
                               {row.pending}
                             </TableCell>
                             <TableCell sx={{ fontWeight: 700, color: 'primary.main' }}>{formatCurrency(row.revenue)}</TableCell>
-                            <TableCell>{formatCurrency(row.tax)}</TableCell>
+                            {serviceTotals.tax > 0 && <TableCell>{formatCurrency(row.tax)}</TableCell>}
                           </TableRow>
                         ))}
                         <TableRow sx={{ bgcolor: 'action.hover' }}>
@@ -1873,7 +1778,7 @@ export default function SalesInvoice() {
                           <TableCell sx={{ fontWeight: 800 }}>{serviceTotals.qty}</TableCell>
                           <TableCell />
                           <TableCell sx={{ fontWeight: 800, color: 'primary.main' }}>{formatCurrency(serviceTotals.revenue)}</TableCell>
-                          <TableCell sx={{ fontWeight: 800 }}>{formatCurrency(serviceTotals.tax)}</TableCell>
+                          {serviceTotals.tax > 0 && <TableCell sx={{ fontWeight: 800 }}>{formatCurrency(serviceTotals.tax)}</TableCell>}
                         </TableRow>
                       </>
                     )}
@@ -1947,6 +1852,7 @@ export default function SalesInvoice() {
                 </Table>
               )}
             </TableContainer>
+            )}
           </Card>
         );
       })()}
@@ -2026,7 +1932,7 @@ export default function SalesInvoice() {
       </Dialog>
 
       {/* --- CUSTOMER PROFILE DIALOG MODAL (WITH NESTED HISTORY TABS) --- */}
-      <Dialog open={Boolean(selectedCustomer)} onClose={() => setSelectedCustomer(null)} maxWidth="sm" fullWidth>
+      <Dialog open={Boolean(selectedCustomer)} onClose={() => setSelectedCustomer(null)} maxWidth={customerDetailTab === 1 ? 'lg' : 'sm'} fullWidth>
         <DialogTitle sx={{ fontWeight: 700 }}>Patient Profile: {selectedCustomer?.name}</DialogTitle>
         <DialogContent dividers sx={{ p: 0 }}>
           <Tabs value={customerDetailTab} onChange={(e, val) => setCustomerDetailTab(val)} variant="scrollable">
@@ -2045,7 +1951,14 @@ export default function SalesInvoice() {
                 <Typography variant="body2"><strong>Loyalty Points Balance:</strong> {selectedCustomer?.points || 0} Pts</Typography>
               </Stack>
             )}
-            {customerDetailTab === 1 && (
+            {customerDetailTab === 1 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(selectedCustomer?.id || '')) && (
+              // Every prescription on record (orders / bills, manual, eye tests), latest flagged;
+              // view, print again, or add a new one.
+              <Suspense fallback={<Typography variant="body2">Loading…</Typography>}>
+                <PrescriptionHistoryPanel customerId={selectedCustomer.id} mode="profile" />
+              </Suspense>
+            )}
+            {customerDetailTab === 1 && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(selectedCustomer?.id || '')) && (
               <Stack spacing={1}>
                 <Typography variant="subtitle2" fontWeight={700}>Visual Testing Logs</Typography>
                 <Typography variant="body2">Test Date: {selectedCustomer?.date}</Typography>

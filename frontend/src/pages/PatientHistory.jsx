@@ -1565,6 +1565,7 @@ export default function PatientHistory() {
         <DialogContent sx={{ p: { xs: 1, sm: 2 } }}>
           {printingExam && (
             <PrintPrescriptionCard
+              exam={{ ...printingExam, __exam: true }}
               patientData={printingExam.raw_data?.patientData || printingExam.patientData || selectedPatient}
               subjectiveRefraction={printingExam.subjectiveRefraction}
               diagnosis={printingExam.raw_data?.diagnosisData

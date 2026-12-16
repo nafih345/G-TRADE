@@ -22,10 +22,12 @@ def _user_fk(**extra):
 
 class SecuritySettings(models.Model):
     """Singleton (pk=1) security policy. Read it through security.policy.get_settings()."""
-    TIMEOUT_CHOICES = (5, 15, 30, 60, 120)
+    # 300 minutes (5 hours) is the product default since 1.0.4, for the Local and Cloud editions alike.
+    TIMEOUT_CHOICES = (5, 15, 30, 60, 120, 180, 240, 300, 480)
+    DEFAULT_TIMEOUT_MINUTES = 300
     LOCKOUT_CHOICES = (5, 15, 30, 60)
 
-    inactivity_timeout_minutes = models.PositiveSmallIntegerField(default=30)
+    inactivity_timeout_minutes = models.PositiveSmallIntegerField(default=300)
     sensitive_action_reauth = models.BooleanField(default=False)
     login_protection_enabled = models.BooleanField(default=True)
     max_failed_attempts = models.PositiveSmallIntegerField(default=5)
@@ -41,7 +43,7 @@ class SecuritySettings(models.Model):
         verbose_name = 'Security Settings'
         verbose_name_plural = 'Security Settings'
         constraints = [
-            models.CheckConstraint(condition=models.Q(inactivity_timeout_minutes__in=(5, 15, 30, 60, 120)),
+            models.CheckConstraint(condition=models.Q(inactivity_timeout_minutes__in=(5, 15, 30, 60, 120, 180, 240, 300, 480)),
                                    name='security_timeout_choice'),
             models.CheckConstraint(condition=models.Q(max_failed_attempts__gte=3, max_failed_attempts__lte=10),
                                    name='security_max_attempts_range'),

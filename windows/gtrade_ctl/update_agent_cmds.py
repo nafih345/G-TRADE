@@ -20,6 +20,13 @@ def cmd_update_agent(args, sub=None):
     if args.action == 'status':
         return out(ua.status(lay))
     try:
+        # This task runs as SYSTEM every few hours: also move the daily-backup wake timer when the
+        # backup time was changed in the app (the web service cannot edit a SYSTEM task).
+        from . import daily_backup
+        daily_backup.sync_task(lay)
+    except Exception:  # noqa: BLE001 - never let this block an update check
+        pass
+    try:
         return out(ua.Agent(lay).run())
     except ua.AgentError as exc:
         ua.log_event(lay, 'error', code=exc.code, message=str(exc))

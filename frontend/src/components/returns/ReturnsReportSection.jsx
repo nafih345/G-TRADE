@@ -5,6 +5,7 @@ import {
 import { AssignmentReturn as ReturnIcon } from '@mui/icons-material';
 import { apiErrorMessage } from '../../utils/apiError';
 import ReturnDetailDialog from './ReturnDetailDialog';
+import DeleteActionButton from '../common/DeleteActionButton';
 import { RETURN_KINDS, fetchReturnReport, fmtDate, fmtMoney } from './returnsApi';
 
 /**
@@ -19,6 +20,7 @@ export default function ReturnsReportSection({ kind, dateFrom, dateTo, search = 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [view, setView] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -32,7 +34,7 @@ export default function ReturnsReportSection({ kind, dateFrom, dateTo, search = 
     }, 300);
     return () => { alive = false; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, dateFrom, dateTo, search]);
+  }, [kind, dateFrom, dateTo, search, reloadKey]);
 
   const rows = data?.rows || [];
   const s = data?.summary;
@@ -61,8 +63,8 @@ export default function ReturnsReportSection({ kind, dateFrom, dateTo, search = 
           <Table size="small" sx={{ minWidth: 820 }}>
             <TableHead>
               <TableRow>
-                {['Return No.', 'Date', `Original ${cfg.original}`, cfg.party, 'Products (qty)', 'Reason', 'Refund Mode', 'Amount'].map((h) => (
-                  <TableCell key={h} sx={{ fontWeight: 800 }} align={h === 'Amount' ? 'right' : 'left'}>{h}</TableCell>
+                {['Return No.', 'Date', `Original ${cfg.original}`, cfg.party, 'Products (qty)', 'Reason', 'Refund Mode', 'Amount', 'Actions'].map((h) => (
+                  <TableCell key={h} sx={{ fontWeight: 800 }} align={h === 'Amount' ? 'right' : h === 'Actions' ? 'center' : 'left'}>{h}</TableCell>
                 ))}
               </TableRow>
             </TableHead>
@@ -84,12 +86,23 @@ export default function ReturnsReportSection({ kind, dateFrom, dateTo, search = 
                     <TableCell align="right" sx={{ fontWeight: 800, color: 'error.main', textDecoration: cancelled ? 'line-through' : 'none' }}>
                       −{fmtMoney(r.total_amount)}
                     </TableCell>
+                    <TableCell align="center" onClick={(e) => e.stopPropagation()}>
+                      <DeleteActionButton
+                        docType={kind === 'sales' ? 'sales.return' : 'purchase.return'}
+                        id={r.id}
+                        label={cfg.title}
+                        number={r.return_number}
+                        party={r.party?.name}
+                        onDone={() => { setReloadKey((k) => k + 1); window.dispatchEvent(new Event('optical_stock_updated')); }}
+                      />
+                    </TableCell>
                   </TableRow>
                 );
               })}
               <TableRow>
                 <TableCell colSpan={7} sx={{ fontWeight: 900 }}>Total {kind === 'sales' ? 'sales' : 'purchase'} returns ({s?.total_qty || 0} units, excl. cancelled)</TableCell>
                 <TableCell align="right" sx={{ fontWeight: 900, color: 'error.main' }}>−{fmtMoney(s?.total_amount)}</TableCell>
+                <TableCell />
               </TableRow>
             </TableBody>
           </Table>

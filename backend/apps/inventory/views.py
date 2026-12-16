@@ -1,9 +1,12 @@
 from rest_framework import viewsets, permissions
+from rest_framework.decorators import action
+from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.serializers import ModelSerializer
 from .models import StockLedger, StockAdjustment, WarehouseTransfer
 from .stock_utils import adjust_branch_stock
 from apps.common.branch_mixins import BranchScopedViewSetMixin
+from apps.deletions.mixins import ManagedDeleteMixin
 
 class StockLedgerSerializer(ModelSerializer):
     class Meta:
@@ -31,7 +34,37 @@ class StockLedgerViewSet(BranchScopedViewSetMixin, viewsets.ReadOnlyModelViewSet
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
 
-class StockAdjustmentViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+    @action(detail=False, methods=['get'], url_path='movement-report')
+    def movement_report(self, request):
+        """Reports → Stock Movement / Daily Usage / Damaged Items: ?date_from=&date_to=, unpaged,
+        built from the branch's own ledger rows (see movement_report.py)."""
+        from apps.company.cost_visibility import request_can_view_cost
+        from .movement_report import build_movement_report
+
+        from apps.common.branch_mixins import get_active_branch
+
+        ledger = self.get_queryset()   # branch-scoped by the mixin
+        adjustments = StockAdjustment.objects.all()
+        if getattr(request, 'multi_branch_enabled', False):
+            adjustments = self._branch_scoped_queryset(adjustments, get_active_branch(request))
+        return Response(build_movement_report(
+            ledger, adjustments, request.query_params,
+            show_cost=request_can_view_cost(request)))
+
+    @action(detail=False, methods=['get'], url_path='stock-statement')
+    def stock_statement(self, request):
+        """Reports → Stock Statement: ?date_from=&date_to=&group_by=product|warehouse&search=&supplier=&entry=
+        — opening stock, purchases, sales, returns, adjustments, transfers, available and value per
+        product (or product × warehouse), from the branch's ledger rows (see stock_statement.py)."""
+        from apps.common.branch_mixins import get_active_branch
+        from apps.company.cost_visibility import request_can_view_cost
+        from .stock_statement import build_stock_statement
+        branch = get_active_branch(request) if getattr(request, 'multi_branch_enabled', False) else None
+        return Response(build_stock_statement(self.get_queryset(), request.query_params,
+                                              show_cost=request_can_view_cost(request), branch=branch))
+
+class StockAdjustmentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+    delete_policy = 'inventory.adjustment'  # DELETE goes through Delete Management (apps.deletions)
     queryset = StockAdjustment.objects.all()
     serializer_class = StockAdjustmentSerializer
     authentication_classes = []
@@ -66,10 +99,11 @@ class StockAdjustmentViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
             },
         )
 
-class WarehouseTransferViewSet(viewsets.ModelViewSet):
+class WarehouseTransferViewSet(ManagedDeleteMixin, viewsets.ModelViewSet):
     """Branch rule (P1 / N4), same as company stock transfers: visible when either warehouse is in
     one of the caller's branches; creating, changing or deleting needs the sending warehouse's
     branch, before and after the change."""
+    delete_policy = 'inventory.transfer'  # DELETE goes through Delete Management (apps.deletions)
     queryset = WarehouseTransfer.objects.all()
     serializer_class = WarehouseTransferSerializer
     authentication_classes = []

@@ -277,19 +277,42 @@ class PurchaseKind(SalesKind):
         return PurchaseInvoice.objects.exclude(status__in=INACTIVE_DOC_STATUSES)
 
     @classmethod
-    def search_originals(cls, term, request=None):
+    def search_originals(cls, term, request=None, party=None):
+        """The supplier's (party = supplier id) or anyone's live Purchase Entries matching term,
+        newest first, each with what is still owed on it and how many units can still go back."""
+        from apps.financial.supplier_credits import bill_dues
         qs = cls.live_originals() if request is None else scope_to_permitted(request, cls.live_originals())
+        if party:
+            qs = qs.filter(supplier_id=party)
         if term:
             qs = qs.filter(Q(invoice_number__icontains=term) | Q(supplier_invoice_number__icontains=term)
                            | Q(supplier__name__icontains=term))
-        rows = qs.select_related('supplier').order_by('-purchase_date', '-created_at')[:30]
-        return [{
-            'id': str(p.pk), 'number': p.invoice_number, 'date': p.purchase_date.isoformat() if p.purchase_date else None,
-            'supplier_invoice_number': p.supplier_invoice_number or '',
-            'party_name': p.supplier.name if p.supplier_id else '', 'party_id': str(p.supplier_id) if p.supplier_id else None,
-            'party_phone': (p.supplier.phone if p.supplier_id else '') or '',
-            'total': str(money(p.grand_total)),
-        } for p in rows]
+        rows = list(qs.select_related('supplier', 'bank_account').order_by('-purchase_date', '-created_at')[:50 if party else 30])
+        dues = bill_dues([p for p in rows if p.status not in ('DRAFT', 'CANCELLED')])
+        units = {}
+        if rows:
+            _, OriginalItem = cls.original_models()
+            items = list(OriginalItem.objects.filter(purchase_invoice__in=rows, product__isnull=False)
+                         .values('id', 'purchase_invoice_id', 'quantity', 'free_quantity'))
+            done = returned_qty_by_original_item(cls, [i['id'] for i in items])
+            for i in items:
+                left = int((i['quantity'] or 0) + (i['free_quantity'] or 0)) - done.get(i['id'], 0)
+                units[i['purchase_invoice_id']] = units.get(i['purchase_invoice_id'], 0) + max(left, 0)
+        out = []
+        for p in rows:
+            d = dues.get(p.pk)
+            out.append({
+                'id': str(p.pk), 'number': p.invoice_number, 'date': p.purchase_date.isoformat() if p.purchase_date else None,
+                'supplier_invoice_number': p.supplier_invoice_number or '',
+                'party_name': p.supplier.name if p.supplier_id else '', 'party_id': str(p.supplier_id) if p.supplier_id else None,
+                'party_phone': (p.supplier.phone if p.supplier_id else '') or '',
+                'total': str(money(p.grand_total)),
+                'purchase_type': (p.purchase_type or '').upper(),
+                'due': str(d['due']) if d else '0.00',
+                'returned_value': str(d['returned']) if d else '0.00',
+                'returnable_units': units.get(p.pk, 0),
+            })
+        return out
 
     @staticmethod
     def original_number(doc):
@@ -346,6 +369,9 @@ class PurchaseKind(SalesKind):
             supplier = Supplier.all_objects.filter(pk=sup_id).first() if _is_uuid(sup_id) else None
         if supplier is None:
             errors.append('Choose the supplier the goods are going back to.')
+        elif original is not None and sup_id and str(sup_id) != str(original.supplier_id or ''):
+            errors.append(f"{original.invoice_number} is a bill of {supplier.name}, not of the supplier chosen. "
+                          "Pick that supplier's bill.")
         return {'supplier': supplier,
                 'supplier_invoice_number': (original.supplier_invoice_number or '') if original is not None
                 else str(data.get('supplier_invoice_number') or '').strip()[:100]}
@@ -698,6 +724,13 @@ def cancel_return(kind, pk, *, reason, request):
     ret.cancelled_at = timezone.now()
     ret.cancelled_by = actor_from_request(request)[:150]
     ret.save(update_fields=['status', 'cancel_reason', 'cancelled_at', 'cancelled_by', 'updated_at'])
+    if kind is PurchaseKind and ret.supplier_id:
+        from apps.financial.services import AccountingError
+        from apps.financial.supplier_credits import check_supplier_credits
+        try:
+            check_supplier_credits(ret.supplier, f"Cancelling {ret.return_number}")
+        except AccountingError as exc:
+            raise ReturnError({'detail': str(exc)})
     _move_stock(kind, ret, list(ret.items.select_related('product')), sign=-1)
     kind.after_save(ret, -1)
     return ret
@@ -872,7 +905,11 @@ class _ReturnViewSet(BranchScopedViewSetMixin, mixins.ListModelMixin, mixins.Ret
 
     @action(detail=False, methods=['get'], url_path='source-documents')
     def source_documents(self, request):
-        return Response(self.kind.search_originals((request.query_params.get('search') or '').strip(), request))
+        term = (request.query_params.get('search') or '').strip()
+        party = (request.query_params.get('party') or '').strip()
+        if self.kind is PurchaseKind:
+            return Response(self.kind.search_originals(term, request, party=party if _is_uuid(party) else None))
+        return Response(self.kind.search_originals(term, request))
 
     @action(detail=False, methods=['get'])
     def returnable(self, request):

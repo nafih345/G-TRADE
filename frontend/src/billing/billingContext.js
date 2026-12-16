@@ -3,11 +3,12 @@
 // only the offline fallback.
 // printBill.js reads this so any module can print without each one wiring up its own
 // fetch; the designer screens refresh it after edits.
+import { clinicalFallbackTemplate } from './clinicalPresets.js';
 import {
   fetchTemplates, fetchAssignments, fetchBillingSettings,
 } from './billingApi';
 import { PRESET_TEMPLATES, presetForDocType } from './templatePresets';
-import { canonicalDocType, compatibleDocTypes } from './billFields.js';
+import { canonicalDocType, compatibleDocTypes, CLINICAL_FAMILY } from './billFields.js';
 import { isThermalTemplate } from './renderBillHtml';
 import { fetchStoreProfile, companyFromProfile, STORE_PROFILE_EVENT } from '../utils/storeProfile';
 import { getCurrencySymbol, BUSINESS_PREFS_EVENT } from '../utils/localeFormat.js';
@@ -125,6 +126,8 @@ export function resolveTemplate(documentType, ctx = cache) {
       || templates.find((x) => canPrint(x, type));
     if (def) return def;
   }
+  // Eye Test / Rx prints need a layout with the examination section; classic presets have none.
+  if (CLINICAL_FAMILY.includes(type)) return clinicalFallbackTemplate(type);
   return presetForDocType(type);
 }
 

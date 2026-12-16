@@ -2,7 +2,13 @@
 export const PRESET_DOC = {
   'wholesale-a4': 'WHOLESALE_BILL', 'job-slip-a5': 'ORDER_BILL', 'quotation-a4': 'QUOTATION', 'purchase-a4': 'PURCHASE_BILL',
   'receipt-a5': 'PAYMENT_RECEIPT', 'sales-return-a4': 'SALES_RETURN', 'purchase-return-a4': 'PURCHASE_RETURN',
+  'lens-order-a5': 'LENS_ORDER', 'order-rx-a4': 'ORDER_RX',
+  'prescription-a5': 'PRESCRIPTION', 'prescription-a4': 'PRESCRIPTION', 'prescription-80': 'PRESCRIPTION',
+  'eye-test-report-a4': 'EYE_TEST_REPORT', 'eye-test-report-a5': 'EYE_TEST_REPORT', 'eye-test-report-a4l': 'EYE_TEST_REPORT',
+  'clinical-exam-a4': 'CLINICAL_EXAM', 'eye-test-rx-a4': 'EYE_TEST_RX', 'eye-test-rx-a5l': 'EYE_TEST_RX',
 };
+const OPTICAL = ['lens-order-a5', 'order-rx-a4', 'prescription-a5', 'prescription-a4', 'prescription-80',
+  'eye-test-report-a4', 'eye-test-report-a5', 'eye-test-report-a4l', 'clinical-exam-a4', 'eye-test-rx-a4', 'eye-test-rx-a5l'];
 const ITEMS = ['SALES_INVOICE', 'WHOLESALE_BILL', 'ORDER_BILL', 'QUOTATION', 'PURCHASE_BILL', 'SALES_RETURN', 'PURCHASE_RETURN'];
 const SALES = ['SALES_INVOICE', 'WHOLESALE_BILL', 'ORDER_BILL'];
 
@@ -37,4 +43,7 @@ export const SCENARIOS = [
   { id: 'large-multipage', legacy: true, docTypes: ITEMS, build: (s, t) => s(t, { itemCount: 80, longNames: true }) },
   { id: 'job-slip-rx', presets: ['job-slip-a5'], build: (s) => s('ORDER_BILL', { itemCount: 3 }) },
   { id: 'receipt', docTypes: ['PAYMENT_RECEIPT'], build: (s) => s('PAYMENT_RECEIPT') },
+  // Optical order / prescription prints: the full Rx box above the lines (none on a prescription).
+  { id: 'optical-rx', presets: OPTICAL, build: (s, t) => s(t, { itemCount: 3 }) },
+  { id: 'optical-rx-long', presets: OPTICAL, build: (s, t) => longParty(s(t, { itemCount: 14, longNames: true })) },
 ];

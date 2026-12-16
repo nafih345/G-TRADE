@@ -9,7 +9,7 @@ import {
 } from '@mui/icons-material';
 import { PanelCard, SettingRow, GREEN, TONES, outlineButtonSx } from './securityUi';
 import TwoFactorSetupDialog from './TwoFactorSetupDialog';
-import { TIMEOUT_OPTIONS, LOCKOUT_OPTIONS } from '../../../utils/securityFormat';
+import { TIMEOUT_OPTIONS, LOCKOUT_OPTIONS, DEFAULT_TIMEOUT_MINUTES, formatTimeout } from '../../../utils/securityFormat';
 import { formatDate, formatTime } from '../../../utils/localeFormat';
 
 const switchSx = {
@@ -71,7 +71,7 @@ export default function SessionSecurityCard({ form, saved, server, errors, dirty
               inputProps={{ 'aria-labelledby': 'sec-timeout-label' }}
               onChange={(e) => set('inactivity_timeout_minutes')(Number(e.target.value))}
             >
-              {TIMEOUT_OPTIONS.map((m) => <MenuItem key={m} value={m}>{m} minutes</MenuItem>)}
+              {TIMEOUT_OPTIONS.map((m) => <MenuItem key={m} value={m}>{formatTimeout(m)}{m === DEFAULT_TIMEOUT_MINUTES ? ' (recommended)' : ''}</MenuItem>)}
             </Select>
           </FormControl>
         )}

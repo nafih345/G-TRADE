@@ -334,7 +334,11 @@ class ProductViewSet(EditApprovalMixin, viewsets.ModelViewSet):
                 Q(name__icontains=search) | Q(sku__icontains=search) |
                 Q(barcode__icontains=search) | Q(brand_name__icontains=search) |
                 Q(category_name__icontains=search) | Q(supplier_name__icontains=search) |
-                Q(secondary_barcode__icontains=search) | Q(extra_barcodes__code__icontains=search)
+                Q(secondary_barcode__icontains=search) | Q(extra_barcodes__code__icontains=search) |
+                # Lens specifications (Product Master → Lens mode), so a lens is found by its
+                # design / index / coating as well as its name. Stock never filters the search.
+                Q(extra_data__lens_design__icontains=search) | Q(extra_data__refractive_index__icontains=search) |
+                Q(extra_data__coating__icontains=search) | Q(extra_data__model_no__icontains=search)
             ).distinct()
         has_barcode = self.request.query_params.get('has_barcode')
         if has_barcode is not None:

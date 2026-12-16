@@ -38,10 +38,15 @@ import ExcelImportManager from '../components/admin/import/ExcelImportManager';
 import BarcodePrintingManager from '../components/admin/BarcodePrintingManager';
 import ServiceMasterDialog from '../components/sales/ServiceMasterDialog';
 import StaffUsersManager from '../components/admin/StaffUsersManager';
+import ProfessionalMaster from '../components/admin/ProfessionalMaster';
 import EditPermissionsManager from '../components/admin/EditPermissionsManager';
+import DeleteManagementAdmin from '../components/admin/DeleteManagementAdmin';
+import { DeleteSweep as DeleteSweepIcon, Visibility as EyeTestMasterIcon } from '@mui/icons-material';
+import { EyeTestMasterList } from '../components/optical/EyeTestMasterManager';
 import SecurityAuditPanel from '../components/settings/security/SecurityAuditPanel';
 import { fetchPendingEditCount } from '../utils/editPermissions';
 import { currencyPrefix, formatCurrency, getCurrencySymbol, getTaxRegLabel } from '../utils/localeFormat.js';
+import { mapServiceRecord, serviceTaxLabel } from '../utils/billMath.js';
 
 export default function Administration() {
   const location = useLocation();
@@ -54,10 +59,12 @@ export default function Administration() {
     if (pathname.includes('/admin/barcode-settings')) return 'barcode-settings';
     if (pathname.includes('/admin/doctors')) return 'doctors';
     if (pathname.includes('/admin/service-master')) return 'service-master';
+    if (pathname.includes('/admin/eye-test-master')) return 'eye-test-master';
     if (pathname.includes('/admin/branches')) return 'branches';
     if (pathname.includes('/admin/roles')) return 'roles';
     if (pathname.includes('/admin/permissions')) return 'permissions';
     if (pathname.includes('/admin/edit-requests')) return 'edit-requests';
+    if (pathname.includes('/admin/delete-management')) return 'delete-management';
     if (pathname.includes('/admin/audit')) return 'audit';
     return 'users';
   };
@@ -83,25 +90,21 @@ export default function Administration() {
     if (newValue === 'users') navigate('/admin/users');
     if (newValue === 'doctors') navigate('/admin/doctors');
     if (newValue === 'service-master') navigate('/admin/service-master');
+    if (newValue === 'eye-test-master') navigate('/admin/eye-test-master');
     if (newValue === 'branches') navigate('/admin/branches');
     if (newValue === 'excel-import') navigate('/admin/excel-import');
     if (newValue === 'barcode-settings') navigate('/admin/barcode-settings');
     if (newValue === 'roles') navigate('/admin/roles');
     if (newValue === 'permissions') navigate('/admin/permissions');
     if (newValue === 'edit-requests') navigate('/admin/edit-requests');
+    if (newValue === 'delete-management') navigate('/admin/delete-management');
     if (newValue === 'audit') navigate('/admin/audit');
   };
 
   // State
-  // Doctor / Optometrist Master Database State
-  const [doctors, setDoctors] = useState(() => {
-    try {
-      const saved = localStorage.getItem('optical_doctors_db');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  // Doctor & Optometrist Master lives on the server (components/admin/ProfessionalMaster.jsx);
+  // the header button asks it to open its Register dialog.
+  const [registerProfessionalRequest, setRegisterProfessionalRequest] = useState(0);
 
   // Helper to sanitize dummy data from local storage
   const sanitizeBranch = (b) => ({
@@ -179,17 +182,11 @@ export default function Administration() {
   const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
   const [editingService, setEditingService] = useState(null);
 
-  const mapApiService = (s) => ({
-    id: s.id,
-    code: s.service_code || '—',
-    name: s.name || '—',
-    description: s.description || '',
-    price: parseFloat(s.default_price || 0),
-    defaultPrice: parseFloat(s.default_price || 0),
-    taxRate: parseFloat(s.tax_percentage || 0),
-    taxPercentage: parseFloat(s.tax_percentage || 0),
-    isActive: s.is_active !== false
-  });
+  // Tax per service: OFF (0%) unless switched on in the Service Master (see utils/billMath.js).
+  const mapApiService = (s) => {
+    const rec = mapServiceRecord(s);
+    return { ...rec, id: s.id, code: rec.code || '—', name: rec.name || '—', defaultPrice: rec.price };
+  };
 
   const refetchServices = async () => {
     try {
@@ -232,21 +229,7 @@ export default function Administration() {
 
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [addDoctorOpen, setAddDoctorOpen] = useState(false);
   const [addBranchOpen, setAddBranchOpen] = useState(false);
-
-  // Form Inputs for Adding Doctor
-  const [doctorInput, setDoctorInput] = useState({
-    id: `DOC-${Math.floor(100 + Math.random() * 900)}`,
-    name: '',
-    qualification: 'B.Optom, M.Optom',
-    licenseNo: '',
-    phone: '',
-    email: '',
-    branch: 'Main Branch',
-    consultationFee: '500',
-    status: 'Active'
-  });
 
   // Form Inputs for Adding Branch
   const emptyBranchInput = () => ({
@@ -270,14 +253,6 @@ export default function Administration() {
   const [accessInput, setAccessInput] = useState({ username: '', access_all_branches: false, branches: [], default_branch: '' });
 
 
-  // Save doctors to localStorage & broadcast event
-  useEffect(() => {
-    try {
-      localStorage.setItem('optical_doctors_db', JSON.stringify(doctors));
-      window.dispatchEvent(new Event('optical_doctors_updated'));
-    } catch (e) {}
-  }, [doctors]);
-
   // Save branches to localStorage & broadcast event so Header Branch selector updates live
   useEffect(() => {
     try {
@@ -285,47 +260,6 @@ export default function Administration() {
       window.dispatchEvent(new Event('optical_branches_updated'));
     } catch (e) {}
   }, [branches]);
-
-  // Handler to Save New Doctor
-  const handleSaveDoctor = async () => {
-    if (!doctorInput.name) {
-      alert("Please enter Doctor / Optometrist Name.");
-      return;
-    }
-
-    const docNameClean = doctorInput.name.trim();
-    const formattedName = docNameClean.startsWith('Dr.') || docNameClean.startsWith('Dr ') ? docNameClean : `Dr. ${docNameClean}`;
-
-    const newDocObj = {
-      id: doctorInput.id || `DOC-${Math.floor(100 + Math.random() * 900)}`,
-      name: formattedName,
-      qualification: doctorInput.qualification || 'Optometrist',
-      licenseNo: doctorInput.licenseNo || 'N/A',
-      phone: doctorInput.phone || 'N/A',
-      email: doctorInput.email || 'N/A',
-      branch: doctorInput.branch || 'Main Branch',
-      consultationFee: doctorInput.consultationFee || '500',
-      status: doctorInput.status || 'Active'
-    };
-
-    const updatedDoctors = [newDocObj, ...doctors];
-    setDoctors(updatedDoctors);
-
-    setAddDoctorOpen(false);
-    setDoctorInput({
-      id: `DOC-${Math.floor(100 + Math.random() * 900)}`,
-      name: '',
-      qualification: 'B.Optom, M.Optom',
-      licenseNo: '',
-      phone: '',
-      email: '',
-      branch: 'Main Branch',
-      consultationFee: '500',
-      status: 'Active'
-    });
-
-    alert(`Doctor '${formattedName}' successfully registered in system database!`);
-  };
 
   // Handler to Save New Branch — backend is the source of truth
   const handleSaveBranch = async () => {
@@ -447,7 +381,7 @@ export default function Administration() {
               variant="contained" 
               color="success"
               startIcon={<DoctorIcon />} 
-              onClick={() => setAddDoctorOpen(true)} 
+              onClick={() => setRegisterProfessionalRequest((n) => n + 1)} 
               sx={{ fontWeight: 700, px: 3 }}
             >
               + Register New Doctor / Optometrist
@@ -483,6 +417,7 @@ export default function Administration() {
           <Tab value="users" label="User Accounts Directory" icon={<UsersIcon />} iconPosition="start" sx={{ fontWeight: 700 }} />
           <Tab value="doctors" label="Doctors & Optometrists Master" icon={<DoctorIcon />} iconPosition="start" sx={{ fontWeight: 700, color: '#0284c7' }} />
           <Tab value="service-master" label="Service Master" icon={<ServiceIcon />} iconPosition="start" sx={{ fontWeight: 700, color: '#7c3aed' }} />
+          <Tab value="eye-test-master" label="Eye Test Master" icon={<EyeTestMasterIcon />} iconPosition="start" sx={{ fontWeight: 700, color: '#0369a1' }} />
           <Tab value="branches" label="Branch Management (Add Branch)" icon={<BranchIcon />} iconPosition="start" sx={{ fontWeight: 700, color: '#16a34a' }} />
           <Tab value="excel-import" label="Excel Import Management" icon={<ImportIcon />} iconPosition="start" sx={{ fontWeight: 700, color: '#2563eb' }} />
           <Tab value="barcode-settings" label="Barcode Settings" icon={<BarcodeIcon />} iconPosition="start" sx={{ fontWeight: 700, color: '#7c3aed' }} />
@@ -491,6 +426,8 @@ export default function Administration() {
           <Tab value="edit-requests" iconPosition="start" sx={{ fontWeight: 700, color: '#b45309' }}
             icon={<Badge color="error" badgeContent={pendingEditCount} max={99}><EditRequestIcon /></Badge>}
             label="Edit Permissions & Requests" />
+          <Tab value="delete-management" iconPosition="start" sx={{ fontWeight: 700, color: '#b91c1c' }}
+            icon={<DeleteSweepIcon />} label="Delete Management" />
           <Tab value="audit" label="Security Audit Logs" icon={<AuditIcon />} iconPosition="start" sx={{ fontWeight: 700 }} />
         </Tabs>
       </Card>
@@ -500,92 +437,15 @@ export default function Administration() {
 
       {activeTab === 'edit-requests' && <EditPermissionsManager onPendingCountChange={setPendingEditCount} />}
 
+      {activeTab === 'delete-management' && <DeleteManagementAdmin />}
+
+      {/* EYE TEST MASTER TAB — Test Types + prices offered on the Eye Test screen */}
+      {activeTab === 'eye-test-master' && <EyeTestMasterList />}
+
       {/* 2. DOCTORS & OPTOMETRISTS MASTER TAB */}
-      {activeTab === 'doctors' && (() => {
-        const filteredDocs = doctors.filter(d => {
-          const query = searchQuery.toLowerCase();
-          return (d.name && d.name.toLowerCase().includes(query)) ||
-                 (d.qualification && d.qualification.toLowerCase().includes(query)) ||
-                 (d.branch && d.branch.toLowerCase().includes(query));
-        });
-
-        return (
-          <Stack spacing={3}>
-            <Grid container spacing={2}>
-              <Grid item xs={12} sm={4}>
-                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderLeft: '4px solid #0284c7' }}>
-                  <Typography variant="caption" color="text.secondary" fontWeight={800}>REGISTERED OPTOMETRISTS</Typography>
-                  <Typography variant="h4" fontWeight={850} color="#0284c7">{doctors.length}</Typography>
-                </Paper>
-              </Grid>
-              <Grid item xs={12} sm={4}>
-                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderLeft: '4px solid #10b981' }}>
-                  <Typography variant="caption" color="text.secondary" fontWeight={800}>ACTIVE IN CLINIC</Typography>
-                  <Typography variant="h4" fontWeight={850} color="success.main">
-                    {doctors.filter(d => d.status === 'Active').length}
-                  </Typography>
-                </Paper>
-              </Grid>
-              <Grid item xs={12} sm={4}>
-                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderLeft: '4px solid #8b5cf6' }}>
-                  <Typography variant="caption" color="text.secondary" fontWeight={800}>PRIMARY BRANCH</Typography>
-                  <Typography variant="h4" fontWeight={850} sx={{ color: '#7c3aed' }}>{(branches.find(b => b.isDefault) || branches[0] || {}).name || '—'}</Typography>
-                </Paper>
-              </Grid>
-            </Grid>
-
-            <TextField 
-              placeholder="Search doctor by name, qualification, or branch..." 
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              size="small"
-              sx={{ maxWidth: 400, bgcolor: '#fff', borderRadius: 2 }}
-              InputProps={{ startAdornment: <SearchIcon sx={{ color: 'text.secondary', mr: 1 }} /> }}
-            />
-
-            <Card sx={{ borderRadius: 3 }}>
-              <TableContainer>
-                <Table size="small">
-                  <TableHead sx={{ backgroundColor: '#0f172a' }}>
-                    <TableRow>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Doctor ID</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Doctor Name</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Qualification</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>License No</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Branch</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Fee ({getCurrencySymbol()})</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Status</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {filteredDocs.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={7} align="center" sx={{ py: 6 }}>
-                          <Typography variant="body2" color="text.secondary" fontWeight={600}>
-                            No doctors registered in database yet. Click '+ Register New Doctor' above.
-                          </Typography>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      filteredDocs.map(d => (
-                        <TableRow key={d.id} hover>
-                          <TableCell sx={{ fontWeight: 800, color: 'primary.main' }}>{d.id}</TableCell>
-                          <TableCell sx={{ fontWeight: 800, color: '#0284c7' }}>{d.name}</TableCell>
-                          <TableCell>{d.qualification}</TableCell>
-                          <TableCell>{d.licenseNo}</TableCell>
-                          <TableCell>{d.branch}</TableCell>
-                          <TableCell sx={{ fontWeight: 800 }}>{currencyPrefix()}{d.consultationFee}</TableCell>
-                          <TableCell><Chip label={d.status} color="success" size="small" sx={{ fontWeight: 700 }} /></TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </Card>
-          </Stack>
-        );
-      })()}
+      {activeTab === 'doctors' && (
+        <ProfessionalMaster branches={branches} registerRequest={registerProfessionalRequest} />
+      )}
 
       {/* 🔧 SERVICE MASTER TAB */}
       {activeTab === 'service-master' && (() => {
@@ -636,7 +496,7 @@ export default function Administration() {
                       <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Service Name</TableCell>
                       <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Description</TableCell>
                       <TableCell sx={{ color: '#fff', fontWeight: 800 }} align="right">Default Price ({getCurrencySymbol()})</TableCell>
-                      <TableCell sx={{ color: '#fff', fontWeight: 800 }} align="right">Tax %</TableCell>
+                      <TableCell sx={{ color: '#fff', fontWeight: 800 }} align="right">Tax</TableCell>
                       <TableCell sx={{ color: '#fff', fontWeight: 800 }}>Status</TableCell>
                       <TableCell sx={{ color: '#fff', fontWeight: 800 }} align="right">Actions</TableCell>
                     </TableRow>
@@ -656,7 +516,7 @@ export default function Administration() {
                         <TableCell sx={{ fontWeight: 800 }}>{s.name}</TableCell>
                         <TableCell sx={{ maxWidth: 280, fontSize: '0.82rem' }}>{s.description || '—'}</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 800 }}>{formatCurrency(s.defaultPrice)}</TableCell>
-                        <TableCell align="right" sx={{ fontWeight: 700 }}>{s.taxPercentage}%</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, color: s.taxApplicable ? '#b45309' : 'text.secondary' }}>{serviceTaxLabel(s)}</TableCell>
                         <TableCell>
                           {/* ON = service is offered in New Sale → 🔧 Services; OFF hides it there. */}
                           <FormControlLabel
@@ -1101,43 +961,6 @@ export default function Administration() {
           <Button onClick={() => setAssignAccessOpen(false)}>Cancel</Button>
           <Button variant="contained" onClick={handleSaveAccess} sx={{ bgcolor: '#16a34a', '&:hover': { bgcolor: '#15803d' }, fontWeight: 800, px: 4 }}>
             Save Access
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* --- DIALOG: REGISTER NEW DOCTOR --- */}
-      <Dialog open={addDoctorOpen} onClose={() => setAddDoctorOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 4 } }}>
-        <DialogTitle sx={{ fontWeight: 800, bgcolor: '#0f172a', color: '#fff' }}>
-          Register New Doctor / Optometrist Master Record
-        </DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            <TextField fullWidth label="Doctor ID" size="small" value={doctorInput.id} disabled />
-            <TextField fullWidth label="Doctor / Optometrist Name *" size="small" value={doctorInput.name} onChange={(e) => setDoctorInput({ ...doctorInput, name: e.target.value })} placeholder="e.g. Dr. Rajesh Kumar" />
-            <Grid container spacing={2}>
-              <Grid item xs={6}><TextField fullWidth label="Qualification" size="small" value={doctorInput.qualification} onChange={(e) => setDoctorInput({ ...doctorInput, qualification: e.target.value })} /></Grid>
-              <Grid item xs={6}><TextField fullWidth label="Medical Registration No" size="small" value={doctorInput.licenseNo} onChange={(e) => setDoctorInput({ ...doctorInput, licenseNo: e.target.value })} /></Grid>
-            </Grid>
-            <Grid container spacing={2}>
-              <Grid item xs={6}><TextField fullWidth label="Phone Number" size="small" value={doctorInput.phone} onChange={(e) => setDoctorInput({ ...doctorInput, phone: e.target.value })} /></Grid>
-              <Grid item xs={6}><TextField fullWidth label="Email Address" size="small" value={doctorInput.email} onChange={(e) => setDoctorInput({ ...doctorInput, email: e.target.value })} /></Grid>
-            </Grid>
-            <Grid container spacing={2}>
-              <Grid item xs={6}>
-                <TextField select fullWidth label="Primary Clinic Branch" size="small" value={doctorInput.branch} onChange={(e) => setDoctorInput({ ...doctorInput, branch: e.target.value })}>
-                  {branches.map(b => (
-                    <MenuItem key={b.id} value={b.name}>{b.name}</MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-              <Grid item xs={6}><TextField fullWidth label={`Consultation Fee (${getCurrencySymbol()})`} size="small" value={doctorInput.consultationFee} onChange={(e) => setDoctorInput({ ...doctorInput, consultationFee: e.target.value })} /></Grid>
-            </Grid>
-          </Stack>
-        </DialogContent>
-        <DialogActions sx={{ p: 2, justifyContent: 'space-between' }}>
-          <Button onClick={() => setAddDoctorOpen(false)}>Cancel</Button>
-          <Button variant="contained" color="success" onClick={handleSaveDoctor} sx={{ fontWeight: 700, px: 3 }}>
-            Register Doctor
           </Button>
         </DialogActions>
       </Dialog>

@@ -1,10 +1,10 @@
-// Licences & Plans (/superadmin/licences) — the cloud Vendor Super Admin's licence dashboard. The
-// Windows edition's Local Super Admin manages customer licences inside Client Management instead
-// (TenantManagement → Customers & Subscriptions / Plans / Licence audit reuse PlansTab and AuditTab). Tabs:
-//   Licences — every client licence (Windows Local + Cloud): masked key with Copy, dates, status,
-//              activation and installation binding; a row opens its details and actions.
-//   Plans    — monthly / yearly / lifetime plans: create, edit, activate, deactivate.
-//   Audit    — every licence, plan and client action.
+// Windows Local Subscriptions (/superadmin/licences) — the cloud Vendor Super Admin's console for
+// customers who run G OPTICALS on their own PC. The Windows edition's Local Super Admin manages its
+// customers inside Client Management instead (TenantManagement reuses PlansTab and AuditTab). Tabs:
+//   Dashboard      counts, revenue, pending payments / requests, expiring and in-grace subscriptions
+//   Subscriptions  every licence (Windows Local + Cloud) with filters; "Create subscription" wizard
+//   Clients        Windows Local clients with payments, installations and history
+//   Installation Requests, License Plans, Payments, Drafts, Reminders, Audit, Settings
 import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { useLocation } from 'react-router-dom';
@@ -19,16 +19,26 @@ import { apiErrorMessage } from '../utils/apiError';
 import { notify } from '../utils/notify';
 import { copy, fmtDate, fmtDateTime, isReauth } from '../components/superadmin/clientApi';
 import {
-  ACTIVATION_STATUS, CYCLE_LABEL, EDITION_LABEL, LICENCE_STATUS, LIC_API, LIMITS, bindingText, daysLeftText,
+  ACTIVATION_STATUS, CYCLE_LABEL, EDITION_LABEL, LICENCE_STATUS, LIC_API, LIMITS, PAYMENT_STATUS, bindingText, daysLeftText,
   durationText, limitText, priceText,
 } from '../components/superadmin/licensing/licenceApi';
 import PlanDialog from '../components/superadmin/licensing/PlanDialog';
-import NewLicenceDialog from '../components/superadmin/licensing/NewLicenceDialog';
 import LicenceDetailDialog from '../components/superadmin/licensing/LicenceDetailDialog';
+import SubscriptionWizard from '../components/superadmin/licensing/SubscriptionWizard';
+import CustomerClientsPanel from '../components/superadmin/licensing/CustomerClientsPanel';
+import { PaymentStatusChip } from '../components/superadmin/licensing/SubscriptionParts';
+import {
+  DashboardTab, DraftsTab, InstallationRequestsTab, PaymentsTab, RemindersTab, SettingsTab,
+} from '../components/superadmin/licensing/SubscriptionTabs';
 
-const TABS = ['licences', 'plans', 'audit'];
+const TABS = [
+  ['dashboard', 'Dashboard'], ['subscriptions', 'Subscriptions'], ['clients', 'Clients'], ['requests', 'Installation requests'],
+  ['plans', 'License plans'], ['payments', 'Payments'], ['drafts', 'Drafts'], ['reminders', 'Reminders'], ['audit', 'Audit'],
+  ['settings', 'Settings'],
+];
+const TAB_ALIASES = { licences: 'subscriptions' };
 
-function LicencesTab({ catalog, plans }) {
+function LicencesTab({ catalog, plans, filters = {}, onCreate, refreshSignal }) {
   const [rows, setRows] = useState([]);
   const [count, setCount] = useState(0);
   const [byStatus, setByStatus] = useState({});
@@ -36,27 +46,33 @@ function LicencesTab({ catalog, plans }) {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState('');
-  const [edition, setEdition] = useState('');
+  const [status, setStatus] = useState(filters.status || '');
+  const [edition, setEdition] = useState(filters.edition || '');
+  const [tier, setTier] = useState(filters.tier || '');
+  const [cycle, setCycle] = useState(filters.cycle || '');
+  const [payment, setPayment] = useState(filters.payment_status || '');
+  const [trial, setTrial] = useState(filters.trial || '');
+  const [activation, setActivation] = useState(filters.activation || '');
   const [page, setPage] = useState(0);
   const [size, setSize] = useState(25);
   const [openId, setOpenId] = useState(null);
-  const [creating, setCreating] = useState(false);
 
   useEffect(() => { const t = setTimeout(() => { setQuery(search.trim()); setPage(0); }, 300); return () => clearTimeout(t); }, [search]);
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const { data } = await axios.get(`${LIC_API}licences/`, { params: { page: page + 1, page_size: size, search: query || undefined,
-        status: status || undefined, edition: edition || undefined } });
+        status: status || undefined, edition: edition || undefined, tier: tier || undefined, cycle: cycle || undefined,
+        payment_status: payment || undefined, trial: trial || undefined, activation: activation || undefined } });
       setRows(data.results); setCount(data.count); setByStatus(data.by_status || {}); setError('');
     } catch (err) {
       setError(apiErrorMessage(err, 'Could not load the licences.'));
     } finally {
       setLoading(false);
     }
-  }, [page, size, query, status, edition]);
-  useEffect(() => { load(); }, [load]);
+  }, [page, size, query, status, edition, tier, cycle, payment, trial, activation]);
+  useEffect(() => { load(); }, [load, refreshSignal]);
+  const filter = (setter) => (e) => { setter(e.target.value); setPage(0); };
 
   const copyKey = async (row) => {
     try {
@@ -82,7 +98,28 @@ function LicencesTab({ catalog, plans }) {
           {Object.entries(EDITION_LABEL).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
         </TextField>
         <Tooltip title="Refresh"><IconButton onClick={load} aria-label="Refresh"><RefreshIcon /></IconButton></Tooltip>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreating(true)}>New Windows licence</Button>
+        <Button variant="contained" startIcon={<AddIcon />} onClick={onCreate} disabled={!catalog}>Create subscription</Button>
+      </Stack>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ mb: 2 }}>
+        <TextField select size="small" label="Customer edition" value={tier} onChange={filter(setTier)} sx={{ minWidth: 160 }}>
+          <MenuItem value="">All</MenuItem>
+          {(catalog?.tier_options || []).map((t) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}
+        </TextField>
+        <TextField select size="small" label="Billing" value={cycle} onChange={filter(setCycle)} sx={{ minWidth: 150 }}>
+          <MenuItem value="">All</MenuItem>
+          {Object.entries(CYCLE_LABEL).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
+        </TextField>
+        <TextField select size="small" label="Payment" value={payment} onChange={filter(setPayment)} sx={{ minWidth: 150 }}>
+          <MenuItem value="">All</MenuItem>
+          {Object.entries(PAYMENT_STATUS).map(([k, v]) => <MenuItem key={k} value={k}>{v.label}</MenuItem>)}
+        </TextField>
+        <TextField select size="small" label="Trial" value={trial} onChange={filter(setTrial)} sx={{ minWidth: 120 }}>
+          <MenuItem value="">All</MenuItem><MenuItem value="true">Trials only</MenuItem>
+        </TextField>
+        <TextField select size="small" label="Activation" value={activation} onChange={filter(setActivation)} sx={{ minWidth: 170 }}>
+          <MenuItem value="">All</MenuItem>
+          {Object.entries(ACTIVATION_STATUS).map(([k, v]) => <MenuItem key={k} value={k}>{v.label}</MenuItem>)}
+        </TextField>
       </Stack>
       {catalog && !catalog.signing?.configured && (
         <Alert severity="warning" sx={{ mb: 2 }}>Licence signing is not configured on this server: {catalog.signing?.message}</Alert>
@@ -96,7 +133,7 @@ function LicencesTab({ catalog, plans }) {
               <TableRow sx={{ '& th': { fontWeight: 700, whiteSpace: 'nowrap' } }}>
                 <TableCell>Client</TableCell><TableCell>Licence ID</TableCell><TableCell>Plan</TableCell><TableCell>Edition</TableCell>
                 <TableCell>Licence key</TableCell><TableCell>Start</TableCell><TableCell>Expiry</TableCell><TableCell>Status</TableCell>
-                <TableCell>Activation</TableCell><TableCell>Installation</TableCell>
+                <TableCell>Activation</TableCell><TableCell>Installation</TableCell><TableCell>Payment</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -122,12 +159,17 @@ function LicencesTab({ catalog, plans }) {
                     </TableCell>
                     <TableCell><Chip size="small" label={st.label} color={st.color} /></TableCell>
                     <TableCell><Chip size="small" variant="outlined" label={act.label} color={act.color} title={act.hint} /></TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }} title={r.install_id}>{bindingText(r)}</TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }} title={r.install_id}>{bindingText(r)}
+                      {r.edition === 'WINDOWS_LOCAL' && r.installation_limit !== 1 && (
+                        <Typography variant="caption" display="block" color="text.secondary">{r.installation_count ?? 0} of {limitText(r.installation_limit)} PCs</Typography>
+                      )}
+                    </TableCell>
+                    <TableCell>{r.is_trial && <Chip size="small" label="Trial" sx={{ mr: 0.5 }} />}<PaymentStatusChip status={r.payment_status} /></TableCell>
                   </TableRow>
                 );
               })}
               {!loading && !rows.length && (
-                <TableRow><TableCell colSpan={10} align="center" sx={{ py: 4, color: 'text.secondary' }}>No licences yet.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={11} align="center" sx={{ py: 4, color: 'text.secondary' }}>No subscriptions match.</TableCell></TableRow>
               )}
             </TableBody>
           </Table>
@@ -136,7 +178,6 @@ function LicencesTab({ catalog, plans }) {
           onPageChange={(_, p) => setPage(p)} onRowsPerPageChange={(e) => { setSize(Number(e.target.value)); setPage(0); }} />
       </Card>
       {openId && <LicenceDetailDialog licenceId={openId} plans={plans} catalog={catalog} onClose={() => setOpenId(null)} onChanged={load} />}
-      {creating && <NewLicenceDialog onClose={() => { setCreating(false); load(); }} onCreated={() => load()} />}
     </Box>
   );
 }
@@ -166,7 +207,7 @@ export function PlansTab({ catalog, plans, reload }) {
           <Table size="small" aria-label="Plans">
             <TableHead>
               <TableRow sx={{ '& th': { fontWeight: 700, whiteSpace: 'nowrap' } }}>
-                <TableCell>Plan</TableCell><TableCell>Edition</TableCell><TableCell>Billing</TableCell><TableCell align="right">Price</TableCell>
+                <TableCell>Plan</TableCell><TableCell>Edition</TableCell><TableCell>Billing</TableCell><TableCell align="right">Price</TableCell><TableCell>Tax</TableCell>
                 {LIMITS.map(([k, label]) => <TableCell key={k} align="right">{label}</TableCell>)}
                 <TableCell>Modules</TableCell><TableCell align="right">Licences</TableCell><TableCell>Status</TableCell><TableCell align="right">Actions</TableCell>
               </TableRow>
@@ -174,12 +215,15 @@ export function PlansTab({ catalog, plans, reload }) {
             <TableBody>
               {plans.map((p) => (
                 <TableRow key={p.id} hover sx={{ opacity: p.is_active ? 1 : 0.6 }}>
-                  <TableCell><Typography variant="body2" fontWeight={600}>{p.name}</Typography><Typography variant="caption" color="text.secondary">{p.code}</Typography></TableCell>
+                  <TableCell><Typography variant="body2" fontWeight={600}>{p.name}</Typography><Typography variant="caption" color="text.secondary">{p.code}{p.tier ? ` · ${p.tier}` : ''}</Typography></TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>{EDITION_LABEL[p.edition]}</TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{CYCLE_LABEL[p.billing_cycle]} · {durationText(p.billing_cycle, p.duration)}</TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{CYCLE_LABEL[p.billing_cycle]} · {durationText(p.billing_cycle, p.duration, p.duration_days)}
+                    {p.trial_days ? <Typography variant="caption" display="block" color="text.secondary">{p.trial_days}-day trial</Typography> : null}
+                  </TableCell>
                   <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{priceText(p.price, p.currency)}</TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{Number(p.tax_percent) ? `${p.tax_label || 'Tax'} ${Number(p.tax_percent)}%${p.tax_inclusive ? ' incl.' : ''}` : '—'}</TableCell>
                   {LIMITS.map(([k, , field]) => (
-                    <TableCell key={k} align="right">{p.edition === 'CLOUD' && k === 'clients' ? '—' : limitText(p[field])}</TableCell>
+                    <TableCell key={k} align="right">{p.edition === 'CLOUD' && ['clients', 'installations', 'branches_per_company'].includes(k) ? '—' : limitText(p[field])}</TableCell>
                   ))}
                   <TableCell sx={{ maxWidth: 220 }}>
                     <Tooltip title={(p.modules || []).map(moduleLabel).join(', ')}><Chip size="small" variant="outlined" label={`${(p.modules || []).length} modules`} /></Tooltip>
@@ -193,7 +237,7 @@ export function PlansTab({ catalog, plans, reload }) {
                 </TableRow>
               ))}
               {!plans.length && (
-                <TableRow><TableCell colSpan={12} align="center" sx={{ py: 4, color: 'text.secondary' }}>No plans yet — use “New plan”.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={16} align="center" sx={{ py: 4, color: 'text.secondary' }}>No plans yet — use “New plan”.</TableCell></TableRow>
               )}
             </TableBody>
           </Table>
@@ -236,11 +280,16 @@ export function AuditTab() {
 
 export default function LicenceManagement() {
   const location = useLocation();
-  const initial = TABS.indexOf(new URLSearchParams(location.search).get('tab') || 'licences');
+  const wanted = new URLSearchParams(location.search).get('tab') || 'dashboard';
+  const initial = TABS.findIndex(([k]) => k === (TAB_ALIASES[wanted] || wanted));
   const [tab, setTab] = useState(initial < 0 ? 0 : initial);
+  const [filters, setFilters] = useState({});
   const [catalog, setCatalog] = useState(null);
   const [plans, setPlans] = useState([]);
   const [error, setError] = useState('');
+  const [wizard, setWizard] = useState(null); // { draft } while the Create Subscription wizard is open
+  const [openLicence, setOpenLicence] = useState(null);
+  const [signal, setSignal] = useState(0);
 
   const loadPlans = useCallback(() => axios.get(`${LIC_API}plans/`).then(({ data }) => setPlans(data))
     .catch((err) => setError(apiErrorMessage(err, 'Could not load the plans.'))), []);
@@ -248,24 +297,49 @@ export default function LicenceManagement() {
     .catch((err) => setError(apiErrorMessage(err, 'Could not load the licence catalog.'))), []);
   useEffect(() => { loadCatalog(); loadPlans(); }, [loadCatalog, loadPlans]);
   const reload = () => { loadPlans(); loadCatalog(); };
+  const refresh = () => setSignal((n) => n + 1);
+  const go = (key, f = {}) => { setFilters(f); setTab(TABS.findIndex(([k]) => k === key)); };
+  const key = TABS[tab][0];
 
   return (
     <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 1440, mx: 'auto' }}>
-      <Typography variant="h5" fontWeight={800}>Licences &amp; Plans</Typography>
+      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }}>
+        <Typography variant="h5" fontWeight={800}>Windows Local Subscriptions</Typography>
+        <Button variant="contained" startIcon={<AddIcon />} onClick={() => setWizard({})} disabled={!catalog}>Create subscription</Button>
+      </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        {catalog?.local
-          ? 'Create customers and their Monthly / Quarterly / Half-Yearly / Yearly / Lifetime subscriptions, and generate signed '
-            + 'licence keys offline on this vendor installation. Customers paste the key in Licence Details → Activate.'
-          : 'Signed licence keys for Windows Local and Cloud clients. Customers can activate a key but never create or change one.'}
+        Subscriptions, plans, payments and signed licence keys for customers who run G OPTICALS on their own PC. Customers
+        activate offline (Licence Details → Activate); the signing key never leaves this server.
         {catalog?.signing?.configured && ` Signing key: ${catalog.signing.key_id}.`}
       </Typography>
+      {catalog && !catalog.signing?.configured && (
+        <Alert severity="warning" sx={{ mb: 2 }}>Licence signing is not configured on this server: {catalog.signing?.message}</Alert>
+      )}
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
-        <Tab label="Licences" /><Tab label={`Plans (${plans.length})`} /><Tab label="Audit" />
+      <Tabs value={tab} onChange={(_, v) => { setFilters({}); setTab(v); }} sx={{ mb: 2 }} variant="scrollable" scrollButtons="auto">
+        {TABS.map(([k, label]) => <Tab key={k} label={k === 'plans' ? `${label} (${plans.length})` : label} />)}
       </Tabs>
-      {tab === 0 && <LicencesTab catalog={catalog} plans={plans} />}
-      {tab === 1 && <PlansTab catalog={catalog} plans={plans} reload={reload} />}
-      {tab === 2 && <AuditTab />}
+      {key === 'dashboard' && <DashboardTab onOpenLicence={setOpenLicence} onGo={go} refreshSignal={signal} />}
+      {key === 'subscriptions' && (
+        <LicencesTab key={JSON.stringify(filters)} catalog={catalog} plans={plans} filters={filters}
+          onCreate={() => setWizard({})} refreshSignal={signal} />
+      )}
+      {key === 'clients' && <CustomerClientsPanel catalog={catalog} plans={plans} />}
+      {key === 'requests' && <InstallationRequestsTab onChanged={refresh} />}
+      {key === 'plans' && <PlansTab catalog={catalog} plans={plans} reload={reload} />}
+      {key === 'payments' && <PaymentsTab catalog={catalog} refreshSignal={signal} />}
+      {key === 'drafts' && <DraftsTab onResume={(draft) => setWizard({ draft })} refreshSignal={signal} />}
+      {key === 'reminders' && <RemindersTab onOpenLicence={setOpenLicence} />}
+      {key === 'audit' && <AuditTab />}
+      {key === 'settings' && <SettingsTab onSaved={reload} />}
+      {wizard && catalog && (
+        <SubscriptionWizard catalog={catalog} plans={plans} draft={wizard.draft}
+          onClose={() => { setWizard(null); refresh(); }} onCreated={refresh} />
+      )}
+      {openLicence && (
+        <LicenceDetailDialog licenceId={openLicence} plans={plans} catalog={catalog}
+          onClose={() => { setOpenLicence(null); refresh(); }} onChanged={refresh} />
+      )}
     </Box>
   );
 }

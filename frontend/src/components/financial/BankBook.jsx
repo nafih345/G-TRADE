@@ -5,6 +5,7 @@
 // and the ✎ button records the bank-side details (UTR, mode, bank date) the posting didn't carry.
 // The second tab tracks bank settlements parties have promised but not yet made.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Alert, Badge, Box, Button, Card, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel,
   Grid, IconButton, LinearProgress, MenuItem, Paper, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead,
@@ -161,13 +162,16 @@ function BankTransactions({ accounts, onPendingCount }) {
   const [editRow, setEditRow] = useState(null);
   const [printing, setPrinting] = useState(false);
 
-  // Start on the BANK-mapped (default) account once the list arrives.
+  // Start on ?account=<id> (Bank Master › View Ledger) or the BANK-mapped (default) account once the list arrives.
+  const [searchParams] = useSearchParams();
+  const wantedAccount = searchParams.get('account');
   useEffect(() => {
     if (applied || !accounts) return;
-    const first = (accounts.find(a => a.is_default) || accounts[0])?.id || '';
+    const first = (wantedAccount && accounts.find(a => a.id === wantedAccount)?.id)
+      || (accounts.find(a => a.is_default) || accounts[0])?.id || '';
     setDraft(f => ({ ...f, account: f.account || first }));
     setApplied({ ...defaultFilters(), account: first });
-  }, [accounts, applied]);
+  }, [accounts, applied, wantedAccount]);
 
   const load = useCallback(async () => {
     if (!applied || !applied.account) return;
@@ -271,7 +275,7 @@ function BankTransactions({ accounts, onPendingCount }) {
           sx={{ minWidth: 240, flex: { xs: '1 1 100%', sm: '1 1 240px' }, bgcolor: '#fff' }} inputProps={{ 'aria-label': 'Bank account' }}>
           {(accounts || []).map(a => (
             <MenuItem key={a.id} value={a.id}>
-              {a.code} - {a.name}{a.account_number ? ` · A/c ${a.account_number}` : ''}{a.status !== 'Active' ? ' (Inactive)' : ''}
+              {a.code} - {a.name}{a.account_holder ? ` · ${a.account_holder}` : ''}{a.account_number ? ` · A/c ${a.account_number}` : ''}{a.status !== 'Active' ? ' (Inactive)' : ''}
             </MenuItem>
           ))}
           {(accounts || []).length > 1 && <MenuItem value="all">All bank accounts</MenuItem>}

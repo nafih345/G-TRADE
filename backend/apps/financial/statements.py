@@ -27,6 +27,7 @@ from io import BytesIO
 
 from django.db.models import Count, Q, Sum
 
+from . import account_statement as acs
 from . import bankbook, cashbook, cheques, daybook, pl_statement, transactions
 from .accounting_catalog import SOURCES
 from .models import AccountGroup, ChartOfAccount, JournalEntry, LedgerEntry, PostingFailure
@@ -55,6 +56,7 @@ STATEMENTS = OrderedDict([
     ('cheque_register', ('Cash & Bank Books', 'Cheque Register')),
     ('transactions', ('Cash & Bank Books', 'Cash & Bank Transaction Report')),
     ('ledger', ('Ledgers', 'Ledger Statement')),
+    ('party', ('Ledgers', 'Party Statement (Supplier / Customer / Dealer)')),
     ('sub_ledgers', ('Ledgers', 'Sub-Ledger Statement')),
     ('trial_balance', ('Final Accounts', 'Trial Balance')),
     ('profit_loss', ('Final Accounts', 'Profit & Loss Statement')),
@@ -86,8 +88,24 @@ TYPE_TITLES = {'Asset': 'Assets', 'Liability': 'Liabilities', 'Equity': 'Equity'
 
 VOUCHER_TYPES = OrderedDict([
     ('ALL', 'All Vouchers'), ('RV', 'Receipt Vouchers'), ('PV', 'Payment Vouchers'),
-    ('CV', 'Contra Entries'), ('JV', 'Journal Vouchers'),
+    ('CV', 'Contra Entries'), ('JV', 'Journal Vouchers'), ('SV', 'Sales Vouchers'), ('PU', 'Purchase Vouchers'),
+    ('CN', 'Credit Notes (Sales Returns)'), ('DN', 'Debit Notes (Purchase Returns)'),
+    ('OB', 'Opening Balance / Opening Entries'), ('IA', 'Inventory Adjustments'),
 ])
+VOUCHER_STATUSES = OrderedDict([
+    ('posted', 'Posted (on the books)'), ('all', 'All, incl. draft / pending / cancelled'),
+    ('draft', 'Draft / pending approval only'), ('cancelled', 'Cancelled only'),
+])
+
+
+def voucher_types():
+    """The fixed list plus any other voucher type the books use (never silently missing one)."""
+    from .models import VoucherType
+    out = OrderedDict(VOUCHER_TYPES)
+    for code, name in VoucherType.objects.order_by('code').values_list('code', 'name'):
+        if code and code.upper() not in out:
+            out[code.upper()] = name or code
+    return out
 MANUAL = Q(source_module='') | Q(source_module='financial')
 
 
@@ -141,7 +159,9 @@ def options():
         'money_accounts': transactions.money_accounts(),
         'control_accounts': _control_accounts(accounts),
         'bank_accounts': bankbook.bank_accounts(),
-        'voucher_types': [{'value': k, 'label': v} for k, v in VOUCHER_TYPES.items()],
+        'voucher_types': [{'value': k, 'label': v} for k, v in voucher_types().items()],
+        'voucher_statuses': [{'value': k, 'label': v} for k, v in VOUCHER_STATUSES.items()],
+        'party_kinds': [{'value': k, 'label': v} for k, v in acs.PARTY_LABELS.items()],
         'cheque_statuses': [{'value': s, 'label': l} for s, l in cheques.Cheque.STATUS_CHOICES],
         'sources': [{'value': k, 'label': v[0]} for k, v in SOURCES.items()],
     }
@@ -380,7 +400,7 @@ def chart_of_accounts(params, date_from, date_to, branch_ids):
                col('closing', 'Closing Balance', 'drcr')]
     footer = [row({'name': 'Grand Total', **{k: m(v) for k, v in grand.items()}}, style='total')]
     full = scope == 'ALL' and not account_id and not group_id
-    return {
+    out = {
         'title': 'Chart of Accounts Statement', 'entity': entity,
         'summary': [
             {'label': 'Accounts', 'value': len(accounts), 'format': 'count'},
@@ -392,8 +412,29 @@ def chart_of_accounts(params, date_from, date_to, branch_ids):
         'balanced': (money(grand['debit']) == money(grand['credit']) and money(grand['closing']) == 0) if full else None,
         'difference': m(grand['closing']) if full else None,
         'notes': notes,
-        'tables': [table('accounts', None, columns, rows, footer)],
+        'tables': [table('accounts', 'Account summary' if (account_id or group_id) else None, columns, rows, footer)],
     }
+    if account_id:
+        # An individual account: its complete statement (every posted line, running balance),
+        # with the summary cards taken from the same lines.
+        detail, _ = _account_statement(root, all_accounts, date_from, date_to, branch_ids)
+        st = detail['tables'][0]
+        st['title'] = 'Account statement — every transaction in the period'
+        out.update({'subtitle': detail['subtitle'], 'account': detail['account'], 'summary': detail['summary'],
+                    'notes': notes + detail['notes'], 'truncated': detail['truncated'],
+                    'tables': [st] + ([out['tables'][0]] if len(accounts) > 1 else [])})
+        if detail.get('party'):
+            out['party'] = detail['party']
+    elif group_id and _flag(params, 'show_entries'):
+        ids = {a.pk for a in accounts}
+        t = acs.statement_table(Q(account_id__in=ids), date_from, date_to, branch_ids, own_ids=ids, show_account=True)
+        out['tables'].append(table('statement', 'Consolidated transactions of the group', t['columns'], t['rows'],
+                                   t['footer']))
+        out['summary'] = [out['summary'][0]] + acs.summary_cards(t)
+        if t['truncated']:
+            out['notes'] = notes + [f'Only the first {MAX_ROWS} lines are listed; totals cover every line.']
+            out['truncated'] = True
+    return out
 
 
 def _accumulated_profit(branch_ids, as_of):
@@ -430,14 +471,27 @@ def _hide_reversal_pairs(entries):
 
 
 def vouchers(params, date_from, date_to, branch_ids):
+    """Every voucher (journal) in the period. Posted and reversed journals are the books; drafts,
+    pending-approval and cancelled ones are listed only when asked for, labelled, and never
+    totalled. With an account chosen, the account's opening / debit / credit / closing are given
+    from the same posted lines the Ledger Statement uses."""
+    types = voucher_types()
     vtype = (params.get('voucher_type') or 'ALL').upper()
-    if vtype not in VOUCHER_TYPES:
-        raise StatementError(f"voucher_type must be one of {', '.join(VOUCHER_TYPES)}.")
+    if vtype not in types:
+        raise StatementError(f"voucher_type must be one of {', '.join(types)}.")
+    vstatus = (params.get('status') or 'posted').lower()
+    if vstatus not in VOUCHER_STATUSES:
+        raise StatementError(f"status must be one of {', '.join(VOUCHER_STATUSES)}.")
     origin = (params.get('origin') or 'all').lower()
-    _require_range(date_from, date_to, 'voucher statement')
-    qs = (JournalEntry.objects.filter(status__in=JournalEntry.LEDGER_STATUSES, is_deleted=False,
-                                      date__gte=date_from, date__lte=date_to)
+    _period(date_from, date_to)
+    statuses = {'posted': JournalEntry.LEDGER_STATUSES, 'all': [s for s, _ in JournalEntry.STATUS_CHOICES],
+                'draft': ('DRAFT', 'PENDING_APPROVAL'), 'cancelled': ('CANCELLED',)}[vstatus]
+    qs = (JournalEntry.objects.filter(status__in=statuses, is_deleted=False)
           .select_related('voucher_type', 'branch').order_by('date', 'created_at', 'entry_number'))
+    if date_from:
+        qs = qs.filter(date__gte=date_from)
+    if date_to:
+        qs = qs.filter(date__lte=date_to)
     if vtype != 'ALL':
         qs = qs.filter(voucher_type__code=vtype)
     if branch_ids is not None:
@@ -457,53 +511,75 @@ def vouchers(params, date_from, date_to, branch_ids):
         entries, hidden = _hide_reversal_pairs(entries)
 
     accounts = _counter_accounts([je.pk for je in entries])
-    rows, total, by_type = [], ZERO, OrderedDict()
+    on_books = set(JournalEntry.LEDGER_STATUSES)
+    rows, total, by_type, off_books = [], ZERO, OrderedDict(), 0
     for je in entries:
         dr, cr = accounts[je.pk]
         sign = -1 if je.is_reversal else 1
         amount = money(je.total_amount or 0)
-        total += sign * amount
+        counted = je.status in on_books
         code = je.voucher_type.code if je.voucher_type_id else ''
-        t = by_type.setdefault(code or '—', {'count': 0, 'amount': ZERO,
-                                             'name': je.voucher_type.name if je.voucher_type_id else 'Unclassified'})
-        t['count'] += 1
-        t['amount'] += sign * amount
+        if counted:
+            total += sign * amount
+            t = by_type.setdefault(code or '—', {'count': 0, 'amount': ZERO,
+                                                 'name': je.voucher_type.name if je.voucher_type_id else 'Unclassified'})
+            t['count'] += 1
+            t['amount'] += sign * amount
+        else:
+            off_books += 1
         meta = je.metadata or {}
         reference = meta.get('reference') or je.source_number or ''
+        status = 'Reversal' if je.is_reversal else dict(JournalEntry.STATUS_CHOICES).get(je.status, je.status.title())
         rows.append(row({
             'date': je.date.isoformat(), 'voucher_no': je.entry_number, 'voucher_type': code,
+            'txn_type': acs.txn_type(je),
             'debit_accounts': ', '.join(dr), 'credit_accounts': ', '.join(cr),
             'reference': reference, 'narration': je.narration or '',
-            'origin': 'Manual' if (je.source_module in ('', 'financial')) else
-            SOURCES.get(je.source_key, (je.source_key,))[0],
-            'amount': m(sign * amount),
-            'status': 'Reversal' if je.is_reversal else je.status.title(),
-        }, ref=ref_of(je)))
+            'origin': 'Manual' if (je.source_module in ('', 'financial') and je.source_event != 'opening_entry') else
+            SOURCES.get(je.source_key, (acs.TXN_TYPES.get(je.source_key, je.source_key),))[0],
+            'amount': m(sign * amount) if counted else None,
+            'amount_off': m(amount) if not counted else None,
+            'status': status + ('' if counted else ' (not on the books)'),
+        }, style='' if counted else 'muted', ref=ref_of(je)))
     columns = [col('date', 'Date', 'date'), col('voucher_no', 'Voucher No', 'voucher'), col('voucher_type', 'Type'),
+               col('txn_type', 'Transaction Type'),
                col('debit_accounts', 'Debited Account(s)'), col('credit_accounts', 'Credited Account(s)'),
                col('reference', 'Reference'), col('narration', 'Narration'), col('origin', 'Origin'),
-               col('amount', 'Amount', 'money'), col('status', 'Status')]
+               col('amount', 'Amount', 'money'),
+               *([col('amount_off', 'Amount (not posted)', 'money')] if vstatus != 'posted' else []),
+               col('status', 'Status')]
     notes = []
     if hidden:
         notes.append(f'{hidden} reversed voucher(s) and their reversals cancel out and are hidden. '
                      'Tick "Show reversed" to list them.')
+    if off_books:
+        notes.append(f'{off_books} draft / pending / cancelled voucher(s) are listed for reference only; '
+                     'they are not on the books and are not in any total.')
     if truncated:
         notes.append(f'Only the first {MAX_ROWS} vouchers are listed. Narrow the dates.')
     type_rows = [row({'voucher_type': k, 'name': v['name'], 'count': v['count'], 'amount': m(v['amount'])})
                  for k, v in by_type.items()]
+    summary = [{'label': 'Vouchers', 'value': len(rows), 'format': 'count'},
+               {'label': 'Net amount', 'value': m(total), 'format': 'money'}]
+    tables = [table('vouchers', None, columns, rows,
+                    [row({'narration': 'Total (posted)', 'amount': m(total)}, style='total')])]
+    entity = types[vtype]
+    if account_id:
+        acc = ChartOfAccount.all_objects.filter(pk=account_id).select_related('account_group').first()
+        if acc is None:
+            raise StatementError('Account not found.')
+        t = acs.statement_table(Q(account_id=account_id), date_from, date_to, branch_ids, own_ids={account_id})
+        summary = [{'label': 'Vouchers', 'value': len(rows), 'format': 'count'}] + acs.summary_cards(t)[:4]
+        entity = f"{entity} · {_account_label(acc)}"
+    else:
+        summary += [{'label': v['name'], 'value': m(v['amount']), 'format': 'money'} for v in by_type.values()][:4]
+    if vtype == 'ALL' and type_rows:
+        tables.append(table('by_type', 'By voucher type',
+                            [col('voucher_type', 'Code'), col('name', 'Voucher Type'), col('count', 'Vouchers', 'count'),
+                             col('amount', 'Amount', 'money')], type_rows))
     return {
-        'title': 'Voucher Statement', 'entity': VOUCHER_TYPES[vtype],
-        'summary': [{'label': 'Vouchers', 'value': len(rows), 'format': 'count'},
-                    {'label': 'Net amount', 'value': m(total), 'format': 'money'},
-                    *[{'label': v['name'], 'value': m(v['amount']), 'format': 'money'} for v in by_type.values()][:4]],
-        'notes': notes, 'truncated': truncated,
-        'tables': [
-            table('vouchers', None, columns, rows,
-                  [row({'narration': 'Total', 'amount': m(total)}, style='total')]),
-            *([table('by_type', 'By voucher type',
-                     [col('voucher_type', 'Code'), col('name', 'Voucher Type'), col('count', 'Vouchers', 'count'),
-                      col('amount', 'Amount', 'money')], type_rows)] if vtype == 'ALL' and type_rows else []),
-        ],
+        'title': 'Voucher Statement', 'entity': entity,
+        'summary': summary, 'notes': notes, 'truncated': truncated, 'tables': tables,
     }
 
 
@@ -724,6 +800,41 @@ def cheque_register(params, date_from, date_to, branch_ids):
 # Ledger statement
 # ---------------------------------------------------------------------------
 
+def _account_statement(acc, all_accounts, date_from, date_to, branch_ids, title='Ledger Statement'):
+    """Complete statement of one account and its sub-accounts (account_statement.py). A supplier's or
+    dealer's own sub-ledger also takes its documents still on the control account."""
+    ids = _descendants(acc.pk, all_accounts)
+    with_children = len(ids) > 1
+    party = acs.party_for_account(acc)
+    control_q = None
+    if party:
+        scope_q, control_q = acs.party_scope(party[0], party[1], ids)
+    else:
+        scope_q = Q(account_id__in=ids)
+    t = acs.statement_table(scope_q, date_from, date_to, branch_ids, own_ids=ids, control_q=control_q,
+                            show_account=with_children)
+    notes, extra_cards = [], []
+    if party:
+        info = acs.party_info(party[0], party[1])
+        notes, extra_cards = acs.control_notes(t, info['name'], acc.code)
+    if t['truncated']:
+        notes.append(f'Only the first {MAX_ROWS} lines are listed; the totals and closing balance cover every line.')
+    meta = acs.account_meta(acc)
+    data = {
+        'title': title,
+        'entity': _account_label(acc) + (' (with sub-accounts)' if with_children else ''),
+        'subtitle': ' · '.join(x for x in (acc.account_type, meta['group'],
+                                            f"Normal balance: {meta['normal_balance'].title()}" if meta['normal_balance'] else '') if x),
+        'account': meta,
+        'summary': acs.summary_cards(t) + extra_cards,
+        'notes': notes, 'truncated': t['truncated'],
+        'tables': [table('statement', None, t['columns'], t['rows'], t['footer'])],
+    }
+    if party:
+        data['party'] = acs.party_info(party[0], party[1])
+    return data, t
+
+
 def ledger(params, date_from, date_to, branch_ids):
     account_id = _uuid_param(params, 'account_id')
     if not account_id:
@@ -733,61 +844,54 @@ def ledger(params, date_from, date_to, branch_ids):
     acc = next((a for a in all_accounts if a.pk == account_id), None)
     if acc is None:
         raise StatementError('Account not found.')
-    ids = _descendants(acc.pk, all_accounts)
-    with_children = len(ids) > 1
+    data, _ = _account_statement(acc, all_accounts, date_from, date_to, branch_ids)
+    return data
 
-    opening = ZERO
-    if date_from:
-        agg = _scoped(posted_lines(date_to=date_from - ONE_DAY), branch_ids).filter(account_id__in=ids) \
-            .aggregate(dr=Sum('debit'), cr=Sum('credit'))
-        opening = (agg['dr'] or ZERO) - (agg['cr'] or ZERO)
-    lines = list(_scoped(posted_lines(date_from, date_to), branch_ids).filter(account_id__in=ids)
-                 .select_related('journal_entry', 'journal_entry__voucher_type', 'account')
-                 .order_by('journal_entry__date', 'journal_entry__created_at', 'journal_entry__entry_number', 'id')
-                 [:MAX_ROWS + 1])
-    truncated = len(lines) > MAX_ROWS
-    lines = lines[:MAX_ROWS]
-    counters = defaultdict(list)
-    for l in (LedgerEntry.objects.filter(journal_entry_id__in={l.journal_entry_id for l in lines})
-              .exclude(account_id__in=ids).select_related('account')):
-        if l.account.name not in counters[l.journal_entry_id]:
-            counters[l.journal_entry_id].append(l.account.name)
 
-    rows = [row({'particulars': 'Opening Balance', 'balance': m(opening)}, style='opening')]
-    running, sum_dr, sum_cr = opening, ZERO, ZERO
-    for l in lines:
-        je = l.journal_entry
-        running += l.debit - l.credit
-        sum_dr += l.debit
-        sum_cr += l.credit
-        rows.append(row({
-            'date': je.date.isoformat(), 'voucher_no': je.entry_number,
-            'voucher_type': je.voucher_type.code if je.voucher_type_id else '',
-            **({'account': l.account.name} if with_children else {}),
-            'particulars': ', '.join(counters[je.pk]) or '—',
-            'narration': ' · '.join(x for x in (je.narration, l.memo) if x),
-            'reference': je.source_number or '',
-            'debit': nz(l.debit), 'credit': nz(l.credit), 'balance': m(running),
-        }, ref=ref_of(je)))
-    rows.append(row({'particulars': 'Closing Balance', 'balance': m(running)}, style='closing'))
-    columns = [col('date', 'Date', 'date'), col('voucher_no', 'Voucher No', 'voucher'), col('voucher_type', 'Type'),
-               *([col('account', 'Account')] if with_children else []),
-               col('particulars', 'Particulars'), col('narration', 'Narration'), col('reference', 'Reference'),
-               col('debit', 'Debit', 'money'), col('credit', 'Credit', 'money'), col('balance', 'Balance', 'drcr')]
+def party_statement(params, date_from, date_to, branch_ids):
+    """One supplier / dealer / retail customer: every posted line of its own ledger plus its
+    documents on the shared control account, in date order with a running balance."""
+    kind = (params.get('party_kind') or '').strip().lower()
+    party_id = _uuid_param(params, 'party_id')
+    if kind not in acs.PARTY_DOCUMENTS:
+        raise StatementError('Choose Supplier, Wholesale Dealer or Customer.')
+    if not party_id:
+        raise StatementError(f"Choose the {acs.PARTY_LABELS[kind].lower()}.")
+    _period(date_from, date_to)
+    try:
+        party = acs.get_party(kind, party_id)
+    except acs.AccountStatementError as exc:
+        raise StatementError(str(exc))
+    info = acs.party_info(kind, party)
+    ledger_acc = getattr(party, 'ledger_account', None) if kind != 'customer' else None
+    own = set()
+    if ledger_acc is not None:
+        own = _descendants(ledger_acc.pk, _accounts(include_deleted=True))
+    scope_q, control_q = acs.party_scope(kind, party, own)
+    t = acs.statement_table(scope_q, date_from, date_to, branch_ids, own_ids=own, control_q=control_q,
+                            show_account=True)
+    notes, extra = acs.control_notes(t, info['name'], ledger_acc.code if ledger_acc is not None else '')
+    if kind == 'customer':
+        notes = ['Retail customers have no ledger head of their own: their bills, receipts, returns and opening '
+                 'balance are posted on the Retail receivables / Customer advances control accounts. '
+                 'This statement collects the lines that belong to this customer.']
+        extra = []
+    if t['truncated']:
+        notes.append(f'Only the first {MAX_ROWS} lines are listed; the totals and closing balance cover every line.')
+    sign = 'payable' if kind == 'supplier' else 'receivable'
+    closing = t['closing']
+    due = -closing if kind == 'supplier' else closing
+    contact = ' · '.join(x for x in (info.get('phone'), info.get('email'), info.get('gstin') and f"GSTIN {info['gstin']}",
+                                    info.get('city')) if x)
     return {
-        'title': 'Ledger Statement',
-        'entity': _account_label(acc) + (' (with sub-accounts)' if with_children else ''),
-        'subtitle': f"{acc.account_type} · {acc.account_group.name if acc.account_group_id else ''}",
-        'summary': [{'label': 'Opening', 'value': m(opening), 'format': 'drcr'},
-                    {'label': 'Total debit', 'value': m(sum_dr), 'format': 'money'},
-                    {'label': 'Total credit', 'value': m(sum_cr), 'format': 'money'},
-                    {'label': 'Closing', 'value': m(running), 'format': 'drcr'},
-                    {'label': 'Entries', 'value': len(lines), 'format': 'count'}],
-        'notes': [f'Only the first {MAX_ROWS} lines are listed; the closing balance stops there.'] if truncated else [],
-        'truncated': truncated,
-        'tables': [table('ledger', None, columns, rows,
-                         [row({'reference': 'Total', 'debit': m(sum_dr), 'credit': m(sum_cr), 'balance': m(running)},
-                              style='total')])],
+        'title': f"{acs.PARTY_LABELS[kind]} Statement",
+        'entity': f"{info['name']}" + (f" ({info['code']})" if info['code'] else ''),
+        'subtitle': contact,
+        'party': info,
+        'account': acs.account_meta(ledger_acc) if ledger_acc is not None else None,
+        'summary': acs.summary_cards(t) + [{'label': f"Outstanding {sign}", 'value': m(due), 'format': 'money'}] + extra,
+        'notes': notes, 'truncated': t['truncated'],
+        'tables': [table('statement', None, t['columns'], t['rows'], t['footer'])],
     }
 
 
@@ -1243,7 +1347,7 @@ BUILDERS = {
     'chart_of_accounts': chart_of_accounts, 'vouchers': vouchers, 'day_book': day_book, 'cash_book': cash_book,
     'bank_book': bank_book, 'cheque_register': cheque_register, 'ledger': ledger, 'trial_balance': trial_balance,
     'profit_loss': profit_loss, 'balance_sheet': balance_sheet, 'accounting_integration': accounting_integration,
-    'transactions': transaction_report, 'sub_ledgers': sub_ledgers,
+    'transactions': transaction_report, 'sub_ledgers': sub_ledgers, 'party': party_statement,
 }
 
 
@@ -1258,8 +1362,18 @@ def build(statement_type, params, date_from=None, date_to=None, branch_ids=None)
             'date_from': date_from.isoformat() if date_from else None,
             'date_to': date_to.isoformat() if date_to else None,
             'as_of': None, 'layout': None, 'summary': [], 'notes': [], 'balanced': None, 'difference': None,
-            'truncated': False}
-    return {**base, **data}
+            'truncated': False, 'warnings': []}
+    out = {**base, **data}
+    if statement_type in ('trial_balance', 'balance_sheet'):
+        # Confirmed unbalanced Opening Entries: say so on the statement, never present it as balanced.
+        from .opening_entries import opening_differences
+        d = opening_differences(as_of=date_to, branch_ids=branch_ids)
+        if d['warning']:
+            out['warnings'] = list(out.get('warnings') or []) + [d['warning']]
+            out['notes'] = list(out.get('notes') or []) + [d['warning']]
+            out['unbalanced_opening_entries'] = d['entries']
+            out['opening_difference'] = d['net_difference']
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1284,9 +1398,16 @@ def to_xlsx(data, company_name=''):
     drcr_fmt = '#,##0.00 "Dr";#,##0.00 "Cr";"0.00"'
 
     period = (f"As on {data['as_of']}" if data.get('as_of') and not data.get('date_from')
-              else f"{data.get('date_from') or '…'} to {data.get('date_to') or '…'}")
-    header = [company_name, data.get('title'), data.get('entity'),
-              f"Branch: {(data.get('branch') or {}).get('label') or 'All branches'}", f"Period: {period}"]
+              else f"{data.get('date_from') or 'Beginning'} to {data.get('date_to') or '…'}")
+    acc, party = data.get('account') or {}, data.get('party') or {}
+    from django.utils import timezone
+    header = [company_name, data.get('title'), data.get('entity'), data.get('subtitle'),
+              acc and f"Account: {acc.get('code')} {acc.get('name')} · Group: {acc.get('group') or acc.get('account_type')}",
+              party and ' · '.join(x for x in (party.get('kind_label'), party.get('code'), party.get('phone'),
+                                               party.get('email'), party.get('gstin') and f"GSTIN {party['gstin']}",
+                                               party.get('address')) if x),
+              f"Branch: {(data.get('branch') or {}).get('label') or 'All branches'}", f"Period: {period}",
+              f"Generated: {timezone.localtime().strftime('%d-%m-%Y %H:%M')}"]
     r = 1
     for i, text in enumerate(h for h in header if h):
         ws.cell(row=r, column=1, value=text).font = Font(bold=True, size=14 if i == 0 else 11)

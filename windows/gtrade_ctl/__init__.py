@@ -12,7 +12,7 @@ This package must only use the standard library at import time. Optional depende
 
 __all__ = ['__version__', 'PRODUCT_NAME', 'PUBLISHER_PLACEHOLDER']
 
-__version__ = '1.0.1'
+__version__ = '1.0.4'
 PRODUCT_NAME = 'G-TRADE ERP'
 # The legal publisher name is an owner decision (ARCHITECTURE_DECISION_REGISTER.md D8). It must
 # match the code-signing certificate subject, so it is never guessed in code.

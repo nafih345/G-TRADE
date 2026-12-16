@@ -383,6 +383,9 @@ class JournalEntryViewSet(EditApprovalMixin, FinanceViewSetMixin, viewsets.Model
     def reverse(self, request, pk=None):
         entry = self.get_object()
         reason = (request.data.get('reason') or '').strip()
+        if entry.source_event == 'opening_entry':
+            return _error(f"{entry.entry_number} is an Opening Entry ({entry.source_number}). Reverse it from "
+                          f"Accounts → Opening Entries so its opening stock and party balances are reversed too.")
         if entry.source_module not in ('financial', '') and not request.data.get('confirm_automated'):
             return _error(f"{entry.entry_number} was posted automatically from {entry.source_key} {entry.source_number}. "
                           f"Correct or cancel the source document instead; pass confirm_automated to override.")
@@ -715,6 +718,57 @@ def voucher_report_view(request):
     return data
 
 
+@_report
+def voucher_print_view(request, pk=None):
+    """One Payment / Receipt / Contra / Journal voucher, ready to print (bank details masked).
+    By id (voucher-print/<id>/) or ?number=PV-2026-00012. Shared by Finance and Accounts."""
+    from rest_framework.exceptions import PermissionDenied
+    try:
+        data = voucher_report.voucher_print(pk=pk, number=request.query_params.get('number'))
+    except voucher_report.VoucherReportError as exc:
+        raise AccountingError(str(exc))
+    branch_ids, _ = _cashbook_branches(request)
+    if branch_ids is not None and data.get('branch_id') and data['branch_id'] not in branch_ids:
+        raise PermissionDenied('You do not have access to this voucher\'s branch.')
+    data['print_settings'] = voucher_print_settings()
+    return data
+
+
+VOUCHER_PRINT_FIELDS = ('payee', 'amount_in_words', 'pay_mode', 'bank_name', 'account_holder', 'account_number',
+                        'ifsc_code', 'branch_name', 'reference', 'narration', 'accounts', 'bills', 'prepared_by',
+                        'signature')
+
+
+def voucher_print_settings():
+    """Which fields the voucher print shows (Settings → voucher print options). All on by default;
+    the account number is only ever printed masked."""
+    from apps.company.models import BusinessSettings
+    stored = (BusinessSettings.load().preferences or {}).get('voucher_print') or {}
+    return {f: bool(stored.get(f, True)) for f in VOUCHER_PRINT_FIELDS}
+
+
+@api_view(['GET', 'PUT'])
+@permission_classes([FinancePermission])
+def voucher_print_settings_view(request):
+    if request.method == 'GET':
+        return Response(voucher_print_settings())
+    from .permissions import FINANCE_ADMIN_ROLES, user_role
+    if user_role(request.user) not in FINANCE_ADMIN_ROLES:
+        return Response({'detail': 'Only Super Admin, Administrator or Accountant can change the voucher print.'},
+                        status=403)
+    from apps.company.models import BusinessSettings
+    data = request.data if isinstance(request.data, dict) else {}
+    settings_row = BusinessSettings.load()
+    prefs = dict(settings_row.preferences or {})
+    current = voucher_print_settings()
+    prefs['voucher_print'] = {f: bool(data.get(f, current[f])) for f in VOUCHER_PRINT_FIELDS}
+    settings_row.preferences = prefs
+    settings_row.save(update_fields=['preferences'])
+    audit('VOUCHER_PRINT_SETTINGS', 'settings', '', 'Voucher print options changed', after=prefs['voucher_print'],
+          user=request.user)
+    return Response(prefs['voucher_print'])
+
+
 # ---------------------------------------------------------------------------
 # Accounts → Transaction Report (transactions.py): every cash & bank movement
 # ---------------------------------------------------------------------------
@@ -863,6 +917,38 @@ def statement_options_view(request):
     return statements.options()
 
 
+@_report
+def statement_parties_view(request):
+    """GET statements/parties/?kind=supplier|dealer|customer&q= — the Party Statement picker
+    (at most 50 per kind; suppliers / dealers show their ledger head)."""
+    from django.db.models import Q as _Q
+    from .account_statement import PARTY_LABELS, party_models
+    from .settlements import _ORDER, _SEARCH_FIELDS
+    kind = (request.query_params.get('kind') or '').strip().lower()
+    text = (request.query_params.get('q') or '').strip()
+    kinds = [kind] if kind in PARTY_LABELS else list(PARTY_LABELS)
+    out = []
+    for k in kinds:
+        model = party_models()[k]
+        qs = model.objects.all()
+        if k != 'customer':
+            qs = qs.select_related('ledger_account')
+        if text:
+            q = _Q()
+            for f in _SEARCH_FIELDS[k]:
+                q |= _Q(**{f'{f}__icontains': text})
+            qs = qs.filter(q)
+        for p in qs.order_by(_ORDER[k])[:50]:
+            code = {'customer': 'patient_code', 'dealer': 'dealer_code', 'supplier': 'supplier_code'}[k]
+            name = p.business_name if k == 'dealer' else p.name
+            acc = getattr(p, 'ledger_account', None) if k != 'customer' else None
+            out.append({'kind': k, 'kind_label': PARTY_LABELS[k], 'id': str(p.pk), 'code': getattr(p, code) or '',
+                        'name': name, 'phone': p.phone or '',
+                        'ledger_account_id': str(acc.pk) if acc is not None else None,
+                        'ledger_account': f"{acc.code} {acc.name}" if acc is not None else ''})
+    return {'results': out}
+
+
 @api_view(['GET'])
 @permission_classes([FinancePermission])
 def statement_view(request):
@@ -871,6 +957,12 @@ def statement_view(request):
     try:
         date_from = _date_param(request, 'from_date') or _date_param(request, 'date_from')
         date_to = _date_param(request, 'to_date') or _date_param(request, 'date_to') or timezone.localdate()
+        if (p.get('all_time') or '').lower() in ('1', 'true', 'yes'):
+            # All Time: from the very first posting to the last one, future-dated included.
+            from django.db.models import Max
+            date_from = None
+            last = JournalEntry.objects.aggregate(d=Max('date'))['d']
+            date_to = max(filter(None, (last, timezone.localdate())))
         branch_ids, branch_label = _cashbook_branches(request)
         data = statements.build(p.get('type'), p, date_from=date_from, date_to=date_to, branch_ids=branch_ids)
     except (AccountingError, ValueError) as exc:
@@ -1171,10 +1263,22 @@ def settlement_due_bills_view(request):
     bills = settlements.open_bills(kind, party_ids=[party], date_from=_date_param(request, 'date_from'),
                                    date_to=_date_param(request, 'date_to'),
                                    branch_ids=settlement_branches(request)).get(party, [])
-    money_fields = ('total', 'paid', 'due')
+    money_fields = ('total', 'paid', 'due', 'returned', 'adjusted')
+    total_due = sum((settlements.money(b['due']) for b in bills), settlements.ZERO)
     bills = [{k: (str(v) if k in money_fields else v) for k, v in b.items()} for b in bills]
-    return {'party_kind': kind, 'party': str(party), 'bills': bills,
-            'total_due': str(sum((settlements.money(b['due']) for b in bills), settlements.ZERO))}
+    body = {'party_kind': kind, 'party': str(party), 'bills': bills, 'total_due': str(total_due)}
+    if kind == 'supplier':
+        # Unapplied supplier credits (returns beyond their bill, advances, plain payments to the
+        # ledger): what Adjust Credit can set off against these bills.
+        from apps.purchasing.models import Supplier
+        from .supplier_credits import serialize_credit, supplier_credits
+        sup = Supplier.objects.filter(pk=party).first()
+        credits = supplier_credits(sup, branch_ids=settlement_branches(request)) if sup else []
+        credits = [c for c in credits if c['available'] > 0]
+        available = sum((c['available'] for c in credits), settlements.ZERO)
+        body.update(credits=[serialize_credit(c) for c in credits], available_credit=str(available),
+                    net_due=str(total_due - available))
+    return body
 
 
 def settlement_branches(request):
@@ -1244,6 +1348,53 @@ def settlement_batch_view(request, voucher):
         results = JournalEntrySerializer(results, many=True).data
     return Response({'results': results, 'duplicate': duplicate},
                     status=status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED)
+
+
+@_report
+def supplier_credits_view(request):
+    """GET settlements/supplier-credits/?party=<supplier id>[&all=1] — the supplier's credits
+    (purchase returns beyond their bill, advances, plain payments to its ledger) with what is
+    used / still available, plus its open bills: what the Adjust Credit dialog works from."""
+    from apps.purchasing.models import Supplier
+    from .supplier_credits import serialize_credit, supplier_credits
+    try:
+        party = uuid.UUID(str(request.query_params.get('party')))
+    except (ValueError, TypeError):
+        raise AccountingError('party must be a valid supplier id.')
+    supplier = Supplier.objects.filter(pk=party).first()
+    if supplier is None:
+        raise AccountingError('That supplier was not found.')
+    scope = settlement_branches(request)
+    credits = supplier_credits(supplier, branch_ids=scope)
+    if request.query_params.get('all') not in ('1', 'true'):
+        credits = [c for c in credits if c['available'] > 0]
+    bills = settlements.open_bills('supplier', party_ids=[party], branch_ids=scope).get(party, [])
+    money_fields = ('total', 'paid', 'due', 'returned', 'adjusted')
+    return {
+        'party': str(party), 'name': supplier.name, 'code': supplier.supplier_code or '',
+        'credits': [serialize_credit(c) for c in credits],
+        'available_credit': str(sum((c['available'] for c in credits), settlements.ZERO)),
+        'bills': [{k: (str(v) if k in money_fields else v) for k, v in b.items()} for b in bills],
+        'total_due': str(sum((b['due'] for b in bills), settlements.ZERO)),
+    }
+
+
+@api_view(['POST'])
+@permission_classes([FinancePermission])
+def credit_adjustment_view(request):
+    """POST settlements/adjust/ — apply supplier credits to its open bills (supplier_credits.py)."""
+    from .supplier_credits import CreditAdjustmentSerializer, post_credit_adjustment
+    ser = CreditAdjustmentSerializer(data=request.data)
+    ser.is_valid(raise_exception=True)
+    try:
+        _check_voucher_date(ser.validated_data['date'], request.user)
+        entry, created = post_credit_adjustment(ser.validated_data, user=request.user,
+                                                branch=_request_branch(request),
+                                                branch_ids=settlement_branches(request))
+    except AccountingError as exc:
+        return _error(exc)
+    return Response(dict(JournalEntrySerializer(entry).data, duplicate=not created),
+                    status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
 # ---------------------------------------------------------------------------

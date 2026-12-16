@@ -335,6 +335,9 @@ def ensure_tenant_defaults(tenant, *, branch_name='', fresh=False):
                 created.append('categories')
             if seed_default_services():
                 created.append('services')
+            from apps.sales.eye_test_types import seed_default_eye_test_types
+            if seed_default_eye_test_types():
+                created.append('eye test types')
 
         # Bill / label templates and the barcode series are otherwise created inside the first
         # print or product save.

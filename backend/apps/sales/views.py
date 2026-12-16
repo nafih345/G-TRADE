@@ -30,13 +30,19 @@ from .patient_utils import (
     find_duplicate_customer, find_duplicate_exam,
 )
 from .eye_test_fees import derive_fee_fields, fee_exam_ids, sync_invoice_eye_test_fees
+from .eye_test_types import apply_exam_test_types
 from .sales_report import build_sales_report, report_queryset
+from .invoice_prescription import resolve_prescriptions
+from . import order_status as order_lifecycle
+from .prescriptions import sync_invoice_prescription
+from apps.common.request_actor import actor_from_request
 from .eye_test_report import build_billing_reference
 from .eye_test_lookup import LOOKUP_LIMIT, discard_blockers, lookup_rows
 from apps.inventory.models import StockLedger
 from apps.inventory.stock_utils import adjust_branch_stock_many
 from apps.common.branch_mixins import BranchScopedViewSetMixin
 from apps.financial.banks import validate_bank_account
+from apps.deletions.mixins import ManagedDeleteMixin
 
 class SalesListPagination(PageSizePagination):
     """The site-wide page (settings PAGE_SIZE = 20) unless a screen asks for more with ?page_size=
@@ -79,13 +85,16 @@ class EyeExaminationSerializer(_BranchRefMixin, ModelSerializer):
     # "Pay during frame/lens purchase": the fee waits for the patient's next New Sale bill.
     # Input only — the stored outcome is fee_status (see eye_test_fees.derive_fee_fields).
     fee_deferred = serializers.BooleanField(write_only=True, required=False)
+    # Eye Test Master picks (ids). The server snapshots them into test_types with the price of
+    # the moment — see eye_test_types.apply_exam_test_types.
+    test_type_ids = serializers.ListField(child=serializers.CharField(), write_only=True, required=False)
     fee_invoice_number = SerializerMethodField()
     fee_bank_account_name = serializers.CharField(source='fee_bank_account.name', read_only=True, default=None)
 
     class Meta:
         model = EyeExamination
         fields = '__all__'
-        read_only_fields = ('fee_amount', 'fee_status', 'fee_invoice')
+        read_only_fields = ('fee_amount', 'fee_status', 'fee_invoice', 'test_types', 'test_types_total')
 
     def validate_fee_bank_account(self, value):
         return validate_bank_account(value)
@@ -95,6 +104,7 @@ class EyeExaminationSerializer(_BranchRefMixin, ModelSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        apply_exam_test_types(attrs, self.instance)  # before the fee: it may set procedure_charge
         fee = derive_fee_fields(attrs, self.instance)
         attrs.pop('fee_deferred', None)
         attrs.update(fee)
@@ -307,6 +317,19 @@ class RoundedDecimalField(serializers.DecimalField):
         return super().validate_precision(value)
 
 
+class InvoiceListSerializer(serializers.ListSerializer):
+    """Resolves every listed bill's fallback prescription in one batch (see
+    invoice_prescription.py) instead of a few queries per row."""
+
+    def to_representation(self, data):
+        rows = list(data.all() if hasattr(data, 'all') else data)
+        self.child._prescriptions = resolve_prescriptions(rows)
+        try:
+            return super().to_representation(rows)
+        finally:
+            self.child._prescriptions = None
+
+
 class InvoiceSerializer(ModelSerializer):
     # Money fields round to 2 places instead of 400-ing the whole bill (see RoundedDecimalField).
     serializer_field_mapping = {
@@ -348,13 +371,34 @@ class InvoiceSerializer(ModelSerializer):
     # disagree with the figures: PAID (paid covers net) / PARTIAL / UNPAID (nothing paid).
     payment_status = SerializerMethodField()
     balance_due = SerializerMethodField()
+    # Order lifecycle (order_status.py): set only through the order-status endpoint and the
+    # automatic moves, never by a bill save.
+    order_status_label = SerializerMethodField()
+
+    _prescriptions = None
 
     class Meta:
         model = Invoice
         fields = '__all__'
+        read_only_fields = ['order_status']
+        list_serializer_class = InvoiceListSerializer
+
+    def get_order_status_label(self, obj):
+        return order_lifecycle.label(obj.order_status)
+
+    def validate_prescription(self, value):
+        # New Sale's Rx grid snapshot — an object or nothing; never a stray string / list.
+        return value if isinstance(value, dict) else {}
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        # The bill's Prescription box: the Rx saved with it, else the best one on record.
+        if not data.get('prescription'):
+            batch = self._prescriptions
+            if batch is not None and instance.pk in batch:
+                data['prescription'] = batch[instance.pk]
+            else:
+                data['prescription'] = resolve_prescriptions([instance]).get(instance.pk, {})
         # Bills saved before the snapshot existed (or written outside this API) fall back to the
         # linked patient's name.
         if not is_real_customer_name(data.get('customer_name')):
@@ -467,12 +511,60 @@ class PaymentSerializer(ModelSerializer):
         return validate_bank_account(value)
 
 class ServiceSerializer(ModelSerializer):
+    """Service Master row. Tax is charged only when tax_applicable is ON (default OFF):
+    `tax_percentage` reads back as the rate actually billed — 0 while OFF — and
+    `configured_tax_percentage` as the stored rate (kept, not applied, while OFF)."""
+    configured_tax_percentage = SerializerMethodField()
+
     class Meta:
         model = Service
         fields = '__all__'
         # Auto-assigned in perform_create when omitted (same lesson as Invoice.invoice_number:
         # DRF required-field validation runs before perform_create, so it must be optional here).
         extra_kwargs = {'service_code': {'required': False}}
+
+    def get_configured_tax_percentage(self, obj):
+        return str(obj.tax_percentage if obj.tax_percentage is not None else '0.00')
+
+    def validate_tax_type(self, value):
+        value = str(value or '').strip().upper() or 'EXCLUSIVE'
+        if value not in ('EXCLUSIVE', 'INCLUSIVE'):
+            raise serializers.ValidationError('Tax Type must be EXCLUSIVE or INCLUSIVE.')
+        return value
+
+    def validate_tax_percentage(self, value):
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError('Tax rate must be between 0 and 100.')
+        return value
+
+    def validate_default_price(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError('Service price cannot be negative.')
+        return value
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        inst = self.instance
+        applicable = attrs.get('tax_applicable', inst.tax_applicable if inst else False)
+        if applicable:
+            rate = attrs.get('tax_percentage', inst.tax_percentage if inst else None)
+            if rate is None or rate <= 0:
+                raise serializers.ValidationError(
+                    {'tax_percentage': 'Enter the tax rate for this service, or switch Tax Applicable OFF.'})
+        elif 'tax_applicable' in attrs:
+            # Switched OFF by the administrator: the rate is 0, never a remembered one.
+            attrs['tax_percentage'] = Decimal('0')
+            attrs['tax_type'] = 'EXCLUSIVE'
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        from .bill_math import service_tax_config
+        applicable, rate, tax_type = service_tax_config(instance)
+        data['tax_applicable'] = applicable
+        data['tax_percentage'] = str(rate.quantize(Decimal('0.01')))
+        data['tax_type'] = tax_type
+        return data
 
 class CustomerViewSet(viewsets.ModelViewSet):
     # Ordered so paging through the list can't skip or repeat patients.
@@ -825,7 +917,8 @@ class EyeExaminationViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewset
         exam.delete()  # soft delete; the Test No stays used, so the series never repeats it
         return Response(status=204)
 
-class AppointmentViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class AppointmentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+    delete_policy = 'optical.appointment'  # DELETE goes through Delete Management (apps.deletions)
     queryset = Appointment.objects.all()
     serializer_class = AppointmentSerializer
     permission_classes = [permissions.AllowAny]
@@ -845,11 +938,12 @@ class AppointmentViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
         test_no = reserve_unused_test_numbers()[0]
         serializer.save(appointment_code=appointment_code, test_no=test_no, **_exam_branch_kwargs(self, serializer))
 
-class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     edit_module = 'sales'
     edit_ref_fields = ('invoice_number',)
     # Orders' "Update payment / delivery status" dialog and Mark Delivered aren't bill edits.
     edit_exempt_fields = ('fulfillment_status', 'delivered_at', 'fulfillment_notes', 'paid_amount', 'payment_method')
+    delete_policy = 'sales.document'  # DELETE goes through Delete Management (apps.deletions)
     queryset = Invoice.objects.all()
     serializer_class = InvoiceSerializer
     pagination_class = SalesListPagination
@@ -938,11 +1032,23 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
             self._update_inventory(invoice)
         if splits is not None:
             self._sync_billing_receipts(invoice, splits, banks, refs)
+        self._after_save(invoice, created=True)
         self._prefetch_for_response(invoice)
+
+    def _after_save(self, invoice, *, created=False, previous=None):
+        """Customer prescription record + order lifecycle status, in the save's transaction."""
+        sync_invoice_prescription(invoice)
+        order_lifecycle.sync_after_save(invoice, created=created, previous=previous,
+                                        actor=actor_from_request(self.request))
+
+    @staticmethod
+    def _lifecycle_snapshot(invoice):
+        return (invoice.document_type, invoice.status, invoice.fulfillment_status, invoice.delivered_at)
 
     @transaction.atomic
     def perform_update(self, serializer):
         instance = serializer.instance
+        previous = self._lifecycle_snapshot(instance)
         splits = self._payment_splits(serializer)
         banks, refs = self._payment_banks(splits)
         # Snapshot what this document had already taken out of stock BEFORE the save changes
@@ -955,6 +1061,10 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
         # Offer units this document already carried — an edit only re-checks units it adds.
         from apps.company.pricing_rules import document_offer_units
         offers_before = document_offer_units(instance.items.all())
+        # The tax each Service Master service on this bill was billed at: re-saving the bill keeps
+        # it, so a later Service Master change never re-taxes an existing bill.
+        service_tax_before = {str(it.service_id): (Decimal(str(it.tax_rate or 0)), bool(it.tax_inclusive))
+                              for it in instance.items.all() if it.service_id}
         # Items / receipts change from here on — drop get_queryset's prefetched copies so every
         # read below sees the new rows.
         instance._prefetched_objects_cache = {}
@@ -995,7 +1105,7 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
             # swapped for another product, and the document type may have changed. Move stock
             # by the net difference, so an edit never double-deducts or strands stock.
             invoice.items.all().delete()
-            self._save_items(invoice)
+            self._save_items(invoice, service_tax_before)
             self._enforce_prices(invoice)
             self._enforce_offers(invoice, offers_before)
             self._reconcile_inventory(invoice, stock_before)
@@ -1009,6 +1119,7 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
         # release the deferred eye test fees it carries.
         if had_eye_fees or fee_exam_ids(self.request.data.get('items') or []):
             sync_invoice_eye_test_fees(invoice)
+        self._after_save(invoice, previous=previous)
         self._prefetch_for_response(invoice)
 
     @transaction.atomic
@@ -1024,8 +1135,22 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
         Unpaged: the client always asks for a bounded date range."""
         # The mixin's branch-scoped rows, without get_queryset's read prefetches (the report
         # prefetches its own, with bank accounts and variant groups joined in).
+        from apps.company.cost_visibility import request_can_view_cost
+
         base = super().get_queryset()
-        return Response({'results': build_sales_report(report_queryset(base, request.query_params))})
+        show_cost = request_can_view_cost(request)
+        rows = build_sales_report(report_queryset(base, request.query_params), show_cost=show_cost)
+        return Response({'results': rows, 'can_view_cost': show_cost})
+
+    @action(detail=False, methods=['get'], url_path='customer-balances')
+    def customer_balances(self, request):
+        """Customer Sales Ledger & Balances: one row per customer with what they were billed in
+        ?date_from..date_to (Tax Invoices + Orders, cancelled bills left out) and what they owe
+        today across ALL their bills — the outstanding is never limited to the date range."""
+        from .customer_balances import build_customer_balances
+
+        base = super().get_queryset()
+        return Response({'results': build_customer_balances(base, request.query_params)})
 
     @action(detail=True, methods=['post'], url_path='send-whatsapp',
             permission_classes=[permissions.IsAuthenticated])
@@ -1058,6 +1183,7 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
             if missing:
                 return Response({'detail': 'Complete the lens prescription in New Sale first. ' + ' '.join(missing)},
                                 status=400)
+        previous = self._lifecycle_snapshot(invoice)
         invoice.document_type = target
         if request.data.get('renumber'):
             invoice.invoice_number = self._mint_invoice_number(target)
@@ -1073,9 +1199,50 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
             # A quotation never holds a deferred eye test fee; converting it claims (or, back to
             # a quotation, releases) the fees its lines carry.
             sync_invoice_eye_test_fees(invoice)
+            self._after_save(invoice, previous=previous)
         if self._commits_stock(invoice):
             self._update_inventory(invoice)
         return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=['post'], url_path='order-status')
+    def order_status(self, request, pk=None):
+        """Confirm Order / Update Order Status: {"status": "ORDER_CONFIRMED", "note": "..."}.
+        Not a bill edit — only the lifecycle status moves, and the change is written to history."""
+        invoice = self.get_object()
+        if not order_lifecycle.is_order(invoice):
+            return Response({'detail': 'Only a Sales / Lens Order has an order status.'}, status=400)
+        target = order_lifecycle.normalize(request.data.get('status'))
+        if not target:
+            return Response({'detail': 'Choose a valid order status.',
+                             'choices': order_lifecycle.ORDER_STATUSES}, status=400)
+        note = str(request.data.get('note') or '').strip()
+        current = invoice.order_status or ''
+        if current in order_lifecycle.TERMINAL and target != current and not note:
+            return Response({'detail': f'This order is {order_lifecycle.label(current)}. Add a note to explain '
+                                       'why it is being reopened.'}, status=400)
+        with transaction.atomic():
+            Invoice.all_objects.select_for_update().filter(pk=invoice.pk).first()
+            order_lifecycle.set_status(invoice, target, note=note, actor=actor_from_request(request))
+        self._prefetch_for_response(invoice)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=['get'], url_path='order-history')
+    def order_history(self, request, pk=None):
+        """View Order History: every lifecycle change, oldest first."""
+        invoice = self.get_object()
+        events = invoice.order_status_events.all().order_by('created_at')
+        return Response({
+            'id': str(invoice.pk), 'invoice_number': invoice.invoice_number,
+            'document_type': invoice.document_type,
+            'order_status': invoice.order_status, 'order_status_label': order_lifecycle.label(invoice.order_status),
+            'fulfillment_status': invoice.fulfillment_status or '',
+            'statuses': [{'value': k, 'label': v} for k, v in order_lifecycle.ORDER_STATUSES],
+            'events': [{
+                'id': str(e.pk), 'from_status': e.from_status, 'from_label': order_lifecycle.label(e.from_status),
+                'to_status': e.to_status, 'to_label': order_lifecycle.label(e.to_status),
+                'source': e.source, 'note': e.note, 'actor': e.actor, 'at': e.created_at.isoformat(),
+            } for e in events],
+        })
 
     def _payment_splits(self, serializer):
         """Validated {mode: Decimal} from the request's `payment_splits` (New Sale's Cash / Card /
@@ -1097,7 +1264,10 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
                 raise serializers.ValidationError({'payment_splits': f'{label} amount cannot be negative.'})
             splits[key] = amount
 
-        net = serializer.validated_data.get('net_amount')
+        # The server prices the bill itself when the client re-sends it (see _price_items).
+        net = self._server_net(serializer.instance)
+        if net is None:
+            net = serializer.validated_data.get('net_amount')
         if net is None:
             net = serializer.instance.net_amount if serializer.instance is not None else 0
         net = Decimal(str(net or 0))
@@ -1305,7 +1475,7 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
             keep.customer_name = customer_name
             keep.save()
 
-    def _save_items(self, invoice):
+    def _save_items(self, invoice, previous_service_tax=None):
         # `items` is read-only on the serializer (see InvoiceSerializer) since ModelSerializer
         # can't write a reverse-FK nested list on its own — read the raw list straight from the
         # request body instead.
@@ -1345,13 +1515,19 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
                                            'stock_unit': unit if unit in SELLING_UNITS else PAIR}
             lens.append(cleaned or {})
 
+        # Service lines link to a Service Master row only when it is one of this store's (an
+        # out-of-date picker id must not break the FK) — the row also gives the line its tax.
+        wanted_services = {str(raw.get('service')) for raw in raw_items if _is_uuid(raw.get('service'))}
+        services = {str(svc.pk): svc for svc in Service.all_objects.filter(pk__in=wanted_services)} \
+            if wanted_services else {}
+
         # bulk_create skips InvoiceItem's post_save, which only re-queues the invoice's journal —
         # already queued by the invoice's own save, and booked after commit with these lines.
-        InvoiceItem.objects.bulk_create([
+        items = [
             InvoiceItem(
                 invoice=invoice,
                 product_id=str(raw.get('product')) if str(raw.get('product')) in known else None,
-                service_id=raw.get('service') or None,
+                service_id=str(raw.get('service')) if str(raw.get('service')) in services else None,
                 item_type=raw.get('item_type') or raw.get('itemType') or 'PRODUCT',
                 service_details=raw.get('service_details') or raw.get('serviceDetails') or None,
                 description=raw.get('description') or raw.get('name') or '',
@@ -1365,7 +1541,107 @@ class InvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.Model
                 **lens_fields,
             )
             for raw, lens_fields in zip(raw_items, lens)
-        ])
+        ]
+        self._price_items(invoice, items, raw_items, services, previous_service_tax or {})
+        InvoiceItem.objects.bulk_create(items)
+
+    @staticmethod
+    def _bill_lines(raw_items, services, previous_service_tax, service_ids=None):
+        """The bill_math input for each raw line: qty, price, own discount (Rs), tax rate and
+        inclusive flag — the Service Master's (or the rate an edited bill already billed the
+        service at) for a service line, the client's for anything else."""
+        from apps.company.localization import get_preference
+
+        from .bill_math import ZERO, dec, service_tax_config
+
+        tax_on = get_preference('tax_enabled') is not False
+        lines = []
+        for idx, raw in enumerate(raw_items):
+            sid = service_ids[idx] if service_ids is not None else (
+                str(raw.get('service')) if str(raw.get('service')) in services else None)
+            inclusive = bool(raw.get('tax_inclusive'))
+            rate = dec(raw.get('tax_rate') or raw.get('taxPercent'))
+            if sid:
+                if sid in previous_service_tax:
+                    rate, inclusive = previous_service_tax[sid]
+                else:
+                    _, rate, tax_type = service_tax_config(services[sid])
+                    inclusive = tax_type == 'INCLUSIVE'
+                    if not tax_on:
+                        rate, inclusive = ZERO, False
+            lines.append({'qty': raw.get('quantity') or raw.get('qty') or 1,
+                          'price': raw.get('unit_price') or raw.get('price') or 0,
+                          'discount': dec(raw.get('discount')), 'rate': rate, 'inclusive': inclusive,
+                          'has_disc': 'discount' in raw})
+        return lines
+
+    def _server_net(self, instance=None):
+        """The net payable the server will store for this request, or None when the request
+        doesn't re-price the bill (no `bill_discount` + `items`)."""
+        data = self.request.data if isinstance(self.request.data, dict) else {}
+        if 'bill_discount' not in data or 'items' not in data:
+            return None
+        from .bill_math import compute_bill, dec
+        raw_items = data.get('items') or []
+        wanted = {str(raw.get('service')) for raw in raw_items if _is_uuid(raw.get('service'))}
+        services = {str(svc.pk): svc for svc in Service.all_objects.filter(pk__in=wanted)} if wanted else {}
+        previous = {}
+        if instance is not None:
+            previous = {str(it.service_id): (Decimal(str(it.tax_rate or 0)), bool(it.tax_inclusive))
+                        for it in instance.items.all() if it.service_id}
+        _, totals = compute_bill(self._bill_lines(raw_items, services, previous), dec(data.get('bill_discount')))
+        return totals['net']
+
+    def _price_items(self, invoice, items, raw_items, services, previous_service_tax):
+        """The server's say on a bill's money (apps/sales/bill_math.py).
+
+        Service lines take their tax from the Service Master (Tax Applicable OFF = 0%) — or, when
+        an edit re-saves a service the bill already carried, the rate it was billed at, so editing
+        an old bill never re-taxes it. A client that sends `bill_discount` (New Sale) gets every
+        line and the header totals recomputed here: the bill-level discount is spread over the
+        lines so tax is charged on the discounted amount, and discount_amount carries ALL the
+        discounts, which is what the journal's Discount Allowed line books.
+
+        Older clients (no `bill_discount`) keep their figures; only a header discount that left out
+        the bill-level discount is made whole, so the journal still shows the discount."""
+        from .bill_math import ZERO, compute_bill, dec, money
+
+        data = self.request.data if isinstance(self.request.data, dict) else {}
+        lines = self._bill_lines(raw_items, services, previous_service_tax,
+                                 service_ids=[it.service_id for it in items])
+
+        if 'bill_discount' in data:
+            priced, totals = compute_bill(lines, dec(data.get('bill_discount')))
+            for it, res in zip(items, priced):
+                it.tax_rate = res['rate']
+                it.tax_inclusive = res['inclusive']
+                it.discount_amount = res['discount']
+                it.bill_discount_share = res['bill_share']
+                it.tax_amount = res['tax']
+                it.subtotal = res['total']
+            header = {'total_amount': totals['gross'], 'discount_amount': totals['discount'],
+                      'bill_discount': totals['bill_discount'], 'tax_amount': totals['tax'],
+                      'net_amount': totals['net']}
+        else:
+            for it, line in zip(items, lines):
+                if line['has_disc']:
+                    it.discount_amount = money(line['discount'])
+            header = {}
+            if lines and all(l['has_disc'] for l in lines):
+                line_disc = sum((money(l['discount']) for l in lines), ZERO)
+                bill_disc = max(sum((money(it.subtotal) for it in items), ZERO) - money(invoice.net_amount), ZERO)
+                if line_disc + bill_disc > money(invoice.discount_amount) + Decimal('0.009'):
+                    header = {'discount_amount': line_disc + bill_disc, 'bill_discount': bill_disc}
+
+        changed = [f for f, v in header.items() if money(getattr(invoice, f)) != v or getattr(invoice, f) is None]
+        if changed:
+            for f in changed:
+                setattr(invoice, f, header[f])
+            fields = list(changed)
+            if 'net_amount' in changed and invoice.status not in ('DRAFT', 'CANCELLED'):
+                invoice.status = settle_payment_status(invoice.status, invoice.net_amount, invoice.paid_amount)
+                fields.append('status')
+            invoice.save(update_fields=fields + ['updated_at'] if hasattr(invoice, 'updated_at') else fields)
 
     def _enforce_prices(self, invoice):
         """Settings → Pricing Rules & Offers: refuse (400 `below_cost`, whole save rolled back) a
@@ -1508,7 +1784,9 @@ def _relink_unknown_products(raw_items, known):
     return out
 
 
-class PaymentViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class PaymentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+    delete_policy = 'sales.payment'  # DELETE goes through Delete Management (apps.deletions)
+    legacy_delete_action = 'void'
     queryset = Payment.objects.all()
     serializer_class = PaymentSerializer
     pagination_class = SalesListPagination
@@ -1563,11 +1841,11 @@ def _next_service_code():
 
 
 DEFAULT_SERVICES = (
-    ('SRV001', 'Frame Repair', 'Repair of broken hinge, temple or frame front', 250, 18),
-    ('SRV002', 'Frame Fitting', 'Fitting and alignment of new spectacles', 100, 18),
-    ('SRV003', 'Frame Adjustment', 'Re-adjustment of frame for comfortable fit', 50, 18),
-    ('SRV004', 'Cleaning Service', 'Ultrasonic cleaning of frame and lenses', 50, 18),
-    ('SRV005', 'Parts Replacement', 'Replacement of nose pads, screws or temple tips', 0, 18),
+    ('SRV001', 'Frame Repair', 'Repair of broken hinge, temple or frame front', 250),
+    ('SRV002', 'Frame Fitting', 'Fitting and alignment of new spectacles', 100),
+    ('SRV003', 'Frame Adjustment', 'Re-adjustment of frame for comfortable fit', 50),
+    ('SRV004', 'Cleaning Service', 'Ultrasonic cleaning of frame and lenses', 50),
+    ('SRV005', 'Parts Replacement', 'Replacement of nose pads, screws or temple tips', 0),
 )
 
 
@@ -1577,8 +1855,10 @@ def seed_default_services():
     if Service.all_objects.exists():
         return 0
     Service.objects.bulk_create([
-        Service(service_code=code, name=name, description=desc, default_price=price, tax_percentage=tax)
-        for code, name, desc, price, tax in DEFAULT_SERVICES])
+        # Tax OFF / 0% — the administrator switches tax on per service when it applies.
+        Service(service_code=code, name=name, description=desc, default_price=price,
+                tax_applicable=False, tax_percentage=0, category='Optical Service')
+        for code, name, desc, price in DEFAULT_SERVICES])
     return len(DEFAULT_SERVICES)
 
 
@@ -1857,10 +2137,11 @@ def _wholesale_doc_filters(qs, params, number_field, date_field):
     return qs
 
 
-class WholesaleQuotationViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class WholesaleQuotationViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     """Wholesale -> Quotations. Estimates only: they never reserve or move stock.
     Branch-scoped (P1 Task 5): stamped with the working branch, visible in that branch."""
+    delete_policy = 'wholesale.quotation'  # DELETE goes through Delete Management (apps.deletions)
     queryset = WholesaleQuotation.objects.select_related('dealer').order_by('-date', '-created_at')
     serializer_class = WholesaleQuotationSerializer
     permission_classes = [permissions.AllowAny]
@@ -1902,11 +2183,12 @@ class WholesaleQuotationViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet)
         return Response(self.get_serializer(quote).data)
 
 
-class WholesaleOrderViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class WholesaleOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     """Wholesale -> Wholesale Orders. A CONFIRMED order reserves its units (Stock Overview
     "Ordered"); the Wholesale POS invoice that bills it deducts them and marks it BILLED
     (sales.wholesale_orders)."""
+    delete_policy = 'wholesale.order'  # DELETE goes through Delete Management (apps.deletions)
     queryset = WholesaleOrder.objects.select_related('dealer', 'invoice').order_by('-order_date', '-created_at')
     serializer_class = WholesaleOrderSerializer
     permission_classes = [permissions.AllowAny]
@@ -2127,7 +2409,7 @@ class WholesaleDeliveryChallanViewSet(BranchScopedViewSetMixin, viewsets.ModelVi
     def perform_create(self, serializer):
         serializer.save(**_inherit_branch(self, serializer, serializer.validated_data.get('order')))
 
-class WholesaleInvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     edit_module = 'wholesale'
     edit_ref_fields = ('invoice_number',)
@@ -2138,6 +2420,7 @@ class WholesaleInvoiceViewSet(EditApprovalMixin, BranchScopedViewSetMixin, views
         # The sync's one-off backfill of `details` onto a row posted before details existed.
         return set(request.data or {}) == {'details'} and not row.get('details')
 
+    delete_policy = 'wholesale.invoice'  # DELETE goes through Delete Management (apps.deletions)
     queryset = WholesaleInvoice.objects.select_related('dealer').order_by('-invoice_date', '-created_at')
     serializer_class = WholesaleInvoiceSerializer
     permission_classes = [permissions.AllowAny]
@@ -2221,9 +2504,11 @@ class WholesalePaymentCollectionViewSet(BranchScopedViewSetMixin, viewsets.Model
         serializer.save()
 
 
-class WholesaleReturnViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class WholesaleReturnViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     """Branch-scoped (P1 Task 5): a return follows the branch of the invoice it credits."""
+    delete_policy = 'wholesale.return'  # DELETE goes through Delete Management (apps.deletions)
+    legacy_delete_action = 'void'
     queryset = WholesaleReturn.objects.all()
     serializer_class = WholesaleReturnSerializer
     permission_classes = [permissions.AllowAny]

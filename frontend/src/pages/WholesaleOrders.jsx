@@ -39,6 +39,7 @@ import { navScopeProps, selectOnFocusProps, zeroAsBlank } from './wholesale/keyb
 import { setLinePrice, shownPrice } from '../utils/wholesalePricing';
 import { describeApiError } from '../utils/apiWriteGuard';
 import { notify } from '../utils/notify';
+import DeleteActionButton from '../components/common/DeleteActionButton';
 import { printBill } from '../billing/printBill';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, getTaxLabel, getTaxRegLabel } from '../utils/localeFormat.js';
@@ -742,6 +743,9 @@ export default function WholesaleOrders({ kind = 'order' }) {
                           {open && <Tooltip title="Edit"><IconButton size="small" onClick={() => openEditor(d)}><EditIcon fontSize="small" /></IconButton></Tooltip>}
                           <Tooltip title="Print"><IconButton size="small" onClick={() => printDoc(d)}><PrintIcon fontSize="small" /></IconButton></Tooltip>
                           {open && <Tooltip title="Cancel"><IconButton size="small" color="error" onClick={() => cancelDoc(d)}><CancelIcon fontSize="small" /></IconButton></Tooltip>}
+                          <DeleteActionButton docType={isOrder ? 'wholesale.order' : 'wholesale.quotation'} id={String(d.id)}
+                            label={meta.noun} number={d.number} party={d.dealerName}
+                            onDone={() => { loadDocs(); if (isOrder) loadReservations(); }} />
                         </Stack>
                       )}
                     </TableCell>

@@ -5362,5 +5362,5856 @@
    }
   },
   "id": "purchase-return-a4"
+ },
+ {
+  "preset_key": "lens-order-a5",
+  "name": "Lens Order Confirmation (A5)",
+  "template_type": "CUSTOM",
+  "description": "Order confirmation: status, frame + lens with power, full prescription, advance and balance.",
+  "paper_size": "A5",
+  "orientation": "portrait",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 47.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 18.0,
+       "h": 14.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 20.0,
+       "y": 0.0,
+       "w": 54.0,
+       "h": 20.0,
+       "style": {
+        "fontSize": 7.0,
+        "shrinkToFit": true
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": false,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 13.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 76.0,
+       "y": 0.0,
+       "w": 56.0,
+       "h": 7.0,
+       "style": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 76.0,
+       "y": 8.0,
+       "w": 56.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Order No"
+        },
+        {
+         "field": "document.date",
+         "label": "Order Date"
+        },
+        {
+         "field": "document.orderStatus",
+         "label": "Status"
+        },
+        {
+         "field": "document.salesperson",
+         "label": "Optometrist"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 21.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 23.0,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.6,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 25.0,
+       "w": 132.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Customer",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": false
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 35.0,
+     "elements": [
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 70.0,
+       "y": 0.0,
+       "w": 62.0,
+       "h": 24.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 10.5,
+        "fontWeight": 800,
+        "color": "#0f766e"
+       },
+       "divider": true
+      },
+      {
+       "id": "notes",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "field": "document.notes",
+       "label": "Notes",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 0.0,
+       "y": 14.0,
+       "w": 40.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Customer Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "sign2",
+       "type": "signature",
+       "x": 72.0,
+       "y": 25.0,
+       "w": 60.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Authorised Signatory",
+       "showLine": true,
+       "showCompany": true,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 132.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "center"
+       },
+       "text": "Order confirmed. We will inform you when your spectacles are ready for collection."
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 6.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Frame / Lens",
+        "width": 64.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 10.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 20.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 7.5,
+       "fontWeight": 700,
+       "color": "#134e4a",
+       "bg": "#ccfbf1"
+      },
+      "bodyStyle": {
+       "fontSize": 8.0
+      },
+      "rowPadding": 1.2,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": false,
+      "zebraColor": "#f8fafc",
+      "borders": "grid",
+      "borderColor": "#99f6e4",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "lens-order-a5"
+ },
+ {
+  "preset_key": "prescription-a5",
+  "name": "Prescription / Rx (A5)",
+  "template_type": "CUSTOM",
+  "description": "Customer prescription: OD / OS SPH, CYL, AXIS, ADD, prism, VA, PD, doctor and review date.",
+  "paper_size": "A5",
+  "orientation": "portrait",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#1e3a8a",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 38.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 20.0,
+       "h": 15.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 23.0,
+       "y": 0.0,
+       "w": 50.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 7.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 13.0,
+       "nameColor": "#1e3a8a"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 76.0,
+       "y": 0.0,
+       "w": 56.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#1e3a8a",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 76.0,
+       "y": 9.0,
+       "w": 56.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 18.5,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#1e3a8a",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 20.5,
+       "w": 132.0,
+       "h": 17.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 21.7,
+       "w": 63.0,
+       "h": 15.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 22.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 67.0,
+       "y": 21.7,
+       "w": 61.0,
+       "h": 15.0,
+       "style": {
+        "fontSize": 7.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 22.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 82.0,
+       "y": 0.0,
+       "w": 50.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 82.0,
+       "y": 5.0,
+       "w": 50.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 76.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 92.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 92.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": false
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": false
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": false
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": false
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": false
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": false
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": false
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": false
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": false
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": false
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": false
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": false
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": false
+      }
+     ],
+     "style": {
+      "fontSize": 8.0,
+      "valueSize": 9.5,
+      "titleSize": 8.0,
+      "titleColor": "#1e3a8a",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "prescription-a5"
+ },
+ {
+  "preset_key": "prescription-a4",
+  "name": "Prescription / Rx (A4)",
+  "template_type": "CUSTOM",
+  "description": "Full-page customer prescription with doctor signature.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 12,
+   "right": 12,
+   "bottom": 12,
+   "left": 12
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#1e3a8a",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.5,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 44.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 19.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 88.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 16.0,
+       "nameColor": "#1e3a8a"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 120.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 13.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#1e3a8a",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 120.0,
+       "y": 9.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 22.5,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#1e3a8a",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 24.5,
+       "w": 186.0,
+       "h": 19.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 25.7,
+       "w": 90.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 94.0,
+       "y": 25.7,
+       "w": 88.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 60.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 126.0,
+       "y": 5.0,
+       "w": 60.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 120.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 146.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 146.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": false
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": false
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": false
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": false
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": false
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": false
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": false
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": false
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": false
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": false
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": false
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": false
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": false
+      }
+     ],
+     "style": {
+      "fontSize": 8.5,
+      "valueSize": 10.5,
+      "titleSize": 8.5,
+      "titleColor": "#1e3a8a",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "prescription-a4"
+ },
+ {
+  "preset_key": "prescription-80",
+  "name": "Prescription / Rx (80 mm)",
+  "template_type": "THERMAL_80",
+  "description": "Prescription on an 80 mm roll.",
+  "paper_size": "80mm",
+  "orientation": "portrait",
+  "margins": {
+   "top": 3,
+   "right": 3,
+   "bottom": 3,
+   "left": 3
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Thermal",
+    "useBrand": false,
+    "primary": "#000000",
+    "accent": "#000000",
+    "text": "#000000",
+    "muted": "#000000",
+    "border": "#000000",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Courier New', Courier, monospace",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": false,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 56.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 28.0,
+       "y": 0.0,
+       "w": 18.0,
+       "h": 9.0,
+       "style": {
+        "align": "center"
+       },
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 0.0,
+       "y": 9.5,
+       "w": 74.0,
+       "h": 15.0,
+       "style": {
+        "fontSize": 7.5,
+        "shrinkToFit": true,
+        "align": "center"
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": false,
+        "address": true,
+        "phone": true,
+        "email": false,
+        "website": false,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 12.0,
+       "nameColor": "#000000"
+      },
+      {
+       "id": "rule1",
+       "type": "line",
+       "x": 0.0,
+       "y": 25.0,
+       "w": 74.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 0.0,
+       "y": 26.0,
+       "w": 74.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 9.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "align": "center"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 0.0,
+       "y": 31.0,
+       "w": 74.0,
+       "h": 23.5,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age"
+        },
+        {
+         "field": "exam.number",
+         "label": "Test"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 11.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule2",
+       "type": "line",
+       "x": 0.0,
+       "y": 55.0,
+       "w": 74.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#000000",
+       "lineStyle": "dashed"
+      }
+     ]
+    },
+    "summary": {
+     "height": 10.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 0.0,
+       "y": 1.0,
+       "w": 74.0,
+       "h": 4.0,
+       "style": {
+        "fontSize": 8.0,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "text",
+       "x": 0.0,
+       "y": 5.0,
+       "w": 74.0,
+       "h": 4.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "text": "Doctor / Optometrist"
+      }
+     ]
+    },
+    "footer": {
+     "height": 0,
+     "elements": []
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 1.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": false
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": false
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": false
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": false
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": false
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": false
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": false
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": false
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": false
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": false
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": false
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": false
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": false
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": false
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": false
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": false
+      }
+     ],
+     "style": {
+      "fontSize": 7.5,
+      "valueSize": 8.0,
+      "titleSize": 7.5,
+      "titleColor": "#000000",
+      "headerBg": "#ffffff",
+      "headerColor": "#0f172a",
+      "borderColor": "#000000",
+      "borders": "rows",
+      "rowPadding": 0.6,
+      "gap": 1.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "prescription-80"
+ },
+ {
+  "preset_key": "order-rx-a4",
+  "name": "Order + Prescription (A4)",
+  "template_type": "CUSTOM",
+  "description": "Sales order with the full prescription, lines, payment and both signatures.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#134e4a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 9.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 56.0,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 20.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 95.0,
+       "h": 27.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": true,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 64.0,
+       "h": 9.0,
+       "style": {
+        "fontSize": 15.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right",
+        "letterSpacing": 0.5
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 126.0,
+       "y": 10.0,
+       "w": 64.0,
+       "h": 19.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.number",
+         "label": "Order No"
+        },
+        {
+         "field": "document.date",
+         "label": "Order Date"
+        },
+        {
+         "field": "document.orderStatus",
+         "label": "Order Status"
+        },
+        {
+         "field": "document.paymentStatus",
+         "label": "Payment"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 29.5,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.8,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "party",
+       "type": "partyBlock",
+       "x": 0.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 8.5,
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "padding": 2.0,
+        "borderWidth": 0.3,
+        "borderSides": "all",
+        "radius": 1.5
+       },
+       "protected": true,
+       "title": "Customer",
+       "variant": "billing",
+       "show": {
+        "title": true,
+        "name": true,
+        "code": true,
+        "phone": true,
+        "email": false,
+        "address": true,
+        "gstin": true
+       }
+      },
+      {
+       "id": "meta2",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 32.0,
+       "w": 92.0,
+       "h": 22.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "document.salesperson",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "document.fulfillmentStatus",
+         "label": "Lab Stage"
+        },
+        {
+         "field": "document.deliveryDate",
+         "label": "Delivered"
+        },
+        {
+         "field": "document.branch",
+         "label": "Branch"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 28.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 38.0,
+     "elements": [
+      {
+       "id": "totals",
+       "type": "totals",
+       "x": 120.0,
+       "y": 0.0,
+       "w": 70.0,
+       "h": 36.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "protected": true,
+       "rows": [
+        {
+         "key": "subtotal",
+         "label": ""
+        },
+        {
+         "key": "discount",
+         "label": ""
+        },
+        {
+         "key": "tax",
+         "label": "Total Tax"
+        },
+        {
+         "key": "roundOff",
+         "label": ""
+        },
+        {
+         "key": "grandTotal",
+         "label": "",
+         "always": true
+        },
+        {
+         "key": "paid",
+         "label": "Amount Paid",
+         "always": true
+        },
+        {
+         "key": "balance",
+         "label": "Balance Due",
+         "always": true
+        }
+       ],
+       "grandStyle": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "color": "#0f766e"
+       },
+       "divider": true
+      },
+      {
+       "id": "notes",
+       "type": "field",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 112.0,
+       "h": 16.0,
+       "style": {
+        "fontSize": 8.0
+       },
+       "field": "document.notes",
+       "label": "Notes",
+       "labelPosition": "top",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": "",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 0.0,
+       "y": 22.0,
+       "w": 55.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Customer Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "sign2",
+       "type": "signature",
+       "x": 60.0,
+       "y": 22.0,
+       "w": 55.0,
+       "h": 14.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      }
+     ]
+    },
+    "footer": {
+     "height": 8.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 190.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fthanks",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.5,
+       "w": 145.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b"
+       },
+       "text": "Thank you! Your prescription is kept on file for your next visit."
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 145.0,
+       "y": 1.5,
+       "w": 45.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 7.5,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 3.0,
+     "table": {
+      "columns": [
+       {
+        "key": "slno",
+        "label": "#",
+        "width": 5.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "name",
+        "label": "Frame / Lens / Service",
+        "width": 55.0,
+        "align": "left",
+        "visible": true
+       },
+       {
+        "key": "qty",
+        "label": "Qty",
+        "width": 8.0,
+        "align": "center",
+        "visible": true
+       },
+       {
+        "key": "rate",
+        "label": "Rate",
+        "width": 14.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "discount",
+        "label": "Disc",
+        "width": 9.0,
+        "align": "right",
+        "visible": true
+       },
+       {
+        "key": "total",
+        "label": "Amount",
+        "width": 14.0,
+        "align": "right",
+        "visible": true
+       }
+      ],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#134e4a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": false,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    }
+   }
+  },
+  "id": "order-rx-a4"
+ },
+ {
+  "preset_key": "eye-test-report-a4",
+  "name": "Eye Test Report (A4)",
+  "template_type": "CUSTOM",
+  "description": "Letterhead, patient details, final Rx, visual acuity, refraction, findings, diagnosis and advice.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 12,
+   "right": 12,
+   "bottom": 12,
+   "left": 12
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.5,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 44.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 19.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 88.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 16.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 120.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 13.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 120.0,
+       "y": 9.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 22.5,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 24.5,
+       "w": 186.0,
+       "h": 19.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 25.7,
+       "w": 90.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 94.0,
+       "y": 25.7,
+       "w": 88.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 60.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 126.0,
+       "y": 5.0,
+       "w": 60.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 120.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 146.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 146.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": true
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": true
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": true
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": true
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": true
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": true
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": true
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": true
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": true
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": true
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": true
+      },
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": true
+      }
+     ],
+     "style": {
+      "fontSize": 8.5,
+      "valueSize": 10.5,
+      "titleSize": 8.5,
+      "titleColor": "#0f766e",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "eye-test-report-a4"
+ },
+ {
+  "preset_key": "eye-test-report-a5",
+  "name": "Eye Test Report (A5)",
+  "template_type": "CUSTOM",
+  "description": "Half-page eye test report; long examinations continue on a second page.",
+  "paper_size": "A5",
+  "orientation": "portrait",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.0,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 38.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 20.0,
+       "h": 15.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 23.0,
+       "y": 0.0,
+       "w": 50.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 7.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": false,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 13.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 76.0,
+       "y": 0.0,
+       "w": 56.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 11.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 76.0,
+       "y": 9.0,
+       "w": 56.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 18.5,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 20.5,
+       "w": 132.0,
+       "h": 17.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 21.7,
+       "w": 63.0,
+       "h": 15.0,
+       "style": {
+        "fontSize": 7.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 22.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 67.0,
+       "y": 21.7,
+       "w": 61.0,
+       "h": 15.0,
+       "style": {
+        "fontSize": 7.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 22.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 82.0,
+       "y": 0.0,
+       "w": 50.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 82.0,
+       "y": 5.0,
+       "w": 50.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 76.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 132.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 92.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 92.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": true
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": true
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": true
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": true
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": true
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": true
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": true
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": true
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": true
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": true
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": true
+      },
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": true
+      }
+     ],
+     "style": {
+      "fontSize": 8.0,
+      "valueSize": 9.5,
+      "titleSize": 8.0,
+      "titleColor": "#0f766e",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "eye-test-report-a5"
+ },
+ {
+  "preset_key": "eye-test-report-a4l",
+  "name": "Eye Test Report (A4 landscape)",
+  "template_type": "CUSTOM",
+  "description": "Wide eye test report for landscape paper.",
+  "paper_size": "A4",
+  "orientation": "landscape",
+  "margins": {
+   "top": 10,
+   "right": 10,
+   "bottom": 10,
+   "left": 10
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.5,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 44.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 19.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 179.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 17.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 211.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 13.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 211.0,
+       "y": 9.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 22.5,
+       "w": 277.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 24.5,
+       "w": 277.0,
+       "h": 19.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 25.7,
+       "w": 135.5,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 139.5,
+       "y": 25.7,
+       "w": 133.5,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 217.0,
+       "y": 0.0,
+       "w": 60.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 217.0,
+       "y": 5.0,
+       "w": 60.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 211.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 277.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 237.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 237.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": true
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": true
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": true
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": true
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": true
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": true
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": true
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": true
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": true
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": true
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": true
+      },
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": true
+      }
+     ],
+     "style": {
+      "fontSize": 9.0,
+      "valueSize": 10.5,
+      "titleSize": 9.0,
+      "titleColor": "#0f766e",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "eye-test-report-a4l"
+ },
+ {
+  "preset_key": "clinical-exam-a4",
+  "name": "Clinical Examination Report (A4)",
+  "template_type": "CUSTOM",
+  "description": "Full clinical record: history, previous glasses, acuity, refraction, findings, Rx and advice.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 12,
+   "right": 12,
+   "bottom": 12,
+   "left": 12
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#1e3a8a",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.5,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 44.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 19.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 88.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 16.0,
+       "nameColor": "#1e3a8a"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 120.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 13.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#1e3a8a",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 120.0,
+       "y": 9.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 22.5,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#1e3a8a",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 24.5,
+       "w": 186.0,
+       "h": 19.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 25.7,
+       "w": 90.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 94.0,
+       "y": 25.7,
+       "w": 88.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 60.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 126.0,
+       "y": 5.0,
+       "w": 60.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 120.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 146.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 146.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": true
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": true
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": true
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": true
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": true
+      },
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": true
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": true
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": true
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": true
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": true
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": true
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": true
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": true
+      },
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": true
+      }
+     ],
+     "style": {
+      "fontSize": 8.5,
+      "valueSize": 10.5,
+      "titleSize": 8.5,
+      "titleColor": "#1e3a8a",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "clinical-exam-a4"
+ },
+ {
+  "preset_key": "eye-test-rx-a4",
+  "name": "Eye Test + Prescription (A4)",
+  "template_type": "CUSTOM",
+  "description": "The prescription first, then acuity, findings, diagnosis, advice and next review.",
+  "paper_size": "A4",
+  "orientation": "portrait",
+  "margins": {
+   "top": 12,
+   "right": 12,
+   "bottom": 12,
+   "left": 12
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.5,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 44.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 19.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 88.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 16.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 120.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 13.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 120.0,
+       "y": 9.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 22.5,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 24.5,
+       "w": 186.0,
+       "h": 19.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 25.7,
+       "w": 90.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 94.0,
+       "y": 25.7,
+       "w": 88.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 126.0,
+       "y": 0.0,
+       "w": 60.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 126.0,
+       "y": 5.0,
+       "w": 60.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 120.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 186.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 146.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 146.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": true
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": true
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": true
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": true
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": true
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": true
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": true
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": true
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": true
+      },
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": true
+      }
+     ],
+     "style": {
+      "fontSize": 8.5,
+      "valueSize": 10.5,
+      "titleSize": 8.5,
+      "titleColor": "#0f766e",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "eye-test-rx-a4"
+ },
+ {
+  "preset_key": "eye-test-rx-a5l",
+  "name": "Eye Test + Prescription (A5 landscape)",
+  "template_type": "CUSTOM",
+  "description": "Combined eye test and prescription on landscape A5.",
+  "paper_size": "A5",
+  "orientation": "landscape",
+  "margins": {
+   "top": 8,
+   "right": 8,
+   "bottom": 8,
+   "left": 8
+  },
+  "config": {
+   "schema": 2,
+   "theme": {
+    "name": "Teal",
+    "useBrand": false,
+    "primary": "#0f766e",
+    "accent": "#0f172a",
+    "text": "#0f172a",
+    "muted": "#64748b",
+    "border": "#cbd5e1",
+    "headerBg": "#0f172a",
+    "headerText": "#ffffff",
+    "fontFamily": "'Segoe UI', Arial, sans-serif",
+    "fontSize": 8.5,
+    "lineHeight": 1.3
+   },
+   "format": {
+    "currencySymbol": "\u20b9",
+    "decimals": 2,
+    "dateFormat": "DD-MM-YYYY",
+    "thousands": "indian",
+    "zeroAsDash": false
+   },
+   "page": {
+    "headerOnEveryPage": true,
+    "summaryAt": "after-items",
+    "background": ""
+   },
+   "bands": {
+    "header": {
+     "height": 44.5,
+     "elements": [
+      {
+       "id": "logo",
+       "type": "logo",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 26.0,
+       "h": 19.0,
+       "style": {},
+       "fit": "contain"
+      },
+      {
+       "id": "company",
+       "type": "companyBlock",
+       "x": 29.0,
+       "y": 0.0,
+       "w": 96.0,
+       "h": 21.0,
+       "style": {
+        "fontSize": 8.0,
+        "shrinkToFit": true,
+        "lineHeight": 1.3
+       },
+       "protected": true,
+       "show": {
+        "name": true,
+        "tagline": true,
+        "address": true,
+        "phone": true,
+        "email": true,
+        "website": true,
+        "gstin": false,
+        "pan": false
+       },
+       "nameSize": 14.0,
+       "nameColor": "#0f766e"
+      },
+      {
+       "id": "title",
+       "type": "field",
+       "x": 128.0,
+       "y": 0.0,
+       "w": 66.0,
+       "h": 8.0,
+       "style": {
+        "fontSize": 13.0,
+        "fontWeight": 800,
+        "uppercase": true,
+        "shrinkToFit": true,
+        "color": "#0f766e",
+        "align": "right"
+       },
+       "protected": true,
+       "field": "document.title",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": false,
+       "emptyText": ""
+      },
+      {
+       "id": "meta",
+       "type": "fieldList",
+       "x": 128.0,
+       "y": 9.0,
+       "w": 66.0,
+       "h": 12.0,
+       "style": {
+        "fontSize": 8.5,
+        "align": "left"
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Test No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Date"
+        },
+        {
+         "field": "exam.time",
+         "label": "Time"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 18.0,
+       "hideEmpty": true,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "rule",
+       "type": "line",
+       "x": 0.0,
+       "y": 22.5,
+       "w": 194.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.7,
+       "color": "#0f766e",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "pbox",
+       "type": "box",
+       "x": 0.0,
+       "y": 24.5,
+       "w": 194.0,
+       "h": 19.0,
+       "style": {
+        "bg": "#f8fafc",
+        "borderColor": "#cbd5e1",
+        "borderWidth": 0.3,
+        "radius": 1.5
+       }
+      },
+      {
+       "id": "patient",
+       "type": "fieldList",
+       "x": 2.0,
+       "y": 25.7,
+       "w": 94.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5
+       },
+       "fields": [
+        {
+         "field": "patient.name",
+         "label": "Patient Name"
+        },
+        {
+         "field": "patient.id",
+         "label": "Patient ID"
+        },
+        {
+         "field": "patient.ageGender",
+         "label": "Age / Gender"
+        },
+        {
+         "field": "patient.phone",
+         "label": "Mobile"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      },
+      {
+       "id": "visit",
+       "type": "fieldList",
+       "x": 98.0,
+       "y": 25.7,
+       "w": 92.0,
+       "h": 17.0,
+       "style": {
+        "fontSize": 8.5,
+        "shrinkToFit": true
+       },
+       "fields": [
+        {
+         "field": "exam.number",
+         "label": "Exam No"
+        },
+        {
+         "field": "exam.date",
+         "label": "Exam Date"
+        },
+        {
+         "field": "exam.examiner",
+         "label": "Doctor / Optom."
+        },
+        {
+         "field": "patient.address",
+         "label": "Address"
+        }
+       ],
+       "layout": "rows",
+       "labelWidth": 25.0,
+       "hideEmpty": false,
+       "separator": ":",
+       "labelStyle": {
+        "fontWeight": 600,
+        "color": "#64748b"
+       }
+      }
+     ]
+    },
+    "summary": {
+     "height": 17.0,
+     "elements": [
+      {
+       "id": "examiner",
+       "type": "field",
+       "x": 134.0,
+       "y": 0.0,
+       "w": 60.0,
+       "h": 5.0,
+       "style": {
+        "fontSize": 8.5,
+        "fontWeight": 700,
+        "align": "center"
+       },
+       "field": "exam.examiner",
+       "label": "",
+       "labelPosition": "none",
+       "labelWidth": 0,
+       "prefix": "",
+       "suffix": "",
+       "hideIfEmpty": true,
+       "emptyText": ""
+      },
+      {
+       "id": "sign",
+       "type": "signature",
+       "x": 134.0,
+       "y": 5.0,
+       "w": 60.0,
+       "h": 11.0,
+       "style": {
+        "fontSize": 8.0,
+        "align": "center"
+       },
+       "label": "Doctor / Optometrist Signature",
+       "showLine": true,
+       "showCompany": false,
+       "src": ""
+      },
+      {
+       "id": "disclaimer",
+       "type": "text",
+       "x": 0.0,
+       "y": 6.0,
+       "w": 128.0,
+       "h": 10.0,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "lineHeight": 1.3
+       },
+       "text": "This report records the examination on the date shown. Please bring it on your next visit."
+      }
+     ]
+    },
+    "footer": {
+     "height": 6.0,
+     "elements": [
+      {
+       "id": "frule",
+       "type": "line",
+       "x": 0.0,
+       "y": 0.0,
+       "w": 194.0,
+       "h": 1.0,
+       "style": {},
+       "orientation": "h",
+       "thickness": 0.3,
+       "color": "#cbd5e1",
+       "lineStyle": "solid"
+      },
+      {
+       "id": "fnote",
+       "type": "text",
+       "x": 0.0,
+       "y": 1.2,
+       "w": 154.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b"
+       },
+       "text": "{{company.name}} \u00b7 {{company.phone}}"
+      },
+      {
+       "id": "fpage",
+       "type": "pageNumber",
+       "x": 154.0,
+       "y": 1.2,
+       "w": 40.0,
+       "h": 4.5,
+       "style": {
+        "fontSize": 7.0,
+        "color": "#64748b",
+        "align": "right"
+       },
+       "format": "Page {page} of {pages}"
+      }
+     ]
+    },
+    "items": {
+     "visible": false,
+     "marginTop": 0,
+     "marginBottom": 0,
+     "table": {
+      "columns": [],
+      "headerStyle": {
+       "fontSize": 8.0,
+       "fontWeight": 700,
+       "color": "#ffffff",
+       "bg": "#0f172a"
+      },
+      "bodyStyle": {
+       "fontSize": 8.5
+      },
+      "rowPadding": 1.6,
+      "cellPadX": 1.3,
+      "currencyInTable": true,
+      "zebra": true,
+      "zebraColor": "#f8fafc",
+      "borders": "rows",
+      "borderColor": "#cbd5e1",
+      "repeatHeader": true,
+      "fillPage": false,
+      "showBrand": true,
+      "showPower": true,
+      "showVariant": true,
+      "showSku": false,
+      "emptyText": "No items",
+      "totalRow": false
+     }
+    },
+    "clinical": {
+     "visible": true,
+     "marginTop": 2.0,
+     "marginBottom": 2.0,
+     "sections": [
+      {
+       "key": "rx",
+       "label": "Final Prescription (Rx)",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "Visual Acuity",
+       "visible": true
+      },
+      {
+       "key": "findings",
+       "label": "Clinical Findings",
+       "visible": true
+      },
+      {
+       "key": "clinical",
+       "label": "Diagnosis, Advice & Review",
+       "visible": true
+      },
+      {
+       "key": "history",
+       "label": "History & Complaints",
+       "visible": false
+      },
+      {
+       "key": "previousGlasses",
+       "label": "Previous Glasses",
+       "visible": false
+      },
+      {
+       "key": "autoRef",
+       "label": "Auto Refraction",
+       "visible": false
+      },
+      {
+       "key": "retinoscopy",
+       "label": "Retinoscopy",
+       "visible": false
+      },
+      {
+       "key": "keratometry",
+       "label": "Keratometry",
+       "visible": false
+      }
+     ],
+     "rxColumns": [
+      {
+       "key": "sph",
+       "label": "SPH",
+       "visible": true
+      },
+      {
+       "key": "cyl",
+       "label": "CYL",
+       "visible": true
+      },
+      {
+       "key": "axis",
+       "label": "AXIS",
+       "visible": true
+      },
+      {
+       "key": "add",
+       "label": "ADD",
+       "visible": true
+      },
+      {
+       "key": "prism",
+       "label": "PRISM",
+       "visible": true
+      },
+      {
+       "key": "base",
+       "label": "BASE",
+       "visible": true
+      },
+      {
+       "key": "va",
+       "label": "VA",
+       "visible": true
+      },
+      {
+       "key": "nva",
+       "label": "N.VA",
+       "visible": false
+      },
+      {
+       "key": "pd",
+       "label": "PD",
+       "visible": true
+      }
+     ],
+     "clinicalItems": [
+      {
+       "key": "diagnosis",
+       "label": "Diagnosis",
+       "visible": true
+      },
+      {
+       "key": "icd",
+       "label": "ICD Code",
+       "visible": true
+      },
+      {
+       "key": "assessment",
+       "label": "Ocular Assessment",
+       "visible": true
+      },
+      {
+       "key": "observations",
+       "label": "Clinical Observations",
+       "visible": true
+      },
+      {
+       "key": "procedure",
+       "label": "Procedure",
+       "visible": true
+      },
+      {
+       "key": "medicine",
+       "label": "Medicine",
+       "visible": true
+      },
+      {
+       "key": "advice",
+       "label": "Doctor's Advice",
+       "visible": true
+      },
+      {
+       "key": "ergonomics",
+       "label": "Ergonomics Advice",
+       "visible": true
+      },
+      {
+       "key": "lensRec",
+       "label": "Lens Recommendation",
+       "visible": true
+      },
+      {
+       "key": "frameRec",
+       "label": "Frame Recommendation",
+       "visible": true
+      },
+      {
+       "key": "clAdvice",
+       "label": "Contact Lens Advice",
+       "visible": true
+      },
+      {
+       "key": "dispensing",
+       "label": "Dispensing Remarks",
+       "visible": true
+      },
+      {
+       "key": "notes",
+       "label": "Examination Notes",
+       "visible": true
+      },
+      {
+       "key": "nextReview",
+       "label": "Next Review Date",
+       "visible": true
+      },
+      {
+       "key": "followUp",
+       "label": "Follow-up Interval",
+       "visible": true
+      }
+     ],
+     "style": {
+      "fontSize": 9.0,
+      "valueSize": 10.5,
+      "titleSize": 9.0,
+      "titleColor": "#0f766e",
+      "headerBg": "#e2e8f0",
+      "headerColor": "#0f172a",
+      "borderColor": "#94a3b8",
+      "borders": "grid",
+      "rowPadding": 0.9,
+      "gap": 2.5,
+      "eyeLabels": "both",
+      "boldValues": true,
+      "showPdRow": true
+     }
+    }
+   }
+  },
+  "id": "eye-test-rx-a5l"
  }
 ]

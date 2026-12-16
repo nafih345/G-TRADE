@@ -22,6 +22,9 @@ import {
 import { normalizeConfig, effectiveTheme, elementTitle, BANDS } from './billLayout.js';
 import { unitWord } from '../utils/lensUnits.js';
 import { printReadyScript } from '../utils/printReady.js';
+import { modelPrescriptionBox, prescriptionBoxCss } from './prescriptionBox.js';
+import { clinicalBlocks, clinicalCss, normalizeClinical } from './clinicalBlock.js';
+import { CLINICAL_FAMILY } from './billFields.js';
 import { getTaxLabel, getTaxRegLabel, isTaxEnabled, isGstSplit, taxText } from '../utils/localeFormat.js';
 
 export const PX_PER_MM = 96 / 25.4;
@@ -477,8 +480,11 @@ function cellValue(col, item, index, ctx, table, cols) {
       if (v === null || v === undefined || v === '') return '';
       const n = Number(v);
       const shown = Number.isFinite(n) ? esc(formatNumber(n, { decimals: n % 1 ? 2 : 0, thousands: 'none' })) : esc(v);
-      // A lens line's qty names its unit ("1 Pair") unless a Unit column already does.
-      return col.key === 'qty' && item.qtyUnit && !has('unit') ? `${shown} ${esc(unitWord(item.qtyUnit, n))}` : shown;
+      // A lens line's qty names its unit ("1 Pair") unless a Unit column already does. On a roll
+      // receipt the narrow Qty column can't hold "1 Pair" (it ran into the Rate column); the line
+      // under the item name already reads "1 Pair (2 Lenses) @ … per Pair", so the number is enough.
+      const unitHere = col.key === 'qty' && item.qtyUnit && !has('unit') && !(ctx.thermal && item.lensQty);
+      return unitHere ? `${shown} ${esc(unitWord(item.qtyUnit, n))}` : shown;
     }
     case 'rate': {
       if (item.rate === null || item.rate === undefined || item.rate === '') return '';
@@ -569,6 +575,7 @@ ${BILL_I18N_CSS}
 .bd-root .bd-content{position:absolute}
 .bd-root .bd-band{position:absolute;left:0;width:100%}
 .bd-root .bd-items{position:absolute;left:0;width:100%}
+.bd-root .bd-rx{position:absolute;left:0;width:100%}
 .bd-root .bd-el{position:absolute;overflow:hidden;display:flex;flex-direction:column}
 .bd-root .bd-el>.bd-in{width:100%;overflow-wrap:anywhere;word-break:break-word}
 .bd-root .bd-nowrap>.bd-in{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -684,6 +691,14 @@ export function createDomMeasurer(css, widthMm) {
       box.innerHTML = '';
       return out;
     },
+    /** Height (mm) of a flow block — its own bottom margin included (that is the gap below it). */
+    block(html) {
+      box.innerHTML = html;
+      const el = box.firstElementChild;
+      const h = el ? toMm(el.getBoundingClientRect().height + (parseFloat(getComputedStyle(el).marginBottom) || 0)) : 0;
+      box.innerHTML = '';
+      return h;
+    },
     /** -> {fits, scale}: largest scale (1 → 0.5) at which the element's content fits its box. */
     fit(renderAt, { shrink }) {
       const test = (scale) => {
@@ -738,9 +753,18 @@ export function createEstimateMeasurer(theme, table, contentW) {
         }),
       };
     },
+    block: (html) => estimateBlockMm(html, theme),
     fit() { return { fits: true, scale: 1 }; },
     dispose() {},
   };
+}
+
+/** DOM-free height of the Prescription box: a title line, the header row and three body rows. */
+function estimateBlockMm(html, theme) {
+  if (!html) return 0;
+  const line = num(theme.fontSize, 9) * PT_TO_MM;
+  const rows = (String(html).match(/<tr/g) || []).length;
+  return r2(line * 1.6 + rows * (line * 1.9 + 2.2) + 2.6);
 }
 
 // ---------------------------------------------------------------------------
@@ -751,15 +775,20 @@ export function createEstimateMeasurer(theme, table, contentW) {
  * Pure pagination over measured heights (mm). Returns page descriptors:
  *   { showHeader, table: {start, end, top, header, filler} | null, summaryTop | null, footerTop }
  */
-export function paginate({ contentH, thermal, hH, hS, hF, items, mt, mb, thead, rows, headerOnEveryPage, summaryAt, fillPage }) {
+export function paginate({ contentH, thermal, hH, hS, hF, items, mt, mb, thead, rows, headerOnEveryPage, summaryAt, fillPage, rxH = 0 }) {
   const SAFETY = 0.6;
   const pages = [];
+  // rxH: the Prescription box (Sales Orders / Invoices) — first page only, between the header
+  // and the items table; page 1's table starts that much lower. rxTop is where it is drawn.
+  const rx = rxH > 0 ? rxH : 0;
+  const rxTop = rx ? hH + (items ? mt : 0) : null;
   if (thermal) {
     const tableH = items ? thead + rows.reduce((s, h) => s + h, 0) : 0;
-    const tableTop = hH + (items ? mt : 0);
+    const tableTop = hH + (items ? mt : 0) + rx;
     const summaryTop = tableTop + tableH + (items ? mb : 0);
     pages.push({
       showHeader: true,
+      rxTop,
       table: items ? { start: 0, end: rows.length, top: tableTop, header: true, filler: 0 } : null,
       summaryTop,
       footerTop: summaryTop + hS,
@@ -772,8 +801,8 @@ export function paginate({ contentH, thermal, hH, hS, hF, items, mt, mb, thead, 
     page.summaryTop = summaryAt === 'page-bottom' ? footerTop - hS : after;
   };
   if (!items) {
-    const p = { showHeader: true, table: null, summaryTop: null, footerTop };
-    placeSummary(p, hH);
+    const p = { showHeader: true, rxTop, table: null, summaryTop: null, footerTop };
+    placeSummary(p, hH + rx);
     pages.push(p);
     return { pages };
   }
@@ -784,7 +813,7 @@ export function paginate({ contentH, thermal, hH, hS, hF, items, mt, mb, thead, 
   const total = n || 1;
   while (i < total || !pages.length) {
     const pIdx = pages.length;
-    const top = (headerOn(pIdx) ? hH : 0) + mt;
+    const top = (headerOn(pIdx) ? hH : 0) + mt + (pIdx === 0 ? rx : 0);
     const room = footerTop - top - thead - SAFETY;
     let used = 0;
     const start = i;
@@ -792,7 +821,7 @@ export function paginate({ contentH, thermal, hH, hS, hF, items, mt, mb, thead, 
       used += rowsH[i];
       i += 1;
     }
-    const page = { showHeader: headerOn(pIdx), table: { start, end: n ? i : 0, top, header: true, filler: 0 }, summaryTop: null, footerTop };
+    const page = { showHeader: headerOn(pIdx), rxTop: pIdx === 0 ? rxTop : null, table: { start, end: n ? i : 0, top, header: true, filler: 0 }, summaryTop: null, footerTop };
     pages.push(page);
     const tableBottom = top + thead + used;
     if (i < total) {
@@ -838,11 +867,21 @@ export function layoutBill(template, model, opts = {}) {
   const fmt = cfg.format;
   const warnings = [];
   const warn = (w) => { if (!warnings.some((x) => x.message === w.message && x.elementId === w.elementId)) warnings.push(w); };
-  const ctx = { model, fmt, theme, editor: !!opts.editor, warn, scale: 1, nameElsewhere: printsCompanyName(cfg) };
-  const css = billCss(cfg, theme);
+  const ctx = { model, fmt, theme, editor: !!opts.editor, warn, scale: 1, nameElsewhere: printsCompanyName(cfg), thermal: g.thermal };
   const bands = cfg.bands;
   const table = bands.items.table;
-  const itemsOn = bands.items.visible !== false && visibleColumns(table, model).length > 0;
+  // Eye Test / Clinical / Prescription templates: the clinical block (examination sections),
+  // flowed across pages in place of the items table. See billing/clinicalBlock.js.
+  const clinicalCfg = normalizeClinical(bands.clinical);
+  const clinicalOn = !!clinicalCfg?.visible;
+  const clinical = clinicalOn ? clinicalBlocks(model, clinicalCfg, {
+    label: (t) => lbl(ctx, t), thermal: g.thermal, wide: g.contentW >= 150, editor: !!opts.editor,
+  }) : [];
+  // Sales Orders / Invoices: the Prescription box, drawn above the items on the first page.
+  const rxHtml = clinicalOn ? '' : modelPrescriptionBox(model, { thermal: g.thermal, label: (t) => lbl(ctx, t) });
+  const css = billCss(cfg, theme) + (rxHtml ? prescriptionBoxCss('.bd-root', { thermal: g.thermal }) : '')
+    + (clinicalOn ? clinicalCss('.bd-root', clinicalCfg, theme, { thermal: g.thermal }) : '');
+  const itemsOn = !clinicalOn && bands.items.visible !== false && visibleColumns(table, model).length > 0;
   const allItems = model.items || [];
   const items = opts.designRows != null ? allItems.slice(0, opts.designRows) : allItems;
 
@@ -850,8 +889,12 @@ export function layoutBill(template, model, opts = {}) {
     || (opts.measure === 'estimate' ? null : createDomMeasurer(css, g.contentW))
     || createEstimateMeasurer(theme, table, g.contentW);
   let measured = { thead: 0, rows: [] };
+  let rxH = 0;
+  let clinicalHeights = [];
   const scales = {};
   try {
+    if (rxHtml) rxH = r2(measurer.block ? measurer.block(rxHtml) : estimateBlockMm(rxHtml, theme));
+    clinicalHeights = clinical.map((b) => r2(measurer.block ? measurer.block(b.html) : estimateBlockMm(b.html, theme)));
     if (itemsOn) {
       const html = tableHtml(model, items, 0, table, ctx, { totalRow: table.totalRow });
       measured = measurer.table(html, items.length ? items : [{ name: table.emptyText || '' }], visibleColumns(table, model));
@@ -892,23 +935,25 @@ export function layoutBill(template, model, opts = {}) {
   const hH = num(bands.header.height);
   const hS = num(bands.summary.height);
   const hF = num(bands.footer.height);
-  if (!g.thermal && hH + hS + hF + (itemsOn ? measured.thead + (measured.rows[0] || 5) : 0) > g.contentH) {
+  if (!g.thermal && hH + hS + hF + rxH + (itemsOn ? measured.thead + (measured.rows[0] || 5) : 0) + (clinicalOn ? (clinicalHeights[0] || 0) : 0) > g.contentH) {
     warn({ level: 'error', message: `Header + summary + footer (${r2(hH + hS + hF)} mm) leave no room for items on a ${r2(g.contentH)} mm page — make the sections shorter or use a larger paper size.` });
   }
 
   const { pages, height } = paginate({
-    contentH: g.contentH, thermal: g.thermal, hH, hS, hF, items: itemsOn,
-    mt: num(bands.items.marginTop), mb: num(bands.items.marginBottom),
-    thead: measured.thead, rows: measured.rows,
-    headerOnEveryPage: !!cfg.page.headerOnEveryPage, summaryAt: cfg.page.summaryAt, fillPage: !!table.fillPage,
+    contentH: g.contentH, thermal: g.thermal, hH, hS, hF, items: itemsOn || clinicalOn,
+    mt: num(clinicalOn ? clinicalCfg.marginTop : bands.items.marginTop),
+    mb: num(clinicalOn ? clinicalCfg.marginBottom : bands.items.marginBottom),
+    thead: clinicalOn ? 0 : measured.thead, rows: clinicalOn ? clinicalHeights : measured.rows,
+    headerOnEveryPage: !!cfg.page.headerOnEveryPage, summaryAt: cfg.page.summaryAt, fillPage: !clinicalOn && !!table.fillPage,
+    rxH,
   });
   const geometry = g.thermal
     ? { ...g, pageH: r2(height + g.margins.top + g.margins.bottom), contentH: r2(height) }
     : g;
-  if (!model.isSample && rawField(model, 'totals.grandTotal') === null && model.document?.type !== 'PAYMENT_RECEIPT') {
+  if (!model.isSample && rawField(model, 'totals.grandTotal') === null && !['PAYMENT_RECEIPT', ...CLINICAL_FAMILY].includes(model.document?.type)) {
     warn({ level: 'info', message: 'This document has no grand total recorded — totals print as “—”.' });
   }
-  return { cfg, theme, css, geometry, pages, scales, warnings, items, measured, itemsOn, truncatedRows: allItems.length - items.length };
+  return { cfg, theme, css, geometry, pages, scales, warnings, items, measured, itemsOn, rxHtml, rxH, clinicalOn, clinical, clinicalHeights, truncatedRows: allItems.length - items.length };
 }
 
 /** HTML for every page (each a fixed-size .bd-page box). */
@@ -917,7 +962,7 @@ export function renderBillPages(template, model, layout, opts = {}) {
   // re-measuring); sizes, page breaks and font scales from the measured layout.
   const { theme, geometry: g, pages, scales, items, itemsOn } = layout;
   const cfg = normalizeConfig(template.config);
-  const ctxBase = { model, fmt: cfg.format, theme, editor: !!opts.editor, warn: opts.warn || null, scale: 1, nameElsewhere: printsCompanyName(cfg) };
+  const ctxBase = { model, fmt: cfg.format, theme, editor: !!opts.editor, warn: opts.warn || null, scale: 1, nameElsewhere: printsCompanyName(cfg), thermal: pageGeometry(template).thermal };
   const bands = cfg.bands;
   const bandHtml = (name, top, pageNo) => {
     const band = bands[name];
@@ -931,6 +976,13 @@ export function renderBillPages(template, model, layout, opts = {}) {
     const pageNo = idx + 1;
     const parts = [];
     if (p.showHeader && bands.header.height > 0) parts.push(bandHtml('header', 0, pageNo));
+    if (layout.rxHtml && p.rxTop !== null && p.rxTop !== undefined) {
+      parts.push(`<div class="bd-rx" data-band="prescription" style="top:${mm(p.rxTop)}">${layout.rxHtml}</div>`);
+    }
+    if (p.table && layout.clinicalOn) {
+      const blocks = (layout.clinical || []).slice(p.table.start, p.table.end).map((b) => b.html).join('');
+      if (blocks) parts.push(`<div class="bd-rx bd-clin" data-band="clinical" style="top:${mm(p.table.top)}">${blocks}</div>`);
+    }
     if (p.table && itemsOn) {
       const slice = items.slice(p.table.start, p.table.end);
       const last = p.table.end >= items.length;

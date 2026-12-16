@@ -54,6 +54,12 @@ const DateField = ({ label, value, onChange }) => (
     InputLabelProps={{ shrink: true }} sx={{ width: 165 }} />
 );
 
+// Unbalanced Opening Entries were posted with confirmation; their difference
+// is never auto-balanced, so the report must say so rather than look valid.
+const OpeningDifferenceWarnings = ({ warnings }) => (warnings || []).map(w => (
+  <Alert key={w} severity="error" sx={{ mb: 1.5 }}>{w}</Alert>
+));
+
 const BalancedChip = ({ balanced, difference }) => (balanced
   ? <Chip icon={<CheckIcon />} color="success" label="Balanced" sx={{ fontWeight: 700 }} />
   : <Chip icon={<WarningIcon />} color="error" label={`Out by ${inr(difference)}`} sx={{ fontWeight: 700 }} />);
@@ -250,7 +256,10 @@ export function LedgerPanel({ accounts, accountId, onAccountChange }) {
                 {data.lines.map(l => (
                   <TableRow key={l.id} hover>
                     <TableCell sx={{ whiteSpace: 'nowrap' }}>{l.date}</TableCell>
-                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: l.is_reversal ? 'warning.main' : 'primary.main' }}>{l.entry_number}</TableCell>
+                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: l.is_reversal ? 'warning.main' : 'primary.main' }}>
+                      {l.entry_number}
+                      {l.unbalanced_opening && <Chip size="small" color="error" variant="outlined" label="Unbalanced opening" sx={{ ml: 0.5, fontFamily: 'inherit' }} />}
+                    </TableCell>
                     <SourceCell row={l} />
                     <TableCell sx={{ maxWidth: 320 }}>
                       <Typography variant="body2">{l.narration}</Typography>
@@ -287,6 +296,7 @@ export function TrialBalancePanel({ onOpenLedger }) {
         <DateField label="As of" value={asOf} onChange={setAsOf} />
         {data && <BalancedChip balanced={data.balanced} difference={data.difference} />}
       </Header>
+      <OpeningDifferenceWarnings warnings={data?.warnings} />
       <Status loading={loading} error={error} />
       {data && (
         <TableContainer sx={{ overflowX: 'auto' }}>
@@ -400,6 +410,7 @@ export function BalanceSheetPanel({ onOpenLedger }) {
         <DateField label="As of" value={asOf} onChange={setAsOf} />
         {data && <BalancedChip balanced={data.balanced} difference={data.difference} />}
       </Header>
+      <OpeningDifferenceWarnings warnings={data?.warnings} />
       <Status loading={loading} error={error} />
       {data && (
         <Grid container spacing={3}>

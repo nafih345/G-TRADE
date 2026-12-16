@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   changedKeys, checkBackupFile, formatBytes, formatInZone, healthTone, pick, relativeTime, restoreStep,
   scheduleSummary, storageTone, validateSchedule, SECURITY_FIELDS,
+  DEFAULT_TIMEOUT_MINUTES, TIMEOUT_OPTIONS, formatTimeout, idleDecision,
 } from '../securityFormat.js';
 
 test('formatBytes', () => {
@@ -81,4 +82,49 @@ test('restore stages and file checks', () => {
   assert.match(checkBackupFile({ name: 'b.zip', size: 0 }), /empty/);
   assert.match(checkBackupFile({ name: 'b.zip', size: 2048 }, 1024), /upload limit/);
   assert.equal(checkBackupFile({ name: 'GreensolERP_Backup.ZIP', size: 2048 }), '');
+});
+
+test('session timeout: 5 hours is the default and an offered choice', () => {
+  assert.equal(DEFAULT_TIMEOUT_MINUTES, 300);
+  assert.ok(TIMEOUT_OPTIONS.includes(300));
+  assert.equal(formatTimeout(300), '5 hours');
+  assert.equal(formatTimeout(60), '1 hour');
+  assert.equal(formatTimeout(90), '1 hour 30 minutes');
+  assert.equal(formatTimeout(15), '15 minutes');
+  assert.equal(formatTimeout(1), '1 minute');
+});
+
+test('idleDecision: active, warning, sign-out', () => {
+  const now = Date.UTC(2026, 11, 11, 18, 0, 0);
+  const min = 60 * 1000;
+  const base = { now, timeoutMinutes: 300 };
+  assert.equal(idleDecision({ ...base, lastLocal: now - 10 * min, lastShared: 0 }).action, 'ok');
+  // 4 h 59 min idle: the warning (2 minutes before) is showing.
+  const w = idleDecision({ ...base, lastLocal: now - 299 * min, lastShared: 0 });
+  assert.equal(w.action, 'warn');
+  assert.equal(w.remaining, 60);
+  assert.equal(idleDecision({ ...base, lastLocal: now - 300 * min, lastShared: 0 }).action, 'logout');
+});
+
+test('idleDecision: another tab\'s activity keeps this tab signed in', () => {
+  const now = Date.UTC(2026, 11, 11, 18, 0, 0);
+  const min = 60 * 1000;
+  const r = idleDecision({ now, timeoutMinutes: 300, lastLocal: now - 400 * min, lastShared: now - 5 * min });
+  assert.equal(r.action, 'ok');
+});
+
+test('idleDecision: sleep / hibernate past the limit signs out on resume', () => {
+  const before = Date.UTC(2026, 11, 11, 9, 0, 0);
+  const resumed = before + 6 * 3600 * 1000;
+  assert.equal(idleDecision({ now: resumed, timeoutMinutes: 300, lastLocal: before, lastShared: before }).action, 'logout');
+  // A short lid-close (1 hour) does not.
+  assert.equal(idleDecision({ now: before + 3600 * 1000, timeoutMinutes: 300, lastLocal: before, lastShared: before }).action, 'ok');
+});
+
+test('idleDecision: clock set back does not freeze the timer', () => {
+  const now = Date.UTC(2026, 11, 11, 9, 0, 0);
+  const future = now + 3 * 3600 * 1000; // stamp written before the clock went back 3 hours
+  const r = idleDecision({ now, timeoutMinutes: 300, lastLocal: 0, lastShared: future });
+  assert.equal(r.action, 'ok');
+  assert.equal(r.last, now);
 });

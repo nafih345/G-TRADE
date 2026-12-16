@@ -101,7 +101,8 @@ MODULE_FEATURES = (
      'on-account advances) and the Bill-to-Bill Settlement Statement.',
      ('/api/financial/settlements/receipt/', '/api/financial/settlements/payment/',
       '/api/financial/settlements/batch/', '/api/financial/settlements/statement/',
-      '/api/financial/settlements/voucher/', '/api/financial/settlements/party-ledger/'), True, True),
+      '/api/financial/settlements/voucher/', '/api/financial/settlements/party-ledger/',
+      '/api/financial/settlements/adjust/', '/api/financial/settlements/supplier-credits/'), True, True),
 )
 MODULE_FEATURE_KEYS = tuple(f[0] for f in MODULE_FEATURES)
 # Features a user may be refused individually: feature -> User boolean field (Administration →
@@ -234,9 +235,12 @@ ACCOUNTS_ONLY_PREFIXES = tuple(f'/api/financial/{p}' for p in (
 # notifications, branch context) are not module-gated; they have their own permissions.
 WRITE_RULES = sorted((
     ('/api/sales/eye-examinations/', ('optical', 'sales', 'reports')),
+    ('/api/sales/eye-test-types/', ('optical', 'admin')),
     ('/api/sales/appointments/', ('optical',)),
     ('/api/sales/customers/', ('sales', 'optical', 'wholesale')),
+    ('/api/sales/prescriptions/', ('sales', 'optical')),
     ('/api/sales/services/', ('sales', 'admin')),
+    ('/api/sales/professionals/', ('admin',)),
     ('/api/sales/wholesale/', ('wholesale',)),
     ('/api/sales/whatsapp/', ('sales', 'optical', 'wholesale')),
     ('/api/sales/', ('sales',)),
@@ -286,14 +290,21 @@ READ_RULES = sorted((
     # history, reports, bill-designer previews, vouchers / outstanding / show-bill).
     ('/api/sales/customers/', ('sales', 'optical', 'wholesale', 'reports') + BOOKS),
     ('/api/sales/invoices/', ('sales', 'optical', 'reports', 'settings') + BOOKS),
+    ('/api/sales/prescriptions/', ('sales', 'optical', 'reports', 'settings')),
     ('/api/sales/payments/', ('sales', 'optical', 'reports', 'settings') + BOOKS),
     ('/api/sales/returns/', ('sales', 'reports', 'settings') + BOOKS),
     ('/api/sales/services/', ('sales', 'wholesale', 'admin')),
+    # Doctor & Optometrist Master: managed in Administration, picked in Eye Test / Appointments
+    # (optical) and shown on sales / reports.
+    ('/api/sales/professionals/', ('admin', 'optical', 'sales', 'reports')),
     ('/api/sales/appointments/', ('optical',)),
     ('/api/sales/eye-examinations/', ('optical', 'sales', 'reports')),
+    ('/api/sales/eye-test-types/', ('optical', 'sales', 'reports', 'admin')),
     ('/api/sales/wholesale/', ('wholesale',) + BOOKS),
     ('/api/purchase/suppliers/', ('purchase', 'inventory', 'sales') + BOOKS),
     ('/api/purchase/lens-orders/', ('purchase', 'sales')),
+    # Reports → Purchases & Inventory Hub reads the purchase register too.
+    ('/api/purchase/invoices/report/', ('purchase', 'reports') + BOOKS),
     ('/api/purchase/', ('purchase',) + BOOKS),
     ('/api/financial/banks/', None),
     ('/api/financial/bank-accounts/', None),

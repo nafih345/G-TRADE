@@ -15,6 +15,8 @@ import { PX_PER_MM } from '../../../../billing/renderBillLayout';
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const MIN = 1;
 export const ITEMS_ID = '__items';
+// The clinical (examination / prescription) block of Eye Test / Rx layouts.
+export const CLINICAL_ID = '__clinical';
 
 export default function BillCanvas({
   template, pageHtml, css, geometry, bandRects, zoom, showGrid, snap,
@@ -245,6 +247,8 @@ export default function BillCanvas({
 
   const items = bandRects.items;
   const itemsSelected = selection.includes(ITEMS_ID);
+  const clinical = bandRects.clinical;
+  const clinicalSelected = selection.includes(CLINICAL_ID);
 
   return (
     <Box sx={{ position: 'relative', width: px(g.pageW), height: px(g.pageH), flex: '0 0 auto', boxShadow: '0 2px 14px rgba(15,23,42,0.22)', bgcolor: '#fff' }}>
@@ -280,6 +284,24 @@ export default function BillCanvas({
           >
             <Typography variant="caption" sx={{ position: 'absolute', right: '100%', mr: 0.5, top: 0, fontSize: 10, color: '#7c3aed', whiteSpace: 'nowrap', bgcolor: 'rgba(255,255,255,0.8)', px: 0.5, borderRadius: 0.5, lineHeight: 1.4 }}>
               Items table
+            </Typography>
+          </Box>
+        )}
+        {clinical && (
+          <Box
+            data-testid="clinical-block"
+            onPointerDown={(e) => { e.stopPropagation(); onSelect([CLINICAL_ID]); }}
+            title="Clinical sections — click to choose, rename and reorder sections and Rx columns"
+            sx={{
+              position: 'absolute', left: px(ox), width: px(g.contentW), top: px(oy + clinical.top), height: Math.max(6, px(clinical.height)),
+              cursor: 'pointer', zIndex: 1,
+              outline: clinicalSelected ? '2px solid #0d9488' : '1px dashed rgba(13,148,136,0.5)',
+              bgcolor: clinicalSelected ? 'rgba(13,148,136,0.05)' : 'transparent',
+              '&:hover': { outline: clinicalSelected ? '2px solid #0d9488' : '1.5px dashed #0d9488' },
+            }}
+          >
+            <Typography variant="caption" sx={{ position: 'absolute', right: '100%', mr: 0.5, top: 0, fontSize: 10, color: '#0d9488', whiteSpace: 'nowrap', bgcolor: 'rgba(255,255,255,0.8)', px: 0.5, borderRadius: 0.5, lineHeight: 1.4 }}>
+              Clinical sections
             </Typography>
           </Box>
         )}

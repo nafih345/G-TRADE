@@ -31,9 +31,12 @@ import {
 import { stepsList } from '../components/optical/ExaminationStepper';
 import SingleScreenEyeTestForm from '../components/optical/SingleScreenEyeTestForm';
 import { expectedFeeStatus, feePayload, isFreeEyeTest } from '../utils/eyeTestBill';
+import { testTypesLabel, testTypesTotal } from '../utils/eyeTestTypes';
 import { EYE_TEST_SHORTCUTS, EYE_TEST_LENS_OPTIONS, useEyeTestShortcuts, focusEyeTestField } from '../components/optical/eyeTestShortcuts';
 import { ShortcutHelpDialog } from './wholesale/WholesaleDialogs';
 import { ensureEditAccess, hasDirectEdit } from '../utils/editPermissions';
+import { cachedProfessionalOptions, loadProfessionalOptions } from '../utils/professionals';
+import { OPTOMETRIST } from '../utils/professionalNames';
 const ExaminationStepper = lazy(() => import('../components/optical/ExaminationStepper'));
 const ExaminationSummarySidebar = lazy(() => import('../components/optical/ExaminationSummarySidebar'));
 const PatientSearchModal = lazy(() => import('../components/optical/PatientSearchModal'));
@@ -117,6 +120,19 @@ const dedupeExams = (list) => {
 // IOP, lens options, orthoptics) for an exam being opened in Edit mode. Prefers the complete
 // raw_data snapshot; falls back to the flat backend columns (`flat`) for records saved before
 // those objects were snapshotted, so nothing in the grid comes back blank.
+// A saved visit's Eye Test Master picks: the server's snapshot (row.test_types, or a directory
+// row's testTypes) first, else the raw_data diagnosis snapshot. A visit saved before the master
+// has none and keeps its free-text Test Type (testTypesTouched false → never re-sent).
+const savedTestPicks = (row = {}, diag = {}) => {
+  const d = diag && typeof diag === 'object' ? diag : {};
+  const fromServer = [row.test_types, row.testTypes].find(v => Array.isArray(v) && v.length);
+  return {
+    testTypes: fromServer || (Array.isArray(d.testTypes) ? d.testTypes : []),
+    testTypesTouched: false,
+    testType: row.test_type || row.testType || d.testType || '',
+  };
+};
+
 const buildClinicalGridState = (raw = {}, flat = {}) => {
   const pick = (...vals) => vals.find(v => v !== undefined && v !== null && v !== '') ?? '';
   const rawVa = raw.visualAcuity || {};
@@ -195,6 +211,12 @@ export default function OpticalServices() {
   const [dbPatients, setDbPatients] = useState([]);
   const [recordsLoaded, setRecordsLoaded] = useState(false);
   const [doctorsList, setDoctorsList] = useState([]);
+  // Doctor & Optometrist Master picker groups (display name -> 'Optometrists' / 'Doctors' / 'Other').
+  const [doctorGroups, setDoctorGroups] = useState({});
+  const applyDoctorOptions = (opts) => {
+    setDoctorsList(opts.map(o => o.name));
+    setDoctorGroups(Object.fromEntries(opts.map(o => [o.name, o.group])));
+  };
   // Set when arriving here via Patient History's "Edit" action on a past exam — makes
   // handleSaveDraft PATCH that same backend EyeExamination row instead of always POSTing a
   // new one, which would otherwise leave the original unedited and create a duplicate.
@@ -381,13 +403,9 @@ export default function OpticalServices() {
       return { patientsList, testsList, docsList };
     };
 
-    // Sync registered doctors from Doctor Master (optical_doctors_db)
-    const readAdminDocNames = () => {
-      try {
-        const adminDocs = JSON.parse(localStorage.getItem('optical_doctors_db') || '[]');
-        return adminDocs.filter(d => d.status === 'Active').map(d => d.name);
-      } catch (e) { return []; }
-    };
+    // Registered Doctors & Optometrists come from the server master (utils/professionals.js);
+    // names typed on older visits (optical_doctors) are still offered, grouped by their title.
+    const docOptions = { first: OPTOMETRIST };
 
     // Deduplicate patients: prefer patient_code as the identity key so a locally-cached
     // record (id = "P-1001") and its backend counterpart (id = real UUID, patient_code =
@@ -423,11 +441,11 @@ export default function OpticalServices() {
     // backend merge below finishes, so the appointment/edit-exam handoff effect still waits for
     // the authoritative pool before matching a patient.
     const localPools = readLocalPools();
-    const localDocsList = [...localPools.docsList, ...readAdminDocNames()];
-    if (localPools.patientsList.length || localPools.testsList.length || localDocsList.length) {
-      const { uniquePatients, uniqueDocs } = buildLists(localPools.patientsList, localDocsList);
+    const localDocOptions = cachedProfessionalOptions(localPools.docsList, docOptions);
+    if (localPools.patientsList.length || localPools.testsList.length || localDocOptions.length) {
+      const { uniquePatients } = buildLists(localPools.patientsList, []);
       setDbPatients(uniquePatients);
-      setDoctorsList(uniqueDocs);
+      applyDoctorOptions(localDocOptions);
       setPastExaminations(dedupeExams(localPools.testsList));
     }
 
@@ -437,6 +455,7 @@ export default function OpticalServices() {
       let testsList = local.testsList;
       let docsList = local.docsList;
       let testsFetchOk = false;
+      const docsReq = loadProfessionalOptions(docsList, docOptions).catch(() => cachedProfessionalOptions(docsList, docOptions));
 
       // Requested together — one after another, the hosted backend's per-request latency
       // stacked up. /api/sales/* lists are paginated, and page 1 alone held only the 20 newest
@@ -496,6 +515,9 @@ export default function OpticalServices() {
             // "Edit" can actually resume editing the same row instead of cloning it.
             backendId: item.id,
             testNo: item.test_no || item.raw_data?.testNo,
+            // Eye Test Master picks as saved on the server (each with the price it was billed at).
+            testTypes: Array.isArray(item.test_types) ? item.test_types : [],
+            testType: item.test_type || '',
             // Fee status lives on the server (a deferred fee turns BILLED once New Sale bills it).
             ...(item.fee_status ? { feeStatus: item.fee_status, feeInvoiceNumber: item.fee_invoice_number || '' } : {}),
             // The backend columns are the authoritative identity of the visit — prefer them
@@ -518,11 +540,9 @@ export default function OpticalServices() {
       } catch (e) {}
 
 
-      docsList = [...docsList, ...readAdminDocNames()];
-
-      const { uniquePatients, uniqueDocs } = buildLists(patientsList, docsList);
+      const { uniquePatients } = buildLists(patientsList, docsList);
       setDbPatients(uniquePatients);
-      setDoctorsList(uniqueDocs);
+      applyDoctorOptions(await docsReq);
       // Backend rows are appended last, so dedupeExams keeps them and drops the matching
       // local-cache copies — the directory shows each visit exactly once.
       const mergedTests = dedupeExams(testsList);
@@ -737,7 +757,10 @@ export default function OpticalServices() {
       feeBankAccount: '',
       paymentChoice: '',
       paymentConfirmed: false,
-      testType: 'FREE EYE TEST',
+      // Eye Test Master picks — the form pre-selects the master's "Free Eye Test" once loaded.
+      testType: '',
+      testTypes: [],
+      testTypesTouched: false,
       testNo: ''
     });
     fetchNextTestNo();
@@ -1109,7 +1132,8 @@ export default function OpticalServices() {
       ...prev,
       testNo: visitTestNo || nextTestNoPreview || '',
       primary: '', icdCode: '', remarks: '', procedure: '', medicine: '', advice: '', nextReview: '', nextReviewDate: '',
-      procedureCharge: '0', medicineCharge: '0', medicalAidCharge: '0', customerPaidAmount: '0',
+      // The picked Test Type(s) stay; the charge restarts from their total.
+      procedureCharge: String(testTypesTotal(prev.testTypes)), medicineCharge: '0', medicalAidCharge: '0', customerPaidAmount: '0',
       payLater: false, paymentMode: 'CASH', feeBankAccount: '', paymentChoice: '', paymentConfirmed: false
     }));
   };
@@ -1157,6 +1181,7 @@ export default function OpticalServices() {
       } else {
         setDiagnosis(prev => ({ ...prev, primary: (typeof raw.diagnosis === 'string' ? raw.diagnosis : '') || editExam.diagnosis || '', testNo: lockedTestNo || prev.testNo }));
       }
+      setDiagnosis(prev => ({ ...prev, ...savedTestPicks(editExam, raw.diagnosisData || raw.diagnosis) }));
       // Clinical Refraction & Measurement Grid — UCVA/PHVA, AR, Streak, IOP, lens options,
       // orthoptics. Rebuilt from the raw_data snapshot (falling back to the flat DB columns on
       // editExam itself) so every grid field prefills instead of coming back blank.
@@ -1616,7 +1641,11 @@ export default function OpticalServices() {
         appointment_id: patientData?.appointmentNum || '',
         branch: patientData?.branch || 'Main Branch',
         optometrist: patientData?.assignedOptometrist || '',
-        test_type: diagnosis?.testType || 'FREE EYE TEST',
+        test_type: testTypesLabel(diagnosis?.testTypes, diagnosis?.testType),
+        // Eye Test Master pick (one id) — the server snapshots it with its authoritative price. Omitted for a
+        // legacy visit that was never re-picked, so its saved Test Type stays as it was.
+        ...(Array.isArray(diagnosis?.testTypes) && (diagnosis.testTypes.length || diagnosis.testTypesTouched)
+          ? { test_type_ids: diagnosis.testTypes.slice(0, 1).map(t => String(t.id)) } : {}),  // one test per visit
 
         complaints: Array.isArray(medicalHistory?.complaints) ? medicalHistory.complaints.join(', ') : (medicalHistory?.complaints || ''),
         complaint_duration: medicalHistory?.complaintDuration || '',
@@ -1714,6 +1743,10 @@ export default function OpticalServices() {
       // later "Edit" PATCHes this row instead of POSTing a duplicate. Doing all three together
       // is what stops a reload from showing the visit twice (stale cache copy + backend row).
       const realBackendId = savedExam?.id || editingExamId || null;
+      // The server's snapshot of the picked tests (price included) is what the visit now carries.
+      if (Array.isArray(savedExam?.test_types)) {
+        setDiagnosis(prev => ({ ...prev, testTypes: savedExam.test_types, testType: savedExam.test_type || prev.testType }));
+      }
       const savedTestNo = savedExam?.test_no || effectiveTestNo;
       const savedPatientId = savedExam?.patient_id || effectivePatientId;
       const reconciledId = `${savedPatientId}_${savedTestNo}`;
@@ -1915,6 +1948,7 @@ export default function OpticalServices() {
             prescription={prescription}
             setPrescription={setPrescription}
             doctorsList={doctorsList}
+            doctorGroups={doctorGroups}
             onOpenSearchModal={() => setSearchModalOpen(true)}
             onSaveDraft={handleSaveDraft}
             savedExamId={editingExamId}
@@ -1968,6 +2002,7 @@ export default function OpticalServices() {
                 // Full diagnosis snapshot if this record carries one (newer saves), else keep
                 // the fields already on screen.
                 ...(exam.diagnosisData && typeof exam.diagnosisData === 'object' ? exam.diagnosisData : {}),
+                ...savedTestPicks(exam, exam.diagnosisData),
                 testNo: lockedTestNo || prev.testNo || '',
                 procedureCharge: exam.procedureCharge ?? exam.diagnosisData?.procedureCharge ?? prev.procedureCharge ?? '0',
                 medicineCharge: exam.medicineCharge ?? exam.diagnosisData?.medicineCharge ?? prev.medicineCharge ?? '0',
@@ -1996,6 +2031,7 @@ export default function OpticalServices() {
                   setPatientData={setPatientData} 
                   onOpenSearchModal={() => setSearchModalOpen(true)}
                   doctorsList={doctorsList}
+                  doctorGroups={doctorGroups}
                 />
               )}
 

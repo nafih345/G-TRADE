@@ -99,6 +99,7 @@ import {
 } from './wholesale/wholesaleOrders';
 import { useCanViewCost } from '../utils/costVisibility';
 import { currencyPrefix, formatCurrency, getCurrencySymbol, isTaxEnabled, getTaxLabel, getTaxRegLabel, effectiveTaxPercent } from '../utils/localeFormat.js';
+import { mapServiceRecord } from '../utils/billMath.js';
 
 // One "label: value" row used in the credit panel.
 function SummaryLine({ label, value, valueColor, dense }) {
@@ -411,7 +412,8 @@ export default function WholesaleSales() {
         name: r.name || 'Service',
         description: r.description || '',
         price: parseFloat(r.default_price || 0) || 0,
-        gst: parseFloat(r.tax_percentage || 0) || 0,
+        // Billed rate: 0 while the service's Tax Applicable is OFF (Service Master).
+        gst: mapServiceRecord(r).taxRate,
       })));
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -3472,7 +3474,7 @@ export default function WholesaleSales() {
         open={newItemOpen && itemMode === 'service'}
         onClose={() => { setNewItemOpen(false); setTimeout(() => focusSearch(), 80); }}
         onSaved={(rec) => {
-          const svc = { id: String(rec.id), code: rec.code || '', name: rec.name, description: rec.description || '', price: parseFloat(rec.price ?? rec.defaultPrice ?? 0) || 0, gst: parseFloat(rec.taxRate ?? rec.taxPercentage ?? 0) || 0 };
+          const svc = { id: String(rec.id), code: rec.code || '', name: rec.name, description: rec.description || '', price: parseFloat(rec.price ?? rec.defaultPrice ?? 0) || 0, gst: rec.taxApplicable === false ? 0 : (parseFloat(rec.taxRate ?? 0) || 0) };
           setServices(prev => [svc, ...prev.filter(x => x.id !== svc.id)]);
           setTimeout(() => addPickedItem(svc, 'service'), 120);
         }}
