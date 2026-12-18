@@ -5,7 +5,7 @@ import {
   TableRow, Paper, Chip, TextField, MenuItem, Stack, 
   InputAdornment, Divider, Avatar, Tooltip, IconButton, 
   Dialog, DialogTitle, DialogContent, DialogActions,
-  Tabs, Tab
+  Tabs, Tab, Skeleton
 } from '@mui/material';
 import { 
   Payment as PaymentIcon,
@@ -49,8 +49,11 @@ export default function PaymentsManagerView({
   payments = [],
   customers = [],
   orders = [],
-  onRecordPaymentSubmit
+  onRecordPaymentSubmit,
+  // True until receipts / bills have arrived from the database: totals show placeholders, not ₹0.00.
+  loading = false
 }) {
+  const figure = (value) => (loading ? <Skeleton variant="text" width="70%" data-testid="kpi-loading" /> : value);
   const [searchQuery, setSearchQuery] = useState('');
   const [methodFilter, setMethodFilter] = useState('All');
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
@@ -160,7 +163,7 @@ export default function PaymentsManagerView({
         <Grid item xs={12} sm={6} md={3}>
           <Card elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider', borderRadius: 3, borderLeft: '4px solid #10b981', bgcolor: 'background.paper' }}>
             <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">TOTAL PAYMENTS COLLECTED</Typography>
-            <Typography variant="h4" fontWeight={900} color="success.main" sx={{ my: 0.5 }}>{formatCurrency(totalCollected)}</Typography>
+            <Typography variant="h4" fontWeight={900} color="success.main" sx={{ my: 0.5 }}>{figure(formatCurrency(totalCollected))}</Typography>
             <Typography variant="caption" color="text.secondary">{payments.length} verified transactions</Typography>
           </Card>
         </Grid>
@@ -168,7 +171,7 @@ export default function PaymentsManagerView({
         <Grid item xs={12} sm={6} md={3}>
           <Card elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider', borderRadius: 3, borderLeft: '4px solid #ef4444', bgcolor: 'background.paper' }}>
             <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">OUTSTANDING CUSTOMER DUES</Typography>
-            <Typography variant="h4" fontWeight={900} color="error.main" sx={{ my: 0.5 }}>{formatCurrency(totalOutstandingDues)}</Typography>
+            <Typography variant="h4" fontWeight={900} color="error.main" sx={{ my: 0.5 }}>{figure(formatCurrency(totalOutstandingDues))}</Typography>
             <Typography variant="caption" color="text.secondary">{customersWithDues.length} patient accounts pending</Typography>
           </Card>
         </Grid>
@@ -176,7 +179,7 @@ export default function PaymentsManagerView({
         <Grid item xs={12} sm={6} md={3}>
           <Card elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider', borderRadius: 3, borderLeft: '4px solid #2563eb', bgcolor: 'background.paper' }}>
             <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">DIGITAL UPI / GPAY SETTLEMENTS</Typography>
-            <Typography variant="h4" fontWeight={900} color="primary.main" sx={{ my: 0.5 }}>{formatCurrency(upiCollected)}</Typography>
+            <Typography variant="h4" fontWeight={900} color="primary.main" sx={{ my: 0.5 }}>{figure(formatCurrency(upiCollected))}</Typography>
             <Typography variant="caption" color="text.secondary">Instant bank settlements</Typography>
           </Card>
         </Grid>
@@ -184,7 +187,7 @@ export default function PaymentsManagerView({
         <Grid item xs={12} sm={6} md={3}>
           <Card elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider', borderRadius: 3, borderLeft: '4px solid #f59e0b', bgcolor: 'background.paper' }}>
             <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">CASH IN DRAWER LOG</Typography>
-            <Typography variant="h4" fontWeight={900} sx={{ color: '#d97706', my: 0.5 }}>{formatCurrency(cashCollected)}</Typography>
+            <Typography variant="h4" fontWeight={900} sx={{ color: '#d97706', my: 0.5 }}>{figure(formatCurrency(cashCollected))}</Typography>
             <Typography variant="caption" color="text.secondary">Physical cash register</Typography>
           </Card>
         </Grid>
@@ -233,7 +236,11 @@ export default function PaymentsManagerView({
               </Stack>
             </Box>
 
-            {filteredPayments.length === 0 ? (
+            {loading ? (
+              <Box data-testid="payments-loading">
+                {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} variant="rounded" height={44} sx={{ mb: 1 }} />)}
+              </Box>
+            ) : filteredPayments.length === 0 ? (
               /* Empty Database State */
               <Box sx={{ p: 5, textAlign: 'center', bgcolor: 'action.hover', border: '2px dashed', borderColor: 'divider', borderRadius: 3 }}>
                 <Avatar sx={{ mx: 'auto', bgcolor: 'primary.main', width: 48, height: 48, mb: 1.5 }}>
@@ -318,7 +325,9 @@ export default function PaymentsManagerView({
 
             <Divider sx={{ mb: 2 }} />
 
-            {customersWithDues.length === 0 ? (
+            {loading ? (
+              <Skeleton variant="rounded" height={120} />
+            ) : customersWithDues.length === 0 ? (
               <Box sx={{ p: 4, textAlign: 'center', bgcolor: 'action.hover', borderRadius: 2.5, border: '1px dashed', borderColor: 'divider' }}>
                 <SuccessIcon color="success" sx={{ fontSize: 40, mb: 1 }} />
                 <Typography variant="subtitle2" fontWeight={800}>

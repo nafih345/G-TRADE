@@ -112,6 +112,8 @@ GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.5')
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
+    # Server-Timing on /api/ responses: DB time + query count + total (apps/common/server_timing.py).
+    'apps.common.server_timing.ServerTimingMiddleware',
     'django.middleware.security.SecurityMiddleware',
     # Serves STATIC_ROOT directly from the app process. Required on Render/Vercel: with
     # DEBUG=False Django refuses to serve /static/ itself and there is no nginx in front,

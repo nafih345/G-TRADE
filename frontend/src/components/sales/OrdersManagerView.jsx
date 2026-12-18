@@ -5,7 +5,7 @@ import {
   TableRow, Paper, Chip, TextField, MenuItem, Stack,
   InputAdornment, LinearProgress, Divider, Avatar, Tooltip,
   IconButton, Dialog, DialogTitle, DialogContent, DialogActions,
-  Stepper, Step, StepLabel, Tab, Tabs, Checkbox, Alert
+  Stepper, Step, StepLabel, Tab, Tabs, Checkbox, Alert, Skeleton, TablePagination
 } from '@mui/material';
 import {
   LocalShipping as DeliveryIcon,
@@ -94,8 +94,17 @@ const DOC_VIEWS = {
 const isUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
 const docTypeOf = (o) =>(o.documentType || o.docType || 'INVOICE').toUpperCase();
 
+// Rows drawn per table page. Every document stays loaded (search, filters and the KPI figures work
+// across all of them); only the visible slice is rendered, so thousands of bills don't freeze the tab.
+const ROWS_PER_PAGE_OPTIONS = [25, 50, 100];
+
 export default function OrdersManagerView({
   orders = [],
+  // True until the database's documents have arrived: KPI figures and the table show placeholders
+  // rather than ₹0.00 / "none found" for a list that simply hasn't loaded yet.
+  loading = false,
+  // Set when the database list could not be loaded (the table then shows this device's copies only).
+  loadError = '',
   onNavigateToNewSale,
   onNavigateToEyeTest,
   onUpdateOrderStatus,
@@ -126,6 +135,8 @@ export default function OrdersManagerView({
   const [statusFilter, setStatusFilter] = useState('All'); // lab pipeline stage (Orders)
   const [paymentFilter, setPaymentFilter] = useState('All'); // PAID | PARTIAL | UNPAID
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'lab', 'ready', 'delivered'
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
 
   // Selected Order Detail Modal State
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -303,6 +314,12 @@ export default function OrdersManagerView({
     return matchesSearch && matchesTab && matchesStatus && matchesPayment;
   });
 
+  // Back to the first page whenever the filtered set changes shape.
+  useEffect(() => { setPage(0); }, [docView, orderCategory, searchQuery, statusFilter, paymentFilter, activeTab]);
+  const pageCount = Math.max(1, Math.ceil(filteredOrders.length / rowsPerPage));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageRows = filteredOrders.slice(safePage * rowsPerPage, (safePage + 1) * rowsPerPage);
+
   // Metrics for the currently selected document type
   const scopedCount = scopedList.length;
   const deliveryKeys = scopedList.map(o => deliveryStatusOf(o.status).key);
@@ -340,20 +357,21 @@ export default function OrdersManagerView({
     ]
   }[docView];
 
+  const countLabel = (n) => (loading ? '…' : n);
   const subTabs = {
     ORDER: [
-      { label: `All Orders (${scopedCount})`, value: 'all' },
-      { label: `Lab Queue (${inLabCount})`, value: 'lab' },
-      { label: `Ready for Pickup (${readyCount})`, value: 'ready' },
-      { label: `Delivered (${deliveredCount})`, value: 'delivered' }
+      { label: `All Orders (${countLabel(scopedCount)})`, value: 'all' },
+      { label: `Lab Queue (${countLabel(inLabCount)})`, value: 'lab' },
+      { label: `Ready for Pickup (${countLabel(readyCount)})`, value: 'ready' },
+      { label: `Delivered (${countLabel(deliveredCount)})`, value: 'delivered' }
     ],
     INVOICE: [
-      { label: `All Invoices (${scopedCount})`, value: 'all' },
-      { label: `Paid (${paidCount})`, value: 'paid' },
-      { label: `Outstanding (${outstandingCount})`, value: 'outstanding' }
+      { label: `All Invoices (${countLabel(scopedCount)})`, value: 'all' },
+      { label: `Paid (${countLabel(paidCount)})`, value: 'paid' },
+      { label: `Outstanding (${countLabel(outstandingCount)})`, value: 'outstanding' }
     ],
     QUOTATION: [
-      { label: `All Quotations (${scopedCount})`, value: 'all' }
+      { label: `All Quotations (${countLabel(scopedCount)})`, value: 'all' }
     ]
   }[docView];
 
@@ -448,7 +466,9 @@ export default function OrdersManagerView({
           <Grid item xs={12} sm={6} md={kpiCards.length === 3 ? 4 : 3} key={k.label}>
             <Card elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider', borderRadius: 3, borderLeft: `4px solid ${k.color}`, bgcolor: 'background.paper' }}>
               <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">{k.label}</Typography>
-              <Typography variant="h4" fontWeight={900} sx={{ my: 0.5, color: k.color }}>{k.value}</Typography>
+              <Typography variant="h4" fontWeight={900} sx={{ my: 0.5, color: k.color }}>
+                {loading ? <Skeleton variant="text" width="60%" data-testid="kpi-loading" /> : k.value}
+              </Typography>
               <Typography variant="caption" color="text.secondary">{k.hint}</Typography>
             </Card>
           </Grid>
@@ -622,7 +642,19 @@ export default function OrdersManagerView({
 
       {/* Main Data Table / Empty State */}
       <Card elevation={0} sx={{ p: 3, border: '1px solid', borderColor: 'divider', borderRadius: 3 }}>
-        {filteredOrders.length === 0 ? (
+        {loadError && !loading && (
+          <Alert severity="error" sx={{ mb: 2 }}>
+            Could not load the saved documents from the database — {loadError}. Only this device's copies are shown.
+          </Alert>
+        )}
+        {loading ? (
+          /* The database list is on its way — placeholders, never an empty list or zero totals. */
+          <Box data-testid="orders-loading">
+            {Array.from({ length: 6 }, (_, i) => (
+              <Skeleton key={i} variant="rounded" height={44} sx={{ mb: 1 }} />
+            ))}
+          </Box>
+        ) : filteredOrders.length === 0 ? (
           /* Empty State */
           <Box sx={{ p: 6, textAlign: 'center', bgcolor: 'action.hover', border: '2px dashed', borderColor: 'divider', borderRadius: 3 }}>
             <Avatar sx={{ mx: 'auto', bgcolor: 'primary.main', width: 56, height: 56, mb: 2 }}>
@@ -678,7 +710,7 @@ export default function OrdersManagerView({
                 </TableRow>
               </TableHead>
               <TableBody>
-                {filteredOrders.map((ord) => {
+                {pageRows.map((ord) => {
                   const custName = rowCustomerName(ord);
                   const rawPhone = ord.phone || ord.customer_phone || '';
                   const displayPhone = (rawPhone && !rawPhone.includes('9847012345') && !rawPhone.includes('98470 12345')) ? rawPhone : '';
@@ -926,6 +958,17 @@ export default function OrdersManagerView({
               </TableBody>
             </Table>
           </TableContainer>
+        )}
+        {!loading && filteredOrders.length > rowsPerPage && (
+          <TablePagination
+            component="div"
+            count={filteredOrders.length}
+            page={safePage}
+            onPageChange={(_, p) => setPage(p)}
+            rowsPerPage={rowsPerPage}
+            rowsPerPageOptions={ROWS_PER_PAGE_OPTIONS}
+            onRowsPerPageChange={(e) => { setRowsPerPage(parseInt(e.target.value, 10)); setPage(0); }}
+          />
         )}
       </Card>
       </>)}

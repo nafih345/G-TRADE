@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import axios from 'axios';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { normalizeSalesRow, summarizeLines, rowCustomerName, rowPayment } from '../utils/salesDocStatus';
@@ -147,6 +147,158 @@ const mergeApiProducts = (_prev, prodList) => {
   return apiFormatted;
 };
 
+// ---- API rows → the shapes the Sales screens use (one place, shared by every load) ----
+// A bill from /api/sales/invoices/ → an Orders / Dashboard row. Every figure is the database's
+// own (net_amount, paid_amount) — nothing here is estimated on this device.
+const apiInvoiceToRow = (inv) => {
+  const net = parseFloat(inv.net_amount ?? inv.total_amount) || 0;
+  return normalizeSalesRow({
+    // `id` is the real backend UUID (the true identity, needed so status-update PATCHes
+    // and dedup-by-id against locally-created orders both work); invoiceNumber is what
+    // the Orders table actually displays.
+    id: inv.id,
+    invoiceNumber: inv.invoice_number || `INV-${inv.id}`,
+    documentType: (inv.document_type || 'INVOICE').toUpperCase(),
+    date: inv.invoice_date || (inv.created_at ? inv.created_at.split('T')[0] : new Date().toISOString().split('T')[0]),
+    customer: inv.customer_name || '',
+    customerName: inv.customer_name || '',
+    customerId: inv.customer || null,
+    customerCode: inv.customer_code || '',
+    phone: inv.customer_phone || '',
+    // `total` is the NET payable (after discount, incl. tax) everywhere in the Orders
+    // list — total_amount is the pre-discount gross, which made a fully paid discounted
+    // bill look part-paid.
+    total: net,
+    netTotal: net,
+    grossTotal: parseFloat(inv.total_amount) || 0,
+    // Total Paid as recorded — never defaulted to the bill total, which showed unpaid
+    // bills as paid.
+    paidAmount: parseFloat(inv.paid_amount) || 0,
+    status: inv.fulfillment_status || 'Order Received',
+    // The document's own status (DRAFT / PAID / … / CANCELLED) — a voided bill keeps its row
+    // and number but shows as Cancelled (Delete Management → Void).
+    docStatus: String(inv.status || '').toUpperCase(),
+    // Order lifecycle (Draft → … → Completed), set only by Confirm / Update Order Status
+    // and the automatic moves on the server.
+    orderStatus: inv.order_status || '',
+    orderStatusLabel: inv.order_status_label || '',
+    deliveredAt: inv.delivered_at || null,
+    fulfillmentNotes: inv.fulfillment_notes || '',
+    paymentMethod: inv.payment_method || 'Cash',
+    frame: inv.frame_name || '',
+    lens: inv.lens_name || '',
+    // The Rx printed in the bill's Prescription box (saved with the bill, else the one
+    // the server resolved from the linked / latest eye test) — same on every device.
+    testNo: inv.test_no || '',
+    prescription: inv.prescription || {},
+    // The bill's lines as stored, joined with their products — what the Sales
+    // dashboard, Orders list and reprints use when this device has no local copy.
+    items: (inv.items || []).map(it => ({
+      id: it.id,
+      productId: it.product || null,
+      item: it.display_name || it.description || it.product_name || '',
+      description: it.description || '',
+      itemType: it.item_type || 'PRODUCT',
+      // PAIR / PIECE on spectacle lens lines — tells a frame from a lens on mixed orders.
+      sellingUnit: it.selling_unit || '',
+      category: it.category_name || it.item_type || '',
+      color: it.color || '',
+      brand: it.brand || '',
+      qty: parseFloat(it.quantity) || 0,
+      price: parseFloat(it.unit_price) || 0,
+      taxPercent: parseFloat(it.tax_rate) || 0,
+      tax: parseFloat(it.tax_amount) || 0,
+      total: parseFloat(it.subtotal) || 0
+    })),
+    itemsSummary: (inv.items || [])
+      .map(it => it.display_name || it.description || it.product_name).filter(Boolean).join(', ')
+  });
+};
+
+// Every SERVICE line across the bills — feeds the Reports > Services report. Services ride on the
+// invoice as InvoiceItem rows with item_type === 'SERVICE'; there's no separate service-jobs table.
+const serviceLinesOf = (invList) => {
+  const svcLines = [];
+  invList.forEach(inv => {
+    const invDate = inv.invoice_date || (inv.created_at ? inv.created_at.split('T')[0] : '');
+    (inv.items || []).forEach(it => {
+      if (String(it.item_type || '').toUpperCase() !== 'SERVICE') return;
+      const qty = parseFloat(it.quantity || 0) || 0;
+      const unit = parseFloat(it.unit_price || 0) || 0;
+      const tax = parseFloat(it.tax_amount || 0) || 0;
+      const gross = qty * unit;
+      const details = it.service_details || {};
+      svcLines.push({
+        id: it.id,
+        date: invDate,
+        invoiceNumber: inv.invoice_number || `INV-${inv.id}`,
+        documentType: (inv.document_type || 'INVOICE').toUpperCase(),
+        customer: inv.customer_name || 'Walk-in Customer',
+        serviceName: it.description || 'Service',
+        qty,
+        unitPrice: unit,
+        tax,
+        gross,
+        total: parseFloat(it.subtotal || (gross + tax)) || (gross + tax),
+        status: details.service_status || details.serviceStatus || '',
+        technician: details.technician || '',
+        customerItem: details.customer_item || details.customerItem || '',
+        problem: details.problem_description || details.problemDescription || '',
+      });
+    });
+  });
+  return svcLines;
+};
+
+// A patient from /api/sales/customers/ joined with the latest eye exam on file.
+const apiCustomerToRow = (c, eyeExams) => {
+  const norm = (v) => (v || '').trim().toLowerCase();
+  const matchedExam = eyeExams.find(e =>
+    (e.customer && c.id && e.customer === c.id) ||
+    (e.patient_id && c.patient_code && e.patient_id === c.patient_code) ||
+    (e.phone && c.phone && e.phone === c.phone) ||
+    (e.patient_name && c.name && norm(e.patient_name) === norm(c.name))
+  );
+  return {
+    id: c.id,
+    patient_code: c.patient_code || '',
+    name: c.name,
+    phone: c.phone || 'N/A',
+    email: c.email || '',
+    address: c.address || '',
+    age: c.age || '',
+    gender: c.gender || '',
+    notes: c.notes || '',
+    // Saved by New Sale's inline customer Save.
+    gstin: c.gstin || '',
+    diagnosis: c.diagnosis || '',
+    icd_code: c.icd_code || '',
+    // Lens power typed at Register Customer — an eye exam on file wins over it.
+    prescription: c.prescription || {},
+    sphRight: matchedExam?.sub_sph_od || c.prescription?.sphRight || c.sphRight || 'Plano',
+    cylRight: matchedExam?.sub_cyl_od || c.prescription?.cylRight || c.cylRight || 'Plano',
+    axisRight: matchedExam?.sub_axis_od || c.prescription?.axisRight || c.axisRight || '0',
+    sphLeft: matchedExam?.sub_sph_os || c.prescription?.sphLeft || c.sphLeft || 'Plano',
+    cylLeft: matchedExam?.sub_cyl_os || c.prescription?.cylLeft || c.cylLeft || 'Plano',
+    axisLeft: matchedExam?.sub_axis_os || c.prescription?.axisLeft || c.axisLeft || '0',
+    distancePD: c.prescription?.distancePD || '',
+    doctor: matchedExam?.optometrist || c.doctor || 'Attending Optometrist',
+    date: matchedExam?.examination_date ? matchedExam.examination_date.split('T')[0] : c.date || '',
+    balance: c.outstanding_balance || c.balance || 0,
+    hasSpecBooking: Boolean(matchedExam),
+    specDetails: matchedExam ? {
+      bookingId: matchedExam.visit_number || `SPEC-${matchedExam.id}`,
+      date: matchedExam.examination_date ? matchedExam.examination_date.split('T')[0] : '',
+      frameRec: `${matchedExam.rec_frame_brand || ''} ${matchedExam.rec_frame_shape || ''}`.trim() || 'Frame Prescribed from Exam',
+      lensRec: `${matchedExam.rec_lens_brand || ''} ${matchedExam.rec_lens_type || ''} (${matchedExam.rec_lens_coating || ''})`.trim() || 'Lens Prescribed from Exam',
+      status: 'Booked for Spectacles (Optical Services Connected)'
+    } : null
+  };
+};
+
+// Window focus / visibility reloads of the product list are skipped within this long of the last one.
+const FOCUS_REFRESH_MS = 30000;
+
 // --- MASTER DATABASE ARRAYS (Starts blank until entered/fetched from DB) ---
 const initialProducts = [];
 const initialCustomers = [];
@@ -186,6 +338,13 @@ export default function SalesInvoice() {
   const [payments, setPayments] = useState(initialPayments);
   // Flat list of every SERVICE line item across all invoices — feeds the Reports > Services report.
   const [serviceLines, setServiceLines] = useState([]);
+  // The database's bills / receipts and patients: `loading` until each has answered, so screens show
+  // placeholders rather than ₹0.00 and "nothing entered yet" for data that is simply still on its way.
+  const [docsLoad, setDocsLoad] = useState({ loading: true, error: '' });
+  const [customersLoading, setCustomersLoading] = useState(true);
+  const documentsLoader = useRef(null);
+  const documentsStarted = useRef(false);
+  const activeTabRef = useRef(activeTab);
 
   // Fetch optical services, inventory products & sales database from API / localStorage
   useEffect(() => {
@@ -229,203 +388,35 @@ export default function SalesInvoice() {
         })));
       }
 
-      // Instant first paint: render orders/payments from the local-only pools before the
-      // network round-trip resolves; the merged/authoritative setOrders/setPayments calls
-      // below (after the await) overwrite this once the backend data lands.
-      if (localOrders.length > 0 || localQuotes.length > 0 || localInvoices.length > 0) {
-        const localAllOrders = [...localOrders, ...localQuotes, ...localInvoices].filter(o => o && o.id != null);
-        setOrders(Array.from(new Map(localAllOrders.map(o => [o.id, o])).values()).map(normalizeSalesRow));
-      }
-      if (localPayments.length > 0) {
-        setPayments(Array.from(new Map(localPayments.map(p => [p.id, p])).values()));
-      }
+      // No first paint from this device's copies: their amounts can be stale, and showing them only to
+      // have the database's figures replace them a moment later is exactly the "wrong total, then the
+      // right one" flash. Screens show placeholders (docsLoad.loading) until the database answers.
 
       // DRF pagination wraps list responses as {count, next, previous, results: [...]} rather
       // than returning a bare array, so unwrapping is required before any .length/.map call.
       const unwrap = (res) => (res && res.data && res.data.results) || (res && res.data) || [];
 
-      let apiInvoices = [];
-      let apiPayments = [];
-      try {
-        // Every page of the sales lists — the API pages them 20 at a time, and reading only the
-        // first response meant any bill / patient / receipt past the first 20 never showed here.
-        const allRows = (url) => fetchAllPages(url).then(rows => ({ data: rows })).catch(() => null);
-        const [custRes, eyeExamRes, prodRes, invRes, payRes, svcRes] = await Promise.all([
-          allRows('/api/sales/customers/'),
-          axios.get('/api/sales/eye-examinations/').catch(() => null),
-          axios.get('/api/products/products/').catch(() => null),
-          allRows('/api/sales/invoices/'),
-          allRows('/api/sales/payments/'),
-          axios.get('/api/sales/services/').catch(() => null)
-        ]);
-        const custList = unwrap(custRes);
-        const eyeExams = unwrap(eyeExamRes);
-        const prodList = unwrap(prodRes);
-        const invList = unwrap(invRes);
-        const payList = unwrap(payRes);
-        const svcList = unwrap(svcRes);
+      const allRows = (url) => fetchAllPages(url).then(rows => ({ data: rows }));
+      const errorText = (err) => apiErrorMessage(err) || 'the server could not be reached';
 
-        if (Array.isArray(svcList) && svcList.length > 0) {
-          // taxRate is the rate actually billed: 0 while the service's Tax Applicable is OFF.
-          setServices(svcList.map(mapServiceRecord));
-        }
+      // Three independent loads, each shown as soon as it lands — the Orders list no longer waits
+      // for the patient list (or, before, the whole product catalogue) to finish downloading.
+      // Products are loaded only by the billing tabs (refreshProducts), the one place they're used.
 
-        // A successful answer replaces the list even when empty (a store with no products yet
-        // must not keep showing cached ones); a failed request (prodRes null) keeps what's shown.
-        if (prodRes && Array.isArray(prodList)) {
-          setProducts(prev => mergeApiProducts(prev, prodList));
-        }
-
-        if (invList.length > 0) {
-          apiInvoices = invList.map(inv => {
-            const net = parseFloat(inv.net_amount ?? inv.total_amount) || 0;
-            return normalizeSalesRow({
-              // `id` is the real backend UUID (the true identity, needed so status-update PATCHes
-              // and dedup-by-id against locally-created orders both work); invoiceNumber is what
-              // the Orders table actually displays.
-              id: inv.id,
-              invoiceNumber: inv.invoice_number || `INV-${inv.id}`,
-              documentType: (inv.document_type || 'INVOICE').toUpperCase(),
-              date: inv.invoice_date || (inv.created_at ? inv.created_at.split('T')[0] : new Date().toISOString().split('T')[0]),
-              customer: inv.customer_name || '',
-              customerName: inv.customer_name || '',
-              customerId: inv.customer || null,
-              customerCode: inv.customer_code || '',
-              phone: inv.customer_phone || '',
-              // `total` is the NET payable (after discount, incl. tax) everywhere in the Orders
-              // list — total_amount is the pre-discount gross, which made a fully paid discounted
-              // bill look part-paid.
-              total: net,
-              netTotal: net,
-              grossTotal: parseFloat(inv.total_amount) || 0,
-              // Total Paid as recorded — never defaulted to the bill total, which showed unpaid
-              // bills as paid.
-              paidAmount: parseFloat(inv.paid_amount) || 0,
-              status: inv.fulfillment_status || 'Order Received',
-              // The document's own status (DRAFT / PAID / … / CANCELLED) — a voided bill keeps its row
-              // and number but shows as Cancelled (Delete Management → Void).
-              docStatus: String(inv.status || '').toUpperCase(),
-              // Order lifecycle (Draft → … → Completed), set only by Confirm / Update Order Status
-              // and the automatic moves on the server.
-              orderStatus: inv.order_status || '',
-              orderStatusLabel: inv.order_status_label || '',
-              deliveredAt: inv.delivered_at || null,
-              fulfillmentNotes: inv.fulfillment_notes || '',
-              paymentMethod: inv.payment_method || 'Cash',
-              frame: inv.frame_name || '',
-              lens: inv.lens_name || '',
-              // The Rx printed in the bill's Prescription box (saved with the bill, else the one
-              // the server resolved from the linked / latest eye test) — same on every device.
-              testNo: inv.test_no || '',
-              prescription: inv.prescription || {},
-              // The bill's lines as stored, joined with their products — what the Sales
-              // dashboard, Orders list and reprints use when this device has no local copy.
-              items: (inv.items || []).map(it => ({
-                id: it.id,
-                productId: it.product || null,
-                item: it.display_name || it.description || it.product_name || '',
-                description: it.description || '',
-                itemType: it.item_type || 'PRODUCT',
-                // PAIR / PIECE on spectacle lens lines — tells a frame from a lens on mixed orders.
-                sellingUnit: it.selling_unit || '',
-                category: it.category_name || it.item_type || '',
-                color: it.color || '',
-                brand: it.brand || '',
-                qty: parseFloat(it.quantity) || 0,
-                price: parseFloat(it.unit_price) || 0,
-                taxPercent: parseFloat(it.tax_rate) || 0,
-                tax: parseFloat(it.tax_amount) || 0,
-                total: parseFloat(it.subtotal) || 0
-              })),
-              itemsSummary: (inv.items || [])
-                .map(it => it.display_name || it.description || it.product_name).filter(Boolean).join(', ')
-            });
-          });
-
-          // Pull every SERVICE line item out of the invoices for the Services report. Services
-          // ride on the invoice as InvoiceItem rows with item_type === 'SERVICE' (see the
-          // service-billing feature) — there's no separate service-jobs table to query.
-          const svcLines = [];
-          invList.forEach(inv => {
-            const invDate = inv.invoice_date || (inv.created_at ? inv.created_at.split('T')[0] : '');
-            (inv.items || []).forEach(it => {
-              if (String(it.item_type || '').toUpperCase() !== 'SERVICE') return;
-              const qty = parseFloat(it.quantity || 0) || 0;
-              const unit = parseFloat(it.unit_price || 0) || 0;
-              const tax = parseFloat(it.tax_amount || 0) || 0;
-              const gross = qty * unit;
-              const details = it.service_details || {};
-              svcLines.push({
-                id: it.id,
-                date: invDate,
-                invoiceNumber: inv.invoice_number || `INV-${inv.id}`,
-                documentType: (inv.document_type || 'INVOICE').toUpperCase(),
-                customer: inv.customer_name || 'Walk-in Customer',
-                serviceName: it.description || 'Service',
-                qty,
-                unitPrice: unit,
-                tax,
-                gross,
-                total: parseFloat(it.subtotal || (gross + tax)) || (gross + tax),
-                status: details.service_status || details.serviceStatus || '',
-                technician: details.technician || '',
-                customerItem: details.customer_item || details.customerItem || '',
-                problem: details.problem_description || details.problemDescription || '',
-              });
-            });
-          });
-          setServiceLines(svcLines);
-        }
-
-        if (custList.length > 0) {
-          const norm = (v) => (v || '').trim().toLowerCase();
-          const mergedCusts = custList.map(c => {
-            const matchedExam = eyeExams.find(e =>
-              (e.customer && c.id && e.customer === c.id) ||
-              (e.patient_id && c.patient_code && e.patient_id === c.patient_code) ||
-              (e.phone && c.phone && e.phone === c.phone) ||
-              (e.patient_name && c.name && norm(e.patient_name) === norm(c.name))
-            );
-            return {
-              id: c.id,
-              patient_code: c.patient_code || '',
-              name: c.name,
-              phone: c.phone || 'N/A',
-              email: c.email || '',
-              address: c.address || '',
-              age: c.age || '',
-              gender: c.gender || '',
-              notes: c.notes || '',
-              // Saved by New Sale's inline customer Save.
-              gstin: c.gstin || '',
-              diagnosis: c.diagnosis || '',
-              icd_code: c.icd_code || '',
-              // Lens power typed at Register Customer — an eye exam on file wins over it.
-              prescription: c.prescription || {},
-              sphRight: matchedExam?.sub_sph_od || c.prescription?.sphRight || c.sphRight || 'Plano',
-              cylRight: matchedExam?.sub_cyl_od || c.prescription?.cylRight || c.cylRight || 'Plano',
-              axisRight: matchedExam?.sub_axis_od || c.prescription?.axisRight || c.axisRight || '0',
-              sphLeft: matchedExam?.sub_sph_os || c.prescription?.sphLeft || c.sphLeft || 'Plano',
-              cylLeft: matchedExam?.sub_cyl_os || c.prescription?.cylLeft || c.cylLeft || 'Plano',
-              axisLeft: matchedExam?.sub_axis_os || c.prescription?.axisLeft || c.axisLeft || '0',
-              distancePD: c.prescription?.distancePD || '',
-              doctor: matchedExam?.optometrist || c.doctor || 'Attending Optometrist',
-              date: matchedExam?.examination_date ? matchedExam.examination_date.split('T')[0] : c.date || '',
-              balance: c.outstanding_balance || c.balance || 0,
-              hasSpecBooking: Boolean(matchedExam),
-              specDetails: matchedExam ? {
-                bookingId: matchedExam.visit_number || `SPEC-${matchedExam.id}`,
-                date: matchedExam.examination_date ? matchedExam.examination_date.split('T')[0] : '',
-                frameRec: `${matchedExam.rec_frame_brand || ''} ${matchedExam.rec_frame_shape || ''}`.trim() || 'Frame Prescribed from Exam',
-                lensRec: `${matchedExam.rec_lens_brand || ''} ${matchedExam.rec_lens_type || ''} (${matchedExam.rec_lens_coating || ''})`.trim() || 'Lens Prescribed from Exam',
-                status: 'Booked for Spectacles (Optical Services Connected)'
-              } : null
-            };
-          });
-          setCustomers(mergedCusts);
-        }
-
-        if (payList.length > 0) {
+      // (1) Bills + receipts → Dashboard, Orders, Payments.
+      const loadDocuments = async () => {
+        let apiInvoices = [];
+        let apiPayments = [];
+        let loadError = '';
+        try {
+          const [invList, payList] = await Promise.all([
+            // view=summary: just the fields these screens read (InvoiceSummarySerializer) — the
+            // figures are the same stored values; a document opened for edit / print reads it whole.
+            allRows('/api/sales/invoices/?view=summary').then(unwrap),
+            allRows('/api/sales/payments/').then(unwrap),
+          ]);
+          apiInvoices = invList.map(apiInvoiceToRow);
+          setServiceLines(serviceLinesOf(invList));
           apiPayments = payList.map(p => ({
             id: p.id,
             customer: p.customer_name || 'Walk-in Patient',
@@ -435,30 +426,62 @@ export default function SalesInvoice() {
             status: p.status || 'Success',
             receiptNo: p.receipt_no
           }));
+        } catch (err) {
+          console.warn('Sales documents fetch error:', err);
+          loadError = errorText(err);
         }
-      } catch (err) {
-        console.warn('Sales DB fetch error:', err);
-      }
 
-      // Combine API & local storage orders/payments into database state. The app fragments
-      // local records across three buckets by document type (Order / Quotation / Invoice),
-      // all mirrored into `optical_sales_invoices`; list every bucket so a locally-created
-      // order or quotation still shows and survives a refetch. For a document the database also
-      // has, the database row wins (mergeLocalIntoApiRow); among local-only copies the invoices
-      // bucket is last so the most recently patched mirror row wins.
-      const apiIds = new Set(apiInvoices.map(o => o.id));
-      const merged = new Map(apiInvoices.map(o => [o.id, o]));
-      [...localOrders, ...localQuotes, ...localInvoices].forEach((o) => {
-        if (!o || o.id == null) return;
-        merged.set(o.id, apiIds.has(o.id) ? mergeLocalIntoApiRow(o, merged.get(o.id)) : o);
-      });
-      // One shape for every row (document type, customer, net total, Total Paid, payment status,
-      // frame / lens) whichever screen or device created it.
-      setOrders(Array.from(merged.values()).map(normalizeSalesRow));
+        // Combine API & local storage orders/payments into database state. The app fragments
+        // local records across three buckets by document type (Order / Quotation / Invoice),
+        // all mirrored into `optical_sales_invoices`; list every bucket so a locally-created
+        // order or quotation still shows and survives a refetch. For a document the database also
+        // has, the database row wins (mergeLocalIntoApiRow); among local-only copies the invoices
+        // bucket is last so the most recently patched mirror row wins.
+        const apiIds = new Set(apiInvoices.map(o => o.id));
+        const merged = new Map(apiInvoices.map(o => [o.id, o]));
+        [...localOrders, ...localQuotes, ...localInvoices].forEach((o) => {
+          if (!o || o.id == null) return;
+          merged.set(o.id, apiIds.has(o.id) ? mergeLocalIntoApiRow(o, merged.get(o.id)) : o);
+        });
+        // One shape for every row (document type, customer, net total, Total Paid, payment status,
+        // frame / lens) whichever screen or device created it.
+        setOrders(Array.from(merged.values()).map(normalizeSalesRow));
 
-      const allPayments = [...apiPayments, ...localPayments];
-      const uniquePayments = Array.from(new Map(allPayments.map(p => [p.id, p])).values());
-      setPayments(uniquePayments);
+        const allPayments = [...apiPayments, ...localPayments];
+        setPayments(Array.from(new Map(allPayments.map(p => [p.id, p])).values()));
+        setDocsLoad({ loading: false, error: loadError });
+      };
+
+      // (2) Patients (+ the latest eye exams, for each patient's Rx / spectacle booking).
+      const loadCustomers = async () => {
+        try {
+          const [custList, eyeExams] = await Promise.all([
+            allRows('/api/sales/customers/').then(unwrap),
+            axios.get('/api/sales/eye-examinations/').then(unwrap).catch(() => []),
+          ]);
+          if (custList.length > 0) setCustomers(custList.map(c => apiCustomerToRow(c, eyeExams)));
+        } catch (err) {
+          console.warn('Customers fetch error:', err);
+        } finally {
+          setCustomersLoading(false);
+        }
+      };
+
+      // (3) Service master (New Sale's service lines).
+      const loadServices = async () => {
+        try {
+          const svcList = unwrap(await axios.get('/api/sales/services/'));
+          // taxRate is the rate actually billed: 0 while the service's Tax Applicable is OFF.
+          if (Array.isArray(svcList) && svcList.length > 0) setServices(svcList.map(mapServiceRecord));
+        } catch (e) { /* keep what's shown */ }
+      };
+
+      // The bill list is the heaviest read on the server; New Sale doesn't use it, so opened
+      // straight on New Sale it waits until another Sales tab needs it (the activeTab effect below).
+      documentsLoader.current = loadDocuments;
+      const withDocs = documentsStarted.current || activeTabRef.current !== 'new-sale';
+      if (withDocs) documentsStarted.current = true;
+      await Promise.all([withDocs ? loadDocuments() : null, loadCustomers(), loadServices()]);
     };
     fetchOpticalDbData();
 
@@ -466,29 +489,76 @@ export default function SalesInvoice() {
     return () => window.removeEventListener('optical_stock_updated', fetchOpticalDbData);
   }, []);
 
+  // First visit to a tab that shows bills (Dashboard, Orders, POS loyalty, Customers, Payments,
+  // Reports…) after opening Sales straight on New Sale: load them now.
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    if (activeTab !== 'new-sale' && !documentsStarted.current && documentsLoader.current) {
+      documentsStarted.current = true;
+      documentsLoader.current();
+    }
+  }, [activeTab]);
+
   // Products-only reload so the stock shown in the New Sale / POS pickers follows the database
   // after every sale, purchase, return or edit — not just the figure from when this page opened.
-  const refreshProducts = useCallback(async () => {
-    try {
-      const res = await axios.get('/api/products/products/');
-      const prodList = (res && res.data && res.data.results) || (res && res.data) || [];
-      if (Array.isArray(prodList)) {
-        setProducts(prev => mergeApiProducts(prev, prodList));
-      }
-    } catch (e) {}
+  // One request at a time: callers arriving while one is in flight share it (entering New Sale,
+  // the window regaining focus and becoming visible used to fire up to three full-catalogue
+  // downloads at once). Focus / visibility refreshes are skipped within FOCUS_REFRESH_MS of the
+  // last load; sales, returns and tab entry always reload (the server re-checks stock on save).
+  const productsRequest = useRef(null);
+  const productsLoadedAt = useRef(0);
+  const productsReloadQueued = useRef(false);
+  const refreshProducts = useCallback(({ force = true } = {}) => {
+    if (productsRequest.current) {
+      // A forced reload (after a sale…) must see stock read after it — not join a request that
+      // may have started before the sale; run one more load when the current one finishes.
+      if (force) productsReloadQueued.current = true;
+      return productsRequest.current;
+    }
+    if (!force && Date.now() - productsLoadedAt.current < FOCUS_REFRESH_MS) return Promise.resolve();
+    productsRequest.current = axios.get('/api/products/products/')
+      .then((res) => {
+        const prodList = (res && res.data && res.data.results) || (res && res.data) || [];
+        if (Array.isArray(prodList)) {
+          setProducts(prev => mergeApiProducts(prev, prodList));
+          productsLoadedAt.current = Date.now();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        productsRequest.current = null;
+        if (productsReloadQueued.current) {
+          productsReloadQueued.current = false;
+          refreshProductsRef.current?.();
+        }
+      });
+    return productsRequest.current;
   }, []);
+  const refreshProductsRef = useRef(null);
+  refreshProductsRef.current = refreshProducts;
 
-  // Pick up stock moved on another screen, tab or device when staff come back to this one.
+  // Pick up stock moved on another screen, tab or device when staff come back to a billing tab.
   useEffect(() => {
-    const onFocus = () => refreshProducts();
-    const onVisible = () => { if (document.visibilityState === 'visible') refreshProducts(); };
+    const billing = () => activeTab === 'new-sale' || activeTab === 'pos-billing';
+    const onFocus = () => { if (billing()) refreshProducts({ force: false }); };
+    const onVisible = () => { if (document.visibilityState === 'visible' && billing()) refreshProducts({ force: false }); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [refreshProducts]);
+  }, [refreshProducts, activeTab]);
+
+  // Stock moved elsewhere in the app (a sale, purchase, return…): the pickers follow at once.
+  useEffect(() => {
+    const onStock = () => {
+      if (activeTab === 'new-sale' || activeTab === 'pos-billing') refreshProducts();
+      else productsLoadedAt.current = 0; // stale — reload on the next billing-tab entry
+    };
+    window.addEventListener('optical_stock_updated', onStock);
+    return () => window.removeEventListener('optical_stock_updated', onStock);
+  }, [refreshProducts, activeTab]);
 
   // Entering a billing tab always starts from the current stock.
   useEffect(() => {
@@ -1008,6 +1078,8 @@ export default function SalesInvoice() {
         <Suspense fallback={<TabViewFallback />}>
           <SalesDashboardView
             orders={orders}
+            loading={docsLoad.loading}
+            loadError={docsLoad.error}
             payments={payments}
             customers={customersWithLoyalty}
             onNavigateToNewSale={() => { setActiveTab('new-sale'); navigate('/sales/new'); }}
@@ -1024,6 +1096,7 @@ export default function SalesInvoice() {
         <Suspense fallback={<TabViewFallback />}>
         <NewSaleWizard
           customers={customersWithLoyalty}
+          customersLoading={customersLoading}
           products={products}
           services={services}
           // Set by the ✏️ Edit action in Sales > Orders: the wizard loads that document and
@@ -1145,6 +1218,8 @@ export default function SalesInvoice() {
         <Suspense fallback={<TabViewFallback />}>
         <OrdersManagerView
           orders={orders}
+          loading={docsLoad.loading}
+          loadError={docsLoad.error}
           onNavigateToNewSale={() => { setActiveTab('new-sale'); navigate('/sales/new'); }}
           onEditInNewSale={(ord) => openSavedDocForEdit(ord)}
           onSettleOrder={(ord) => openSavedDocForEdit(ord, 'Invoice')}
@@ -1295,7 +1370,7 @@ export default function SalesInvoice() {
               <Grid item xs={12} sm={6} md={3}>
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderLeft: '4px solid #2563eb', bgcolor: '#ffffff' }}>
                   <Typography variant="caption" color="text.secondary" fontWeight={700}>REGISTERED PATIENTS</Typography>
-                  <Typography variant="h4" fontWeight={850} color="primary">{customers.length}</Typography>
+                  <Typography variant="h4" fontWeight={850} color="primary">{customersLoading ? '…' : customers.length}</Typography>
                   <Typography variant="caption" color="text.secondary">Database profiles</Typography>
                 </Paper>
               </Grid>
@@ -1376,7 +1451,8 @@ export default function SalesInvoice() {
                       <TableRow>
                         <TableCell colSpan={7} align="center" sx={{ py: 6 }}>
                           <Typography variant="body2" color="text.secondary" fontWeight={500}>
-                            {customerSearchQuery ? "No matching registered patients found." : "No registered customer profiles found in the database."}
+                            {customersLoading ? 'Loading patients from the database…'
+                              : customerSearchQuery ? "No matching registered patients found." : "No registered customer profiles found in the database."}
                           </Typography>
                           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
                             {customerSearchQuery ? "Try refining your search keyword or clearing filters." : "Click '+ Register Customer', or 'Book / Enter Eye Test' if the customer needs an eye examination."}
@@ -1474,6 +1550,7 @@ export default function SalesInvoice() {
         <Suspense fallback={<TabViewFallback />}>
         <PaymentsManagerView
           payments={payments}
+          loading={docsLoad.loading || customersLoading}
           customers={customersWithLoyalty}
           orders={orders}
           onRecordPaymentSubmit={async (newPayment, custId, payAmt) => {

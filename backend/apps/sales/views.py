@@ -500,6 +500,40 @@ class InvoiceSerializer(ModelSerializer):
     def get_lens_name(self, obj):
         return self._names_of_kind(obj, 'LENS')
 
+
+# ---- ?view=summary: the Sales screens' list rows -------------------------------------------
+# Sales > Dashboard / Orders / Payments load every bill at once and read only these fields of
+# each (SalesInvoice.jsx apiInvoiceToRow / serviceLinesOf). Same serializers, same derived
+# figures (net_amount, paid_amount, balance_due, payment_status are the stored / derived values,
+# never re-computed), just without the ~20 bill and ~15 line fields those screens never show —
+# the serializer's per-field work is most of the list's server time. Opening a document still
+# reads the full detail endpoint.
+INVOICE_ITEM_SUMMARY_FIELDS = (
+    'id', 'product', 'item_type', 'description', 'quantity', 'unit_price', 'tax_rate', 'tax_amount',
+    'discount_amount', 'subtotal', 'selling_unit', 'service_details',
+    'product_name', 'color', 'brand', 'category_name', 'display_name',
+)
+INVOICE_SUMMARY_FIELDS = (
+    'id', 'invoice_number', 'document_type', 'invoice_date', 'created_at', 'customer', 'customer_name',
+    'customer_code', 'customer_phone', 'status', 'payment_status', 'total_amount', 'tax_amount',
+    'discount_amount', 'net_amount', 'paid_amount', 'balance_due', 'payment_method',
+    'fulfillment_status', 'fulfillment_notes', 'delivered_at', 'order_status', 'order_status_label',
+    'frame_name', 'lens_name', 'test_no', 'prescription', 'branch', 'items',
+)
+
+
+class InvoiceItemSummarySerializer(InvoiceItemSerializer):
+    class Meta(InvoiceItemSerializer.Meta):
+        fields = INVOICE_ITEM_SUMMARY_FIELDS
+
+
+class InvoiceSummarySerializer(InvoiceSerializer):
+    items = InvoiceItemSummarySerializer(many=True, read_only=True)
+
+    class Meta(InvoiceSerializer.Meta):
+        fields = INVOICE_SUMMARY_FIELDS
+
+
 class PaymentSerializer(ModelSerializer):
     bank_account_name = serializers.CharField(source='bank_account.name', read_only=True, default=None)
 
@@ -982,6 +1016,12 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         if search:
             qs = qs.filter(Q(invoice_number__icontains=search) | Q(customer_name__icontains=search))
         return qs
+
+    def get_serializer_class(self):
+        # ?view=summary on the list: the Sales screens' row fields only (see INVOICE_SUMMARY_FIELDS).
+        if self.action == 'list' and self.request.query_params.get('view') == 'summary':
+            return InvoiceSummarySerializer
+        return super().get_serializer_class()
 
     # QUOTATION -> QTN, ORDER -> ORD, INVOICE (and anything else) -> INV, so an auto-generated
     # number reads correctly for whichever of the three documents this row currently is.

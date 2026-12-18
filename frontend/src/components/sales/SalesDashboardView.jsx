@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Box, Grid, Card, CardContent, Typography, Button, 
   Table, TableBody, TableCell, TableContainer, TableHead, 
   TableRow, Paper, Chip, TextField, MenuItem, Stack, 
   InputAdornment, LinearProgress, Divider, Avatar, Tooltip,
-  IconButton
+  IconButton, Skeleton, TablePagination, Alert
 } from '@mui/material';
 import { 
   ShoppingCart as SalesIcon,
@@ -42,10 +42,19 @@ export default function SalesDashboardView({
   onNavigateToPos,
   onOpenRecordPayment,
   onViewOrderDetails,
-  onPrintInvoice
+  onPrintInvoice,
+  // True until the database's invoices have arrived — figures show placeholders, not ₹0.00.
+  loading = false,
+  loadError = ''
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
+  useEffect(() => { setPage(0); }, [searchQuery, statusFilter]);
+  // A figure, or a placeholder while the invoices are still loading.
+  const pageOf = (count) => Math.min(page, Math.max(0, Math.ceil(count / rowsPerPage) - 1));
+  const figure = (value) => (loading ? <Skeleton variant="text" width="70%" data-testid="kpi-loading" /> : value);
 
   // The Sales > Orders section now splits Orders / Invoices / Quotations onto one Invoice
   // table (document_type). The dashboard's revenue/collection figures should only count real
@@ -130,11 +139,11 @@ export default function SalesDashboardView({
               </Avatar>
             </Box>
             <Typography variant="h4" fontWeight={900} sx={{ letterSpacing: '-0.02em' }}>
-              {formatCurrency(totalRevenue)}
+              {figure(formatCurrency(totalRevenue))}
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 1 }}>
               <Chip 
-                label={totalInvoices > 0 ? `${totalInvoices} Orders in DB` : 'Database Empty'} 
+                label={loading ? 'Loading…' : totalInvoices > 0 ? `${totalInvoices} Orders in DB` : 'Database Empty'} 
                 size="small" 
                 color={totalInvoices > 0 ? 'success' : 'default'} 
                 sx={{ height: 20, fontSize: '0.65rem', fontWeight: 700 }} 
@@ -156,7 +165,7 @@ export default function SalesDashboardView({
               </Avatar>
             </Box>
             <Typography variant="h4" fontWeight={900} sx={{ letterSpacing: '-0.02em' }}>
-              {totalInvoices}
+              {figure(totalInvoices)}
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 1 }}>
               <Chip label={totalInvoices > 0 ? "Live Database" : "0 Records"} size="small" color="info" sx={{ height: 20, fontSize: '0.65rem', fontWeight: 700 }} />
@@ -177,7 +186,7 @@ export default function SalesDashboardView({
               </Avatar>
             </Box>
             <Typography variant="h4" fontWeight={900} sx={{ letterSpacing: '-0.02em' }}>
-              {formatCurrency(avgOrderValue)}
+              {figure(formatCurrency(avgOrderValue))}
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 1 }}>
               <Typography variant="caption" color="text.secondary">Per Customer Invoice</Typography>
@@ -197,7 +206,7 @@ export default function SalesDashboardView({
               </Avatar>
             </Box>
             <Typography variant="h4" fontWeight={900} sx={{ letterSpacing: '-0.02em', color: pendingCollections > 0 ? 'warning.main' : 'text.primary' }}>
-              {pendingCollections} {pendingCollections === 1 ? 'Order' : 'Orders'}
+              {figure(`${pendingCollections} ${pendingCollections === 1 ? 'Order' : 'Orders'}`)}
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 1 }}>
               <Typography variant="caption" color="text.secondary">Unpaid / Partial due invoices</Typography>
@@ -245,7 +254,16 @@ export default function SalesDashboardView({
           </Stack>
         </Box>
 
-        {filteredOrders.length === 0 ? (
+        {loadError && !loading && (
+          <Alert severity="error" sx={{ mb: 2 }}>
+            Could not load the saved invoices from the database — {loadError}. Only this device's copies are shown.
+          </Alert>
+        )}
+        {loading ? (
+          <Box data-testid="dashboard-loading">
+            {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} variant="rounded" height={44} sx={{ mb: 1 }} />)}
+          </Box>
+        ) : filteredOrders.length === 0 ? (
           /* Empty Database State */
           <Box sx={{ p: 6, textAlign: 'center', bgcolor: 'action.hover', border: '2px dashed', borderColor: 'divider', borderRadius: 3 }}>
             <Avatar sx={{ mx: 'auto', bgcolor: 'primary.main', width: 56, height: 56, mb: 2 }}>
@@ -295,7 +313,7 @@ export default function SalesDashboardView({
                 </TableRow>
               </TableHead>
               <TableBody>
-                {filteredOrders.map((ord) => {
+                {filteredOrders.slice(pageOf(filteredOrders.length) * rowsPerPage, (pageOf(filteredOrders.length) + 1) * rowsPerPage).map((ord) => {
                   const custName = rowCustomerName(ord);
                   const matchedCust = customers.find(c => (c.id && c.id === ord.customerId) || (custName && c.name && c.name.toLowerCase() === custName.toLowerCase()));
                   const rawPhone = ord.phone || ord.customer_phone || matchedCust?.phone || '';
@@ -439,6 +457,17 @@ export default function SalesDashboardView({
               </TableBody>
             </Table>
           </TableContainer>
+        )}
+        {!loading && filteredOrders.length > rowsPerPage && (
+          <TablePagination
+            component="div"
+            count={filteredOrders.length}
+            page={pageOf(filteredOrders.length)}
+            onPageChange={(_, p) => setPage(p)}
+            rowsPerPage={rowsPerPage}
+            rowsPerPageOptions={[25, 50, 100]}
+            onRowsPerPageChange={(e) => { setRowsPerPage(parseInt(e.target.value, 10)); setPage(0); }}
+          />
         )}
       </Card>
     </Box>

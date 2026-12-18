@@ -39,7 +39,8 @@ import {
   Stack, Divider, Dialog, DialogTitle, DialogContent, DialogActions,
   Chip, Step, Stepper, StepLabel, Checkbox, FormControlLabel,
   InputAdornment, Avatar, Tooltip, Alert, Switch, RadioGroup, Radio,
-  Autocomplete, ToggleButtonGroup, ToggleButton
+  Autocomplete, ToggleButtonGroup, ToggleButton,
+  Skeleton
 } from '@mui/material';
 import {
   Person as PersonIcon,
@@ -727,6 +728,8 @@ const payModeKeyFor = (method) => {
 
 export default function NewSaleWizard({
   customers = [],
+  // True while Sales is still loading the patient list it passes in as `customers`.
+  customersLoading = false,
   products = [],
   services = [],
   onCheckoutComplete,
@@ -770,9 +773,10 @@ export default function NewSaleWizard({
 
     setDbCustomers(buildPatientDirectory(pool));
 
-    // Fetch API records asynchronously in background without blocking UI render. Every page —
-    // /api/sales/* lists are paginated, and page 1 alone missed older patients in the search.
-    if (!customers || customers.length === 0) {
+    // Fallback only: Sales loads the patient list once and passes it in (customers). Fetching it
+    // here too while that load was still running downloaded every patient — and every eye exam —
+    // a second time on each New Sale open. Every page — /api/sales/* lists are paginated.
+    if (!customersLoading && (!customers || customers.length === 0)) {
       Promise.all([
         fetchAllPages('/api/sales/customers/').catch(() => null),
         fetchAllPages('/api/sales/eye-examinations/').catch(() => null)
@@ -783,7 +787,7 @@ export default function NewSaleWizard({
         }
       });
     }
-  }, [customers]);
+  }, [customers, customersLoading]);
 
   // Real patients only — no demo patient when the database has none.
   const baseCustomerOptions = dbCustomers.length > 0 ? dbCustomers : (Array.isArray(customers) ? customers : []);
@@ -908,6 +912,9 @@ export default function NewSaleWizard({
   // invoice and marks it delivered. { orderNumber, advance } while active; cleared by resetSaleForm.
   const [settleOrder, setSettleOrder] = useState(null);
   const [settleOpen, setSettleOpen] = useState(false);
+  // A saved document's figures while it is still loading for edit: a placeholder, never ₹0.00
+  // from the empty form that is about to be filled.
+  const billFigure = (value) => (loadingEdit ? <Skeleton variant="text" width={64} sx={{ display: 'inline-block' }} data-testid="bill-figure-loading" /> : formatCurrency(value));
   const formLocked = isSaving || loadingEdit || Boolean(lastCompletedOrder) || Boolean(settleOrder);
 
   // Deferred eye test fees ("Pay during frame / lens purchase" on the Eye Test payment screen):
@@ -4848,14 +4855,14 @@ export default function NewSaleWizard({
                     <Grid item xs={6}><Typography variant="body2" fontWeight={900} align="right">{totalQty}</Typography></Grid>
                     
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Item Price</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} align="right">{formatCurrency(grossTotal)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} align="right">{billFigure(grossTotal)}</Typography></Grid>
                     
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Item Discount</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right">{formatCurrency(itemDiscounts)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right">{billFigure(itemDiscounts)}</Typography></Grid>
 
                     {isTaxEnabled && (<>
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Tax ({taxLabel})</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} sx={{ color: '#0f766e' }} align="right">{formatCurrency(totalTax)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} sx={{ color: '#0f766e' }} align="right">{billFigure(totalTax)}</Typography></Grid>
                     </>)}
                   </Grid>
                 </Paper>
@@ -4866,13 +4873,13 @@ export default function NewSaleWizard({
                 <Paper variant="outlined" sx={{ p: 1.2, borderRadius: 2, bgcolor: '#ffffff', borderLeft: '4px solid #2563eb' }}>
                   <Grid container spacing={0.8}>
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Gross</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} align="right">{formatCurrency(grossTotal)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} align="right">{billFigure(grossTotal)}</Typography></Grid>
 
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Discount</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="error.main" align="right">−{formatCurrency(totalDiscount)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="error.main" align="right">−{billFigure(totalDiscount)}</Typography></Grid>
 
                     <Grid item xs={6}><Typography variant="caption" fontWeight={900} color="primary.main">Net Payable</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="primary.main" align="right">{formatCurrency(netTotal)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="primary.main" align="right">{billFigure(netTotal)}</Typography></Grid>
 
                     {/* Typed as a total; the pay-mode table shows how it splits (whatever Card / UPI /
                         Bank don't hold goes under Cash). */}
@@ -4892,7 +4899,7 @@ export default function NewSaleWizard({
                     </Grid>
 
                     <Grid item xs={6}><Typography variant="caption" fontWeight={900} color="error.main">Balance Due</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right">{formatCurrency(balanceDue)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right">{billFigure(balanceDue)}</Typography></Grid>
                   </Grid>
                 </Paper>
               </Grid>
@@ -4987,17 +4994,17 @@ export default function NewSaleWizard({
                   <Box sx={{ px: 1 }}>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <Typography variant="caption" fontWeight={900}>Total Paid:</Typography>
-                      <Typography variant="subtitle1" fontWeight={900} color="success.main">{formatCurrency(totalPaidAmount)}</Typography>
+                      <Typography variant="subtitle1" fontWeight={900} color="success.main">{billFigure(totalPaidAmount)}</Typography>
                     </Box>
                     {changeDue > 0.009 ? (
                       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <Typography variant="caption" fontWeight={900} color="warning.dark">Change to Return:</Typography>
-                        <Typography variant="subtitle1" fontWeight={900} color="warning.dark">{formatCurrency(changeDue)}</Typography>
+                        <Typography variant="subtitle1" fontWeight={900} color="warning.dark">{billFigure(changeDue)}</Typography>
                       </Box>
                     ) : (
                       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <Typography variant="caption" fontWeight={900} color="error.main">Balance Due:</Typography>
-                        <Typography variant="subtitle1" fontWeight={900} color="error.main">{formatCurrency(balanceDue)}</Typography>
+                        <Typography variant="subtitle1" fontWeight={900} color="error.main">{billFigure(balanceDue)}</Typography>
                       </Box>
                     )}
                     <Typography variant="caption" fontWeight={800} sx={{ display: 'block', textAlign: 'right', color: balanceDue <= 0.009 ? 'success.main' : 'warning.main' }}>
