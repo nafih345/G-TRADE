@@ -78,7 +78,9 @@ class OpeningStockTests(APITestCase):
         self.assertEqual(res.status_code, 400)
         errors = [r['errors'] for r in res.data['results']]
         self.assertEqual(errors[0], {})
-        self.assertEqual(set(errors[1]), {'name', 'quantity', 'cost_price'})
+        # Purchase price is optional now (valued at 0 with a warning); name + quantity are not.
+        self.assertEqual(set(errors[1]), {'name', 'quantity'})
+        self.assertIn('No purchase price: valued at 0 in opening stock.', res.data['results'][1]['warnings'])
         self.assertIn('cost_price', errors[2])
         self.assertFalse(Product.objects.exists())
         self.assertFalse(OpeningStockBatch.objects.exists())
@@ -94,13 +96,18 @@ class OpeningStockTests(APITestCase):
         ]}, format='json')
         self.assertEqual(res.status_code, 200, res.content)
         r = res.data['results']
-        self.assertEqual([x['status'] for x in r], ['error', 'ok', 'error', 'ok', 'duplicate', 'warning'])
-        self.assertIn('Old Frame (OLD-1)', r[0]['errors']['barcode'])
-        self.assertIn('row 2', r[2]['errors']['barcode'])
-        self.assertTrue(r[0]['duplicate'] and r[2]['duplicate'])
+        # 555 is Old Frame's barcode: the row adds stock to that product instead of failing.
+        self.assertEqual([x['status'] for x in r], ['warning', 'ok', 'error', 'ok', 'error', 'duplicate'])
+        self.assertEqual(r[0]['match']['kind'], 'existing')
+        self.assertEqual(r[0]['match']['sku'], 'OLD-1')
+        self.assertIn('row 2', r[2]['errors']['secondary_barcode' if 'secondary_barcode' in r[2]['errors'] else 'barcode'])
+        self.assertTrue(r[2]['duplicate'] and r[4]['duplicate'])
+        self.assertIn('row 4', r[4]['errors']['name'])
+        # Same name only: a possible duplicate, never matched on the name alone.
+        self.assertEqual(r[5]['match']['kind'], 'new')
+        self.assertTrue(any('Possible duplicate' in w for w in r[5]['warnings']))
         self.assertEqual(res.data['summary']['valid'], 4)
-        # A soft duplicate (same name, no barcode) can still be saved deliberately.
-        self.assertEqual(self.save([item('Wipe', 1, '1'), item('wipe', 2, '1')]).status_code, 201)
+        self.assertEqual(res.data['summary']['existing'], 1)
 
     def test_auto_barcode_fills_only_blank_codes(self):
         res = self.save([item('X', 1, '1'), item('Y', 1, '1', barcode='OWN-1')], auto_barcode=True)
@@ -131,7 +138,7 @@ class OpeningStockTests(APITestCase):
         self.assertEqual(sheet['header_row'], 2)
         self.assertEqual(sheet['headers'][1:4], ['Item Name', 'Bar Code', 'Qty'])
         self.assertEqual(sheet['suggested_mapping'],
-                         {'name': 1, 'barcode': 2, 'quantity': 3, 'cost_price': 4, 'mrp': 5})
+                         {'name': 1, 'barcode': 2, 'quantity': 3, 'cost_price': 4, 'mrp': 5, 'remarks': 6})
         self.assertEqual([r['row_number'] for r in sheet['rows']], [3, 5])
         self.assertEqual(sheet['rows'][0]['cells'][2], '8901001')
 

@@ -44,6 +44,7 @@ const AccountsCOA = lazy(() => import('./pages/AccountsCOA'));
 const AccountsVouchers = lazy(() => import('./pages/AccountsVouchers'));
 const AccountsProfitLoss = lazy(() => import('./pages/AccountsProfitLoss'));
 const AccountsOpeningEntries = lazy(() => import('./pages/AccountsOpeningEntries'));
+const AccountsMiniChart = lazy(() => import('./pages/AccountsMiniChart'));
 const FinancialManagement = lazy(() => import('./pages/FinancialManagement'));
 const OpticalServices = lazy(() => import('./pages/OpticalServices'));
 const Appointments = lazy(() => import('./pages/Appointments'));
@@ -380,6 +381,8 @@ function MainLayout() {
                 <Route path="/accounts/profit-loss" element={<AccountsProfitLoss />} />
                 <Route path="/accounts/opening-entries" element={<AccountsOpeningEntries />} />
                 <Route path="/financial/opening-entries" element={<AccountsOpeningEntries />} />
+                <Route path="/accounts/mini-chart-of-accounts" element={<AccountsMiniChart />} />
+                <Route path="/financial/mini-chart-of-accounts" element={<AccountsMiniChart />} />
                 <Route path="/accounts/receipts" element={<AccountsCOA />} />
                 <Route path="/accounts/payments" element={<AccountsCOA />} />
                 <Route path="/accounts/expenses" element={<AccountsCOA />} />

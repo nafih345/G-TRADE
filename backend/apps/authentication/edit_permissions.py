@@ -61,7 +61,7 @@ RECORD_MODELS = {
     'eye_test': (('sales', 'EyeExamination', ()),),
     'sales': (('sales', 'Invoice', ()),),
     'wholesale': (('sales', 'WholesaleInvoice', ('DRAFT',)),),
-    'inventory': (('products', 'Product', ()),),
+    'inventory': (('products', 'Product', ()), ('inventory', 'OpeningStockBatch', ('DRAFT',))),
     'purchase': (('purchasing', 'PurchaseInvoice', ('DRAFT',)),),
     'accounts': (('financial', 'JournalEntry', ('DRAFT', 'PENDING_APPROVAL')), ('financial', 'Cheque', ())),
 }

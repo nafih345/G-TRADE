@@ -35,7 +35,7 @@ from rest_framework.views import APIView
 
 from .bill_fields import compatible_document_types, incompatibility_reason
 from .bill_presets import (
-    DEFAULT_PRESET_KEY, PRESET_GENERATION, VISUAL_DEFAULT_ASSIGNMENTS, VISUAL_PRESETS, visual_preset,
+    DEFAULT_PRESET_KEY, PRESET_GENERATION, PRESET_REFRESH, VISUAL_DEFAULT_ASSIGNMENTS, VISUAL_PRESETS, visual_preset,
 )
 from .models import (
     BillTemplate, BillTemplateVersion, DocumentTemplateAssignment, BillingSettings,
@@ -111,6 +111,21 @@ def _seed_key():
     return tenancy.current_tenant_id()
 
 
+def _refresh_pristine_presets(installed_generation):
+    """Give never-edited preset templates (version 1) the layout of a newer generation (PRESET_REFRESH).
+    Only the config changes; name, paper, assignments and every edited template stay as they are."""
+    for key, gen in PRESET_REFRESH.items():
+        if installed_generation >= gen:
+            continue
+        spec = visual_preset(key)
+        for tpl in BillTemplate.all_objects.filter(preset_key=key, version=1):
+            if tpl.config == spec['config']:
+                continue
+            BillTemplate.all_objects.filter(pk=tpl.pk, version=1).update(
+                config=copy.deepcopy(spec['config']), updated_at=timezone.now())
+            logger.info('billing presets: refreshed untouched template %s (%s) to generation %s', tpl.pk, key, gen)
+
+
 def _create_from_spec(spec, *, name=None, is_default=False, actor=''):
     return BillTemplate.objects.create(
         name=name or spec['name'], template_type=spec.get('template_type', 'CUSTOM'),
@@ -154,6 +169,7 @@ def ensure_seeded():
                 _seeded.add(key)
                 return
             fresh = not BillTemplate.all_objects.exists()
+            _refresh_pristine_presets(settings_row.presets_generation)
             have = set(BillTemplate.all_objects.exclude(preset_key='').values_list('preset_key', flat=True))
             for p in VISUAL_PRESETS:
                 if p['preset_key'] not in have:

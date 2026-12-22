@@ -9,6 +9,7 @@ import { toBillModel } from './documentAdapters';
 import { renderBillHtml, prepareBillAssets, paperDimensions } from './renderBillHtml';
 import { renderVisualBillHtml, pageGeometry } from './renderBillLayout';
 import { loadBillingContext, loadBillingContextWithin, resolveTemplate, applyPaperOverride } from './billingContext';
+import { hasAppPrintPreview } from '../utils/desktopPrint';
 
 /** HTML for one template + BillModel, whichever engine the template uses. */
 export async function renderTemplateHtml(template, model, { autoPrint = false, branding, editor = false } = {}) {
@@ -73,8 +74,39 @@ export function openPrintWindow(html, template, targetWindow = null) {
   return true;
 }
 
-// Resolves true once the print window is filled; false if there was nothing to print, the pop-up
-// was blocked or rendering failed.
+/**
+ * No pop-up allowed (the browser blocks pop-ups for this site, an extension closed it, or the
+ * click's activation was used up): print from a hidden same-origin <iframe> in this page instead,
+ * so Print never silently does nothing. The bill's own ready script (printReady.js) calls
+ * window.print() inside the frame once fonts and images are in, which prints only the frame.
+ * Not used in the desktop app: its print preview renders whole windows, and it never blocks pop-ups.
+ */
+export function printHtmlInFrame(html, template, { doc = typeof document !== 'undefined' ? document : null } = {}) {
+  if (!doc?.body || !html) return false;
+  if (hasAppPrintPreview()) return false;
+  doc.querySelectorAll('iframe[data-print-frame="bill-fallback"]').forEach((f) => f.remove());
+  const frame = doc.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.setAttribute('tabindex', '-1');
+  frame.setAttribute('data-print-frame', 'bill-fallback');
+  // Off-screen but laid out at the same width as the pop-up (roll receipts measure their height;
+  // a 0×0 frame prints blank in some engines).
+  Object.assign(frame.style, {
+    position: 'fixed', left: '-10000px', top: '0', width: isNarrow(template) ? '420px' : '940px',
+    height: '1200px', border: '0', opacity: '0', pointerEvents: 'none',
+  });
+  frame.onload = () => {
+    try {
+      frame.contentWindow?.addEventListener('afterprint', () => setTimeout(() => frame.remove(), 1000));
+    } catch { /* removed on the next print */ }
+  };
+  doc.body.appendChild(frame);
+  frame.srcdoc = html;
+  return true;
+}
+
+// Resolves true once the print window (or the in-page fallback frame) is filled; false if there
+// was nothing to print or rendering failed.
 // `printWindow`: a window the caller already opened inside its click (openPendingPrintWindow), for
 // callers that must await something (e.g. a save) before they know what to print.
 export async function printBill(options = {}) {
@@ -90,7 +122,12 @@ export async function printBill(options = {}) {
   try {
     const { html, template } = await buildBillHtml({ ...options, autoPrint: true, contextTimeoutMs: 4000 });
     // If the pop-up was blocked up front, still try once (works where the browser allows it).
-    return openPrintWindow(html, template, win);
+    let opened = false;
+    try { opened = openPrintWindow(html, template, win); } catch { opened = false; }
+    if (opened) return true;
+    // Pop-ups blocked on this PC/browser: print from inside the page instead.
+    console.warn('printBill: pop-up blocked, printing from an in-page frame');
+    return printHtmlInFrame(html, template);
   } catch (e) {
     console.error('printBill failed', e);
     if (win) { try { win.close(); } catch { /* ignore */ } }

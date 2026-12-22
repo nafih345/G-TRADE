@@ -43,7 +43,7 @@ const comboSections = (col, row, query) => {
   })).filter(sec => sec.items.length);
 };
 
-const Row = memo(function Row({ row, index, columns, template, errs, selected, top, onToggle, onChange, onDuplicate, onDelete, lowStock }) {
+const Row = memo(function Row({ row, index, columns, template, errs, selected, top, onToggle, onChange, onDuplicate, onDelete, lowStock, allReadOnly }) {
   const errText = errs ? Object.values(errs).join('\n') : '';
   return (
     <div
@@ -60,7 +60,7 @@ const Row = memo(function Row({ row, index, columns, template, errs, selected, t
       </div>
       {columns.map((col, c) => {
         const err = cellError(errs, col);
-        const ro = col.readOnly ? col.readOnly(row) : false;
+        const ro = allReadOnly || (col.readOnly ? col.readOnly(row) : false);
         if (col.display) {
           const low = col.key === 'stock' && lowStock(row);
           return (
@@ -90,7 +90,7 @@ const Row = memo(function Row({ row, index, columns, template, errs, selected, t
           </div>
         );
       })}
-      <div className="vg-cell vg-center">
+      <div className="vg-cell vg-center" style={allReadOnly ? { visibility: 'hidden' } : undefined}>
         <Tooltip title="Duplicate row (Ctrl+D)"><IconButton size="small" tabIndex={-1} onClick={() => onDuplicate(row._rid)}><DuplicateIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
         <Tooltip title="Remove row"><IconButton size="small" tabIndex={-1} color="error" onClick={() => onDelete(row._rid)}><DeleteIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
       </div>
@@ -100,7 +100,10 @@ const Row = memo(function Row({ row, index, columns, template, errs, selected, t
 
 const VariantGrid = forwardRef(function VariantGrid({
   rows, columns, errors, selected, onToggle, onToggleAll, onChange, onDuplicate, onDelete,
-  sort, onSort, onActiveRow, emptyState, height = 360
+  sort, onSort, onActiveRow, emptyState, height = 360,
+  // Optional (Opening Stock): onPasteCells(rowIndex, colIndex, matrix) takes a pasted block of
+  // tab/newline separated cells; readOnly locks every cell and hides the row actions.
+  onPasteCells, readOnly = false, footerHint
 }, ref) {
   const scrollRef = useRef(null);
   const listRef = useRef(null);
@@ -231,6 +234,14 @@ const VariantGrid = forwardRef(function VariantGrid({
         onKeyDown={onKeyDown}
         onFocus={(e) => { if (e.target?.dataset?.r !== undefined) openCombo(e.target); }}
         onBlur={(e) => setCombo(cb => (cb && cb.el === e.target ? null : cb))}
+        onPaste={(e) => {
+          const t = e.target;
+          if (!onPasteCells || readOnly || t?.dataset?.r === undefined) return;
+          const text = e.clipboardData?.getData('text/plain') || '';
+          if (!/[\t\n]/.test(text.replace(/\r?\n$/, ''))) return; // one value: the input handles it
+          e.preventDefault();
+          onPasteCells(Number(t.dataset.r), Number(t.dataset.c), text);
+        }}
         onClick={(e) => { if (!combo && e.target?.dataset?.r !== undefined) openCombo(e.target); }}
         onInput={(e) => {
           if (!combo || e.target !== combo.el) return;
@@ -252,7 +263,13 @@ const VariantGrid = forwardRef(function VariantGrid({
               title="Sort"
               style={{ justifyContent: col.align === 'right' ? 'flex-end' : 'flex-start' }}
             >
-              {col.label}
+              {col.sublabel ? (
+                <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15, minWidth: 0 }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{col.label}</span>
+                  <span style={{ fontSize: '0.62rem', fontWeight: 600, textTransform: 'none', opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{col.sublabel}</span>
+                </span>
+              ) : col.label}
+              {col.required && <span style={{ color: '#d32f2f', marginLeft: 2 }}>*</span>}
               {sort?.key === col.key && (sort.dir === 'asc' ? <AscIcon sx={{ fontSize: 13, ml: 0.25 }} /> : <DescIcon sx={{ fontSize: 13, ml: 0.25 }} />)}
             </div>
           ))}
@@ -280,6 +297,7 @@ const VariantGrid = forwardRef(function VariantGrid({
                   onDuplicate={onDuplicate}
                   onDelete={onDelete}
                   lowStock={lowStock}
+                  allReadOnly={readOnly}
                 />
               );
             })}
@@ -326,7 +344,7 @@ const VariantGrid = forwardRef(function VariantGrid({
         </Paper>
       </Popper>
       <Typography component="div" variant="caption" color="text.secondary" sx={{ px: 1.5, py: 0.5, borderTop: 1, borderColor: 'divider' }}>
-        {rows.length} row{rows.length === 1 ? '' : 's'} shown · ↑ ↓ ← → / Enter move between cells · list cells: ↑ ↓ pick, Enter take, Esc close · click a header to sort
+        {rows.length} row{rows.length === 1 ? '' : 's'} shown · {footerHint || '↑ ↓ ← → / Enter move between cells · list cells: ↑ ↓ pick, Enter take, Esc close · click a header to sort'}
       </Typography>
     </Box>
   );

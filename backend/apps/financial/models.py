@@ -78,6 +78,11 @@ class ChartOfAccount(BaseUUIDModel):
     # System accounts are the defaults the automated posting rules were seeded with.
     # They can be renamed but not deleted, deactivated or moved to another account type.
     is_system = models.BooleanField(default=False)
+    # Group (heading) account, e.g. "Furniture" holding "Office Furniture" / "Showroom Furniture"
+    # (Mini Chart of Accounts). It only groups sub-accounts: services.resolve_account refuses to post
+    # to it, and reports show it with its sub-accounts' figures. Default False = an ordinary ledger,
+    # so every existing account (incl. control accounts such as 2001 that carry own postings) is unchanged.
+    is_group = models.BooleanField(default=False)
     description = models.TextField(blank=True, null=True)
     is_deleted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)

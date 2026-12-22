@@ -167,6 +167,10 @@ def resolve_account(raw, allow_inactive=False):
         raise AccountingError(f"Account {account.code} - {account.name} has been deleted.")
     if account.status != 'Active' and not allow_inactive:
         raise AccountingError(f"Account {account.code} - {account.name} is inactive and cannot be posted to.")
+    if getattr(account, 'is_group', False) and not allow_inactive:
+        # A group (heading) account only holds sub-accounts (Mini Chart of Accounts); post to one of
+        # them instead. Reversals pass allow_inactive so history could still be unwound.
+        raise AccountingError(f"{account.code} - {account.name} is a group account; post to one of its sub-accounts.")
     return account
 
 

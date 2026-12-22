@@ -335,6 +335,14 @@ class LensPurchaseOrderSerializer(serializers.ModelSerializer):
 
     # ---- validation ------------------------------------------------------------------------
 
+    def validate_supplier(self, supplier):
+        # all_objects above so a PO whose supplier was later deleted still loads and saves; but a
+        # deleted (inactive) supplier can't be newly chosen — on a new PO or as a vendor change.
+        if supplier.is_deleted and (self.instance is None or supplier.pk != self.instance.supplier_id):
+            raise serializers.ValidationError(
+                f"Supplier '{supplier.name}' has been deleted and can't be selected for a new order.")
+        return supplier
+
     def validate(self, attrs):
         attrs = super().validate(attrs)
         po = self.instance

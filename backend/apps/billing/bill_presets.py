@@ -11,7 +11,14 @@ import copy
 
 from .bill_fields import validate_config
 
-PRESET_GENERATION = 4  # bump when presets are added so existing installs receive them
+PRESET_GENERATION = 5  # bump when presets are added so existing installs receive them
+
+# Presets whose layout changed in a generation: an install below that generation gets the new layout
+# on templates still exactly as created (version 1, never edited). An edited template is never touched;
+# "Restore Default" in the designer gives it the new layout on request.
+#   5 (2026-12-16): the Prescription / Rx presets name the order again (Order No row, lost in the
+#     12-13 clinical-block redesign; blank and hidden on eye-test prints).
+PRESET_REFRESH = {'prescription-a4': 5, 'prescription-a5': 5, 'prescription-80': 5}
 
 
 def E(eid, etype, x, y, w, h, style=None, **kw):
@@ -665,8 +672,12 @@ def eye_test_page(doc_type, W=186, *, name_size=16, primary='#0f766e', landscape
                                                         'align': 'right', 'color': primary, 'uppercase': True,
                                                         'shrinkToFit': True},
           field='document.title', labelPosition='none', hideIfEmpty=False, protected=True),
-        meta_list('meta', W - meta_w, 9, meta_w, 12, [('exam.number', 'Test No'), ('exam.date', 'Date'),
-                                                      ('exam.time', 'Time')], label_w=18),
+        # A Prescription printed from an order names the order (blank row hidden for eye-test prints);
+        # the header box fits three rows, so Order No takes the place of Time there.
+        meta_list('meta', W - meta_w, 9, meta_w, 12,
+                  [('document.orderNumber', 'Order No'), ('exam.number', 'Test No'), ('exam.date', 'Date')]
+                  if doc_type == 'PRESCRIPTION' else
+                  [('exam.number', 'Test No'), ('exam.date', 'Date'), ('exam.time', 'Time')], label_w=18),
         E('rule', 'line', 0, logo_h + 3.5, W, 1, {}, orientation='h', thickness=0.7, color=primary),
     ]
     header += _patient_panel(W, logo_h + 5.5, primary, compact=small)
@@ -698,6 +709,8 @@ def eye_test_page(doc_type, W=186, *, name_size=16, primary='#0f766e', landscape
 def eye_test_thermal(doc_type='PRESCRIPTION', width_mm=80):
     W = width_mm - 6
     fs = 8
+    # Prescription: one more header row for the order it belongs to (hidden when blank).
+    order_row = 4.7 if doc_type == 'PRESCRIPTION' else 0
     mono = "'Courier New', Courier, monospace"
     header = [
         E('logo', 'logo', W / 2 - 9, 0, 18, 9, {'align': 'center'}, fit='contain'),
@@ -708,16 +721,17 @@ def eye_test_thermal(doc_type='PRESCRIPTION', width_mm=80):
         E('title', 'field', 0, 26, W, 4.5, {'fontSize': fs + 1, 'fontWeight': 800, 'align': 'center', 'uppercase': True,
                                             'shrinkToFit': True},
           field='document.title', labelPosition='none', hideIfEmpty=False, protected=True),
-        meta_list('meta', 0, 31, W, 23.5, [('patient.name', 'Name'), ('patient.id', 'ID'), ('patient.ageGender', 'Age'),
-                                           ('exam.number', 'Test'), ('exam.date', 'Date')], label_w=11),
-        E('rule2', 'line', 0, 55, W, 1, {}, orientation='h', thickness=0.3, color='#000000', lineStyle='dashed'),
+        meta_list('meta', 0, 31, W, round(23.5 + order_row, 1), [('patient.name', 'Name'), ('patient.id', 'ID'), ('patient.ageGender', 'Age')]
+                  + ([('document.orderNumber', 'Order')] if order_row else []) + [('exam.number', 'Test'), ('exam.date', 'Date')],
+                  label_w=11),
+        E('rule2', 'line', 0, round(55 + order_row, 1), W, 1, {}, orientation='h', thickness=0.3, color='#000000', lineStyle='dashed'),
     ]
     summary = [
         E('examiner', 'field', 0, 1, W, 4, {'fontSize': fs, 'align': 'center', 'fontWeight': 700},
           field='exam.examiner', labelPosition='none', hideIfEmpty=True),
         E('sign', 'text', 0, 5, W, 4, {'fontSize': fs, 'align': 'center'}, text='Doctor / Optometrist'),
     ]
-    cfg = config(header, summary, [], header_h=56.5, summary_h=10, footer_h=0,
+    cfg = config(header, summary, [], header_h=round(56.5 + order_row, 1), summary_h=10, footer_h=0,
                  theme_over={'name': 'Thermal', 'primary': '#000000', 'accent': '#000000', 'text': '#000000',
                              'muted': '#000000', 'border': '#000000', 'fontFamily': mono, 'fontSize': fs})
     cfg['bands']['clinical'] = clinical_band(doc_type, rx_columns=['sph', 'cyl', 'axis', 'add', 'va', 'prism', 'base',

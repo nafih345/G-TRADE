@@ -11,7 +11,7 @@ import axios from 'axios';
 import {
   Alert, Autocomplete, Box, Button, Card, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent,
   DialogTitle, Grid, IconButton, MenuItem, Paper, Stack, Tab, Table, TableBody, TableCell, TableContainer,
-  TableFooter, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
+  TableFooter, TableHead, TableRow, Tabs, TextField, Tooltip, Typography, createFilterOptions,
 } from '@mui/material';
 import {
   Add as AddIcon, CheckCircle as CheckIcon, Delete as DeleteIcon, Download as DownloadIcon,
@@ -24,6 +24,9 @@ import { notify } from '../../utils/notify';
 import { useStoreProfile, companyFromProfile } from '../../utils/storeProfile';
 import { downloadCsv, esc, head, money, printReport, printShell, todayYmd } from './reportKit';
 import { PARTY_KINDS as PARTY, entryTotals, round2, rowAmounts } from '../../utils/openingEntries';
+import { canManageAccounts, openingPrefill, postableAccounts } from '../../utils/miniChartOfAccounts';
+import { useAuth } from '../../context/AuthContext';
+import MiniAccountDialog from './MiniAccountDialog';
 
 const API = 'opening-entries/';
 const COLOR = '#0f766e';
@@ -32,6 +35,33 @@ const STATUS_COLOR = { DRAFT: 'default', POSTED: 'success', REVERSED: 'error' };
 const TEMPLATE_HEADER = ['category', 'sub_type', 'account_code', 'party_type', 'party_code', 'bill_reference', 'bill_date',
   'due_date', 'bill_amount', 'paid_amount', 'sku_or_barcode', 'quantity', 'unit_cost', 'batch_serial', 'stock_mode',
   'accumulated_depreciation', 'debit', 'credit', 'memo'];
+
+// "+ Create New Account" (Mini Chart of Accounts) from a row's account picker: what the new account
+// starts as for each category. The server decides the code and validates everything.
+const CREATE_ID = '__create_account__';
+const CREATE_OPTION = { id: CREATE_ID, code: '', name: '+ Create New Account' };
+const baseFilter = createFilterOptions({ stringify: (a) => `${a.code} ${a.name}` });
+const filterAccounts = (opts, state) => {
+  const create = opts.find(o => o.id === CREATE_ID);
+  const rest = baseFilter(opts.filter(o => o.id !== CREATE_ID), state);
+  return create ? [create, ...rest] : rest;
+};
+const NEW_ACCOUNT_DEFAULTS = {
+  CAPITAL: { account_type: 'Equity', group_name: 'Capital Account' },
+  FIXED_ASSET: { account_type: 'Asset', group_name: 'Fixed Assets', account_subtype: 'FIXED_ASSET' },
+  CASH: { account_type: 'Asset', group_name: 'Cash Accounts', account_subtype: 'CASH' },
+  PREPAID: { account_type: 'Asset', group_name: 'Prepaid Expenses', account_subtype: 'OTHER_ASSET' },
+  ADVANCE: { account_type: 'Asset', group_name: 'Advances & Deposits', account_subtype: 'OTHER_ASSET' },
+  LIABILITY: { account_type: 'Liability', group_name: 'Loans (Liability)' },
+  EXPENSE: { account_type: 'Expense', group_name: 'Indirect Expenses' },
+  OTHER: { account_type: 'Asset' },
+};
+// A plain COA row (accounts/) or a Mini Chart row (mini-create) → the picker's account object.
+const pickerAccount = (a) => ({
+  id: a.id, code: a.code, name: a.name, account_type: a.account_type, account_subtype: a.account_subtype || '',
+  status: a.status, is_group: !!a.is_group, is_system: !!a.is_system, parent_account: a.parent_account ?? a.parent_id ?? null,
+  opening_balance: a.opening_balance, ...(a.typed_opening ? { typed_opening: a.typed_opening, opening_posted: a.opening_posted } : {}),
+});
 
 let rowSeq = 0;
 const blankRow = (category = 'CAPITAL', sub_type = '') => ({
@@ -105,7 +135,7 @@ function AsyncPicker({ value, onChange, fetcher, label, disabled, getLabel, rend
 // ---------------------------------------------------------------------------
 // Editor
 // ---------------------------------------------------------------------------
-function Editor({ options, accounts, entryId, adjusts, onSaved, onClose }) {
+function Editor({ options, accounts, entryId, adjusts, onSaved, onClose, onAccountCreated }) {
   const [entry, setEntry] = useState(null);
   const [header, setHeader] = useState({ opening_date: todayYmd(), financial_year: options?.financial_year || '', reference: '', narration: '', branch: '' });
   const [rows, setRows] = useState(() => [blankRow('CAPITAL', 'Owner Capital'), blankRow('CASH', 'Cash in Hand')]);
@@ -117,6 +147,9 @@ function Editor({ options, accounts, entryId, adjusts, onSaved, onClose }) {
   const tokenRef = useRef(newIdempotencyKey());
   const fileRef = useRef(null);
   const storeProfile = useStoreProfile();
+  const { user } = useAuth() || {};
+  const canCreateAccount = canManageAccounts(user);
+  const [newAccount, setNewAccount] = useState(null);   // {category, rowKey?}: the Create Account dialog
 
   const isDraft = !entry || entry.status === 'DRAFT';
   const kind = entry?.kind || (adjusts ? 'ADJUSTMENT' : 'OPENING');
@@ -257,10 +290,25 @@ function Editor({ options, accounts, entryId, adjusts, onSaved, onClose }) {
     return (kindName) => (cache[kindName] = cache[kindName] || (async (q) => (await finGet(`${API}parties/`, { kind: kindName, search: q })).results));
   }, []);
 
+  // Active posting accounts of the row's types: group headings (and user accounts that hold
+  // sub-accounts) are left out — post to their sub-accounts. Same rule as the server's mini_coa.
   const accountOptions = (r) => {
     const c = catOf(r.category);
-    return accounts.filter(a => a.status !== 'Inactive' && c.account_types.includes(a.account_type)
-      && (r.category !== 'CASH' || a.account_subtype === 'CASH') && (r.category !== 'BANK' || a.account_subtype === 'BANK'));
+    const opts = postableAccounts(accounts, { types: c.account_types,
+      subtype: r.category === 'CASH' ? 'CASH' : r.category === 'BANK' ? 'BANK' : null });
+    // Bank ledgers come from the Bank Master (holder / A/c no. are mandatory there).
+    return isDraft && canCreateAccount && r.category !== 'BANK' ? [CREATE_OPTION, ...opts] : opts;
+  };
+  const pickAccount = (r, v) => {
+    if (v?.id === CREATE_ID) { setNewAccount({ category: r.category, rowKey: r.key }); return; }
+    setRow(r.key, { account: v, ...((v && openingPrefill(v, r)) || {}) });
+  };
+  const accountCreated = (row) => {
+    const acc = onAccountCreated ? onAccountCreated(row) : pickerAccount(row);
+    const target = newAccount?.rowKey && rows.find(x => x.key === newAccount.rowKey);
+    if (!target) return;
+    if (row.postable) setRow(target.key, { account: acc, ...(openingPrefill(acc, target) || {}) });
+    else notify(`${row.name} is a group account. Create a sub-account under it to use in this row.`, 'info');
   };
   const suggested = (r) => (catOf(r.category).subtypes.find(s => s.label === r.sub_type) || {}).suggested;
   const rowErrors = (i) => problems?.row_errors?.[String(i + 1)] || [];
@@ -286,8 +334,14 @@ function Editor({ options, accounts, entryId, adjusts, onSaved, onClose }) {
       onChange={(e) => setAmount(r.key, side, e.target.value)} sx={cell} />
   );
 
+  const newCat = newAccount ? catOf(newAccount.category) : null;
   return (
     <Box>
+      {newAccount && (
+        <MiniAccountDialog open onClose={() => setNewAccount(null)} onSaved={accountCreated}
+          allowedTypes={(newCat.account_types || []).filter(t => t !== 'Income')}
+          defaults={{ account_type: (newCat.account_types || ['Asset'])[0], ...(NEW_ACCOUNT_DEFAULTS[newAccount.category] || {}) }} />
+      )}
       <Paper variant="outlined" sx={{ p: 1.5, mb: 2, borderRadius: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, position: 'sticky', top: 0, zIndex: 5, bgcolor: '#fff' }}>
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
           <Chip label={kind === 'ADJUSTMENT' ? 'Opening Adjustment' : 'Opening Entry'} sx={{ bgcolor: COLOR, color: '#fff', fontWeight: 800 }} />
@@ -309,6 +363,9 @@ function Editor({ options, accounts, entryId, adjusts, onSaved, onClose }) {
               ['Fixed Asset', 'Furniture', '', '', '', '', '', '', '', '', '', '', '', '', '', '5000', '50000', '', ''],
               ['Cash', 'Cash in Hand', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '20000', '', ''],
             ])}>Template</Button>
+            {canCreateAccount && <Tooltip title="Mini Chart of Accounts: add an account (e.g. Furniture → Office Furniture) and use it in this entry">
+              <Button size="small" variant="outlined" startIcon={<AddIcon />} onClick={() => setNewAccount({ category: 'OTHER' })}>Create New Account</Button>
+            </Tooltip>}
             <Button size="small" variant="outlined" startIcon={busy === 'save' ? <CircularProgress size={14} /> : <SaveIcon />} disabled={!!busy} onClick={save}>Save Draft</Button>
             <Tooltip title={canPost ? 'Post the entry' : 'Balance the entry and clear every problem to post'}>
               <span><Button size="small" variant="contained" startIcon={busy === 'post' ? <CircularProgress size={14} color="inherit" /> : <CheckIcon />}
@@ -413,8 +470,13 @@ function Editor({ options, accounts, entryId, adjusts, onSaved, onClose }) {
                           </Stack>
                         ) : (
                           <Autocomplete size="small" options={accountOptions(r)} value={r.account} disabled={!isDraft}
-                            isOptionEqualToValue={(o, v) => o.id === v.id} getOptionLabel={(a) => `${a.code} - ${a.name}`}
-                            onChange={(e, v) => setRow(r.key, { account: v })}
+                            filterOptions={filterAccounts}
+                            isOptionEqualToValue={(o, v) => o.id === v.id}
+                            getOptionLabel={(a) => (a.id === CREATE_ID ? a.name : `${a.code} - ${a.name}`)}
+                            renderOption={(props, a) => (a.id === CREATE_ID
+                              ? <li {...props} key={CREATE_ID} style={{ color: COLOR, fontWeight: 700, borderBottom: '1px solid #e2e8f0' }}>+ Create New Account</li>
+                              : <li {...props} key={a.id}>{a.code} - {a.name}</li>)}
+                            onChange={(e, v) => pickAccount(r, v)}
                             renderInput={(p) => <TextField {...p} sx={cell}
                               placeholder={sug ? `Default: ${sug.code} ${sug.name}${sug.will_create ? ' (created on save)' : ''}` : 'Select account…'} />} />
                         )}
@@ -718,12 +780,20 @@ export default function OpeningEntries() {
   }, [filters]);
 
   useEffect(() => { const t = setTimeout(reload, 250); return () => clearTimeout(t); }, [reload]);
+  const loadAccounts = useCallback(() => finGet('accounts/').then(r => setAccounts(
+    (Array.isArray(r) ? r : r.results || []).map(pickerAccount))).catch(() => {}), []);
+  // "+ Create New Account": the new account is offered at once (and the list is re-read, so a parent
+  // that just became a group account drops out of the pickers).
+  const accountCreated = useCallback((row) => {
+    const acc = pickerAccount(row);
+    setAccounts(list => [...list.filter(a => a.id !== acc.id), acc]);
+    loadAccounts();
+    return acc;
+  }, [loadAccounts]);
   useEffect(() => {
     finGet(`${API}options/`).then(setOptions).catch(e => notify(apiError(e, 'Could not load the opening entry setup.'), 'error'));
-    finGet('accounts/', { with_balances: 1 }).then(r => setAccounts((Array.isArray(r) ? r : r.results || []).map(a => ({
-      id: a.id, code: a.code, name: a.name, account_type: a.account_type, account_subtype: a.account_subtype || '', status: a.status,
-    })))).catch(() => {});
-  }, []);
+    loadAccounts();
+  }, [loadAccounts]);
 
   const open = (patch) => { setEditing(patch); setTab('editor'); };
 
@@ -749,6 +819,7 @@ export default function OpeningEntries() {
       </>}
       {tab === 'editor' && options && editing && (
         <Editor key={editing.key || 'new'} options={options} accounts={accounts} entryId={editing.id} adjusts={editing.adjusts}
+          onAccountCreated={accountCreated}
           onSaved={reload} onClose={() => { setTab('entries'); setEditing(null); reload(); }} />
       )}
       {tab === 'summary' && <Summary key={rows.length} />}

@@ -17,8 +17,11 @@ import { moveField } from './fieldLayout';
 //
 // The Paper carries data-nav-own / data-own-enter so the parent dialog's keyboardNav, its shortcut
 // handlers and App.jsx's global Enter handler leave this panel's keys alone.
+// Optional (Opening Stock): renderExtra(field, i) adds controls to a row (Required / default value),
+// dimHidden greys a disabled column's whole row, footer adds buttons, width widens the panel.
 export default function FieldLayoutMenu({
-  anchorEl, open, onClose, title = 'Customize Fields', hint, fields, onChange, onReset, syncActions = []
+  anchorEl, open, onClose, title = 'Customize Fields', hint, fields, onChange, onReset, syncActions = [],
+  renderExtra, dimHidden = false, footer = null, width = 330, resetLabel = 'Reset to default'
 }) {
   const [dragFrom, setDragFrom] = useState(null);
   const [dragOver, setDragOver] = useState(null);
@@ -58,7 +61,7 @@ export default function FieldLayoutMenu({
       anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       transformOrigin={{ vertical: 'top', horizontal: 'right' }}
       TransitionProps={{ onEntered: () => rowRefs.current[0]?.focus() }}
-      PaperProps={{ 'data-nav-own': '', 'data-own-enter': 'true', sx: { width: 330, borderRadius: 2 } }}
+      PaperProps={{ 'data-nav-own': '', 'data-own-enter': 'true', sx: { width, maxWidth: 'calc(100vw - 24px)', borderRadius: 2 } }}
     >
       <Box sx={{ px: 1.5, pt: 1.25, pb: 0.75 }}>
         <Typography variant="subtitle2" fontWeight={800}>{title}</Typography>
@@ -86,8 +89,9 @@ export default function FieldLayoutMenu({
             onDragLeave={() => setDragOver(o => (o === i ? null : o))}
             onDrop={(e) => { e.preventDefault(); if (dragFrom != null) move(dragFrom, i); setDragFrom(null); setDragOver(null); }}
             onDragEnd={() => { setDragFrom(null); setDragOver(null); }}
-            onKeyDown={(e) => onRowKey(e, i)}
+            onKeyDown={(e) => { if (e.target?.closest?.('[data-flm-extra]')) return; onRowKey(e, i); }}
             sx={{
+              ...(dimHidden && !f.visible ? { '& .flm-dim': { opacity: 0.5 }, bgcolor: 'action.hover' } : {}),
               px: 0.75, py: 0.1, cursor: 'grab', outline: 'none',
               opacity: dragFrom === i ? 0.4 : 1,
               borderTop: '2px solid', borderColor: dragOver === i && dragFrom !== i ? 'primary.main' : 'transparent',
@@ -99,10 +103,13 @@ export default function FieldLayoutMenu({
             <Checkbox
               size="small" tabIndex={-1} checked={f.visible} disabled={f.locked}
               onChange={() => toggle(i)} sx={{ p: 0.4 }}
+              inputProps={{ 'aria-label': `Show ${f.label}` }}
             />
-            <Typography variant="body2" sx={{ flex: 1, fontWeight: f.visible ? 700 : 400, color: f.visible ? 'text.primary' : 'text.secondary' }} onClick={() => toggle(i)}>
+            <Typography variant="body2" className="flm-dim" sx={{ flex: 1, minWidth: 0, fontWeight: f.visible ? 700 : 400, color: f.visible ? 'text.primary' : (dimHidden ? 'text.disabled' : 'text.secondary') }} onClick={() => toggle(i)}>
               {f.label}{f.locked ? ' (always shown)' : ''}
+              {f.sublabel && <Typography component="span" variant="caption" sx={{ display: 'block', color: 'text.secondary', lineHeight: 1.1 }}>{f.sublabel}</Typography>}
             </Typography>
+            {renderExtra && <Box className="flm-dim" data-flm-extra="" sx={{ display: 'flex', alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>{renderExtra(f, i)}</Box>}
             <IconButton size="small" tabIndex={-1} disabled={i === 0} onClick={() => move(i, i - 1)} aria-label={`Move ${f.label} up`}><UpIcon sx={{ fontSize: 16 }} /></IconButton>
             <IconButton size="small" tabIndex={-1} disabled={i === fields.length - 1} onClick={() => move(i, i + 1)} aria-label={`Move ${f.label} down`}><DownIcon sx={{ fontSize: 16 }} /></IconButton>
           </Stack>
@@ -110,7 +117,8 @@ export default function FieldLayoutMenu({
       </Box>
       <Divider />
       <Stack direction="row" spacing={0.5} sx={{ p: 1 }} flexWrap="wrap" useFlexGap>
-        <Button size="small" startIcon={<ResetIcon />} onClick={onReset}>Reset to default</Button>
+        <Button size="small" startIcon={<ResetIcon />} onClick={onReset}>{resetLabel}</Button>
+        {footer}
         {syncActions.map(a => (
           <Tooltip key={a.label} title={a.tooltip || ''}>
             <Button size="small" startIcon={<SyncIcon />} onClick={a.onClick}>{a.label}</Button>

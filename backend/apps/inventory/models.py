@@ -94,16 +94,32 @@ class OpeningStockBatch(BaseUUIDModel):
     StockLedger 'IN' row references this batch; the batch's total cost is booked as ONE journal
     (Dr Inventory / Cr Opening balance equity, source inventory.opening_stock)."""
     METHODS = [('MANUAL', 'Manual entry'), ('IMPORT', 'Excel import')]
+    STATUSES = [('DRAFT', 'Draft'), ('POSTED', 'Posted')]
 
     batch_number = models.CharField(max_length=30, db_index=True)
     method = models.CharField(max_length=10, choices=METHODS)
+    # DRAFT = rows kept in draft_rows only: no product, stock or journal exists yet. The number
+    # (OS-000001) is taken when it is first posted.
+    status = models.CharField(max_length=10, choices=STATUSES, default='POSTED', db_default='POSTED', db_index=True)
     file_name = models.CharField(max_length=255, blank=True, default='')
     branch = models.ForeignKey('company.Branch', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    warehouse = models.ForeignKey('company.Warehouse', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    entry_date = models.DateField(null=True, blank=True)
+    remarks = models.TextField(blank=True, default='', db_default='')
     product_count = models.IntegerField(default=0)
     total_quantity = models.IntegerField(default=0)
     total_value = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     performed_by = models.CharField(max_length=150, blank=True, default='')
     client_token = models.CharField(max_length=64, blank=True, null=True)
+    # The grid as the user arranged it ({order, hidden, required, defaults}) and, for an Excel
+    # load, the file's own columns [{header, field, mode}] — so reopening shows the same table.
+    column_layout = models.JSONField(default=dict, blank=True, db_default={})
+    source_columns = models.JSONField(default=list, blank=True, db_default=[])
+    draft_rows = models.JSONField(default=list, blank=True, db_default=[])
+    auto_barcode = models.BooleanField(default=False, db_default=False)
+    revision = models.IntegerField(default=0, db_default=0)
+    edited_at = models.DateTimeField(null=True, blank=True)
+    edited_by = models.CharField(max_length=150, blank=True, default='', db_default='')
 
     class Meta:
         ordering = ['-created_at']
@@ -113,6 +129,36 @@ class OpeningStockBatch(BaseUUIDModel):
 
     def __str__(self):
         return f"{self.batch_number} ({self.product_count} items)"
+
+
+class OpeningStockLine(BaseUUIDModel):
+    """One row of a posted Opening Stock entry. `quantity` is what the entry currently says is
+    the opening quantity; the stock ledger holds every movement that got it there (the first IN
+    and each edit's difference), and `history` the before/after of every edit. A removed row is
+    soft-deleted (is_deleted) with its stock taken back out — never erased."""
+    batch = models.ForeignKey(OpeningStockBatch, on_delete=models.CASCADE, related_name='lines')
+    product = models.ForeignKey('products.Product', on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='opening_stock_lines')
+    position = models.IntegerField(default=0)
+    row_number = models.IntegerField(null=True, blank=True)
+    # True: this entry created the product (its details are editable here). False: an existing
+    # product the row matched — only quantity / cost belong to the entry.
+    created_product = models.BooleanField(default=True)
+    quantity = models.IntegerField(default=0)
+    unit_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    sale_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    mrp = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    # Every column the row had, as entered (field keys + `extra:<Excel heading>` for columns kept
+    # as extra information), so the grid reopens exactly as it was saved.
+    data = models.JSONField(default=dict, blank=True)
+    history = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ['position']
+        indexes = [models.Index(fields=['batch', 'position'], name='openingline_batch_pos')]
+
+    def __str__(self):
+        return f"{self.batch_id} #{self.position}: {self.quantity}"
 
 
 class WarehouseTransfer(BaseUUIDModel):

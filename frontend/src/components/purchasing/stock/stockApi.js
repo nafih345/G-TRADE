@@ -111,13 +111,35 @@ export const parseOpeningFile = (file) => {
   return axios.post(`${OPENING}parse/`, form).then((r) => r.data);
 };
 
-// → { results: [{ index, row_number, status: ok|warning|duplicate|error, duplicate, errors, warnings }], summary }
-export const validateOpeningRows = (rows) =>
-  axios.post(`${OPENING}validate/`, { rows }).then((r) => r.data);
+// → { results: [{ index, row_number, status: ok|warning|duplicate|error, duplicate, errors, warnings,
+//      match: { kind: new|existing, product_id, sku, name, stock }, generated_barcode }], summary }
+// opts: { auto_barcode, required: [field…], batch_id (an edit: rows may keep that entry's products) }
+export const validateOpeningRows = (rows, opts = {}) =>
+  axios.post(`${OPENING}validate/`, { rows, ...opts }).then((r) => r.data);
 
-// method: 'manual' | 'import'. body: { rows, auto_barcode, client_token, file_name? } → { batch, replayed }
+// method: 'manual' | 'import'. body: { rows, auto_barcode, client_token, file_name?, header?, column_layout?,
+// source_columns?, required?, draft_id? } → { batch, replayed }
 export const saveOpeningStock = (method, body) =>
   axios.post(`${OPENING}${method}/`, body).then((r) => r.data);
+
+// Entries: GET list (?status=DRAFT|POSTED), one entry (header + rows), edit (PUT, stock moves by the
+// difference), drafts (nothing posted), discard a draft, xlsx export of the grid as shown.
+export const fetchOpeningMeta = () => axios.get(`${OPENING}meta/`).then((r) => r.data);
+export const fetchOpeningEntry = (id) => axios.get(`${OPENING}${id}/`).then((r) => r.data);
+export const updateOpeningEntry = (id, body) => axios.put(`${OPENING}${id}/`, body).then((r) => r.data);
+export const saveOpeningDraft = (body) => axios.post(`${OPENING}draft/`, body).then((r) => r.data);
+export const discardOpeningDraft = (id) => axios.delete(`${OPENING}${id}/`);
+export const exportOpeningGrid = async ({ columns, rows, file_name }) => {
+  const res = await axios.post(`${OPENING}export/`, { columns, rows, file_name }, { responseType: 'blob' });
+  const url = URL.createObjectURL(res.data);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${file_name || 'opening-stock'}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+};
 
 export const STOCK_SOURCES = [
   { value: '', label: 'All Stock', countKey: 'ALL' },

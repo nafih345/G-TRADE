@@ -5848,16 +5848,16 @@
        },
        "fields": [
         {
+         "field": "document.orderNumber",
+         "label": "Order No"
+        },
+        {
          "field": "exam.number",
          "label": "Test No"
         },
         {
          "field": "exam.date",
          "label": "Date"
-        },
-        {
-         "field": "exam.time",
-         "label": "Time"
         }
        ],
        "layout": "rows",
@@ -6420,16 +6420,16 @@
        },
        "fields": [
         {
+         "field": "document.orderNumber",
+         "label": "Order No"
+        },
+        {
          "field": "exam.number",
          "label": "Test No"
         },
         {
          "field": "exam.date",
          "label": "Date"
-        },
-        {
-         "field": "exam.time",
-         "label": "Time"
         }
        ],
        "layout": "rows",
@@ -6916,7 +6916,7 @@
    },
    "bands": {
     "header": {
-     "height": 56.5,
+     "height": 61.2,
      "elements": [
       {
        "id": "logo",
@@ -6999,7 +6999,7 @@
        "x": 0.0,
        "y": 31.0,
        "w": 74.0,
-       "h": 23.5,
+       "h": 28.2,
        "style": {
         "fontSize": 8.5,
         "align": "left"
@@ -7016,6 +7016,10 @@
         {
          "field": "patient.ageGender",
          "label": "Age"
+        },
+        {
+         "field": "document.orderNumber",
+         "label": "Order"
         },
         {
          "field": "exam.number",
@@ -7039,7 +7043,7 @@
        "id": "rule2",
        "type": "line",
        "x": 0.0,
-       "y": 55.0,
+       "y": 59.7,
        "w": 74.0,
        "h": 1.0,
        "style": {},

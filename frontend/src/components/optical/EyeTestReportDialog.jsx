@@ -10,7 +10,7 @@ import {
 import { reportFromExam, splitTimestamp } from '../../utils/eyeTestReport';
 import BillPreview from '../../billing/BillPreview';
 import { loadBillingContext, resolveTemplate, invalidateBillingContext } from '../../billing/billingContext';
-import { buildBillHtml, openPendingPrintWindow, openPrintWindow } from '../../billing/printBill';
+import { buildBillHtml, openPendingPrintWindow, openPrintWindow, printHtmlInFrame } from '../../billing/printBill';
 import { compatibleDocTypes, DOC_TYPE_LABELS } from '../../billing/billFields';
 import { fetchBillingMeta } from '../../billing/billingApi';
 import { EYE_TEST_PRINTS, examPrintDoc } from '../../utils/printEyeTest';
@@ -97,7 +97,7 @@ export default function EyeTestReportDialog({ open, exam, visits = [], onClose, 
     setPrinting(true);
     buildBillHtml({ doc, documentType: docType, templateOverride: template, autoPrint: true, contextTimeoutMs: 4000 })
       .then(({ html }) => {
-        if (!openPrintWindow(html, template, win)) notify('Allow pop-ups to print.', 'warning');
+        if (!openPrintWindow(html, template, win) && !printHtmlInFrame(html, template)) notify('Allow pop-ups to print.', 'warning');
       })
       .catch((e) => {
         console.error('Eye test print failed', e);

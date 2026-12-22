@@ -504,6 +504,13 @@ test('detailed Rx: extras round-trip New Sale -> Invoice.prescription -> print, 
   assert.equal(rm.prescription.distancePd, '62');
   assert.equal(rm.document.number, 'INV-5');
   assert.equal(prescriptionFromDoc(record).doctor, 'Dr. Rao');
+  // 2026-12-16: a Prescription printed from an order names the order (Order No row); a record
+  // without a source type and an invoice without an order stay blank (row hidden).
+  assert.equal(rx.document.orderNumber, 'ORD-9');
+  assert.equal(rm.document.orderNumber, '');
+  assert.equal(toBillModel({ ...doc, document_type: 'INVOICE', invoice_number: 'INV-77' }, 'PRESCRIPTION').document.orderNumber, '');
+  assert.equal(toBillModel({ ...doc, document_type: 'INVOICE', invoice_number: 'INV-78', order_number: 'ORD-9' }, 'PRESCRIPTION').document.orderNumber, 'ORD-9');
+  assert.equal(toBillModel({ ...record, document_type: 'ORDER', invoice_number: 'ORD-31' }, 'PRESCRIPTION').document.orderNumber, 'ORD-31');
 });
 
 // ---------------------------------------------------------------------------
@@ -556,6 +563,15 @@ test('clinical block: hidden / renamed fields honoured; unknown keys survive nor
   const { html } = renderVisualBillHtml(tpl, m, opts);
   assert.ok(html.includes('Sphere'), 'renamed column label printed');
   assert.ok(!html.includes('>180<'), 'hidden AXIS column not printed');
+  // An eye-test visit has no order: the Order No row is hidden, Test No still printed.
+  assert.ok(!html.includes('Order No'), 'no Order No row on an eye-test Rx');
+  assert.ok(html.includes('Test No'), 'Test No row printed');
+  // The same Prescription template printed from an order shows its number.
+  const fromOrder = toBillModel({ invoice_number: 'ORD-2026-0004', document_type: 'ORDER', customer_name: 'Asha',
+    prescription: { re: { sph: '-1.00' }, le: { sph: '-1.25' }, prescription_date: '2026-12-16' }, items: [] }, 'PRESCRIPTION',
+  { company: { name: 'Vision Care' }, branding: {} });
+  const orderHtml = renderVisualBillHtml(clinicalFallbackTemplate('PRESCRIPTION'), fromOrder, opts).html;
+  assert.ok(orderHtml.includes('Order No') && orderHtml.includes('ORD-2026-0004'), 'Order No row printed for an order');
 });
 
 test('clinical print: A4 / A5, portrait / landscape all lay out without overflow', () => {

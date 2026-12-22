@@ -74,13 +74,15 @@ def build_movement_report(ledger_qs, adjustment_qs, params, show_cost=False):
                 'stock': int(product.stock or 0), '_cost': Decimal(str(product.cost_price or 0)),
             }
         source = (row.source_type or '').upper()
-        if qty > 0:
+        if source == 'OPENING_STOCK' and qty < 0:
+            key = 'opening'  # an Opening Stock edit that lowered the opening quantity
+        elif qty > 0:
             # Opening Stock is the starting position, never a purchase: its own column.
             key = 'returned_in' if source == 'SALES_RETURN' else 'opening' if source == 'OPENING_STOCK' else 'received' if (
                 row.transaction_type == 'IN' or source in ('PURCHASE', 'OPENING_STOCK', 'EXCEL_IMPORT')) else 'adjusted_in'
         else:
             key = 'returned_out' if source == 'PURCHASE_RETURN' else 'sold' if row.transaction_type == 'OUT' else 'adjusted_out'
-        item[key] += abs(qty)
+        item[key] += qty if key == 'opening' else abs(qty)
 
         day = timezone.localtime(row.created_at).date().isoformat() if row.created_at else ''
         d = days.get(day)

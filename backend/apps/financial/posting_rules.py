@@ -513,12 +513,13 @@ def build_product_opening_stock(product, previous=None):
 def build_opening_stock_batch(batch, previous=None):
     """Inventory → Opening Stock: the legacy stock a new shop brings in, one entry for the whole
     save — Dr Inventory / Cr Opening balance equity at the cost typed per item. The batch's
-    totals are fixed when it is saved, so the entry never re-values."""
+    totals are what the entry says now: an edit that changes them makes the engine reverse and
+    re-post. A DRAFT has posted nothing yet."""
     value = money(batch.total_value)
-    if batch.is_deleted or value <= 0:
+    if batch.is_deleted or value <= 0 or getattr(batch, 'status', 'POSTED') == 'DRAFT':
         return None
     return {
-        'date': _date(batch.created_at), 'branch': None, 'voucher_type_code': 'OB',
+        'date': getattr(batch, 'entry_date', None) or _date(batch.created_at), 'branch': None, 'voucher_type_code': 'OB',
         'source_number': batch.batch_number, 'reference_type': 'OPENING_STOCK',
         'narration': f"Opening stock {batch.batch_number}: {batch.product_count} items, "
                      f"{batch.total_quantity} units"[:500],

@@ -11,7 +11,7 @@ import {
   Add as AddIcon, Search as SearchIcon, Print as PrintIcon, Visibility as ViewIcon, Edit as EditIcon,
   MoreVert as MoreIcon, Inventory2 as ReceiveIcon, ReceiptLong as InvoiceIcon, Cancel as CancelIcon,
   Send as SendIcon, LocalShipping as OrderedIcon, Delete as DeleteIcon, Lock as LockIcon,
-  LockOpen as UnlockIcon,
+  LockOpen as UnlockIcon, PersonAddAlt1 as AddSupplierIcon,
 } from '@mui/icons-material';
 import QuickDatePickerField from '../common/QuickDatePickerField';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -35,8 +35,10 @@ import {
 import { currencyPrefix } from '../../utils/localeFormat.js';
 import CurrencySymbol from '../common/CurrencySymbol.jsx';
 import { confirmDelete } from '../../utils/deleteManager';
+import { isServerSupplier, rowSupplierOptions } from '../../utils/supplierQuickAdd';
 
 const API = '/api/purchase/lens-orders/';
+const NEW_SUPPLIER = '__new_supplier__'; // row supplier list: "Add new supplier for this lens…"
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const errText = (err, fallback) => {
   const d = err?.response?.data;
@@ -226,7 +228,7 @@ export function useLensProducts() {
  *  now" saves the PO, receives every lens and hands it back so the entry can bill it at once.
  *  `onPartial(savedPos)`: some suppliers' POs were saved before one failed — the editor stays
  *  open with the unsaved lines only. */
-export function LensPOEditor({ open, po, seed, suppliers, lensProducts, productsLoading, onClose, onSaved, onPartial, entryMode = false, lockSupplier = false }) {
+export function LensPOEditor({ open, po, seed, suppliers, lensProducts, productsLoading, onClose, onSaved, onPartial, entryMode = false, lockSupplier = false, onRequestAddSupplier = null }) {
   const editing = Boolean(po?.id);
   const scope = !editing || ['DRAFT', 'PENDING'].includes(po.status) ? 'full' : po.status === 'ORDERED' ? 'header' : 'remarks';
   const [header, setHeader] = useState({});
@@ -238,6 +240,10 @@ export function LensPOEditor({ open, po, seed, suppliers, lensProducts, products
   const remarksRef = useRef(null);
   const primaryRef = useRef(null);
   const orderInputRef = useRef(null);
+  const addSupplierBtnRef = useRef(null);
+  // The PO supplier at the moment a quick-added supplier comes back (the callback outlives a render).
+  const headerSupplierRef = useRef('');
+  headerSupplierRef.current = header.supplier || '';
 
   useEffect(() => {
     if (!open) return;
@@ -364,6 +370,28 @@ export function LensPOEditor({ open, po, seed, suppliers, lensProducts, products
     setTimeout(() => (header.supplier || lockSupplier ? primaryRef.current : vendorInputRef.current)?.focus(), 60);
   };
 
+  // "+ Add Supplier": the Supplier Master dialog (Purchases page) creates the supplier through
+  // /api/purchase/suppliers/ and hands back the saved row; it is then picked by its database id —
+  // as the PO supplier (both lenses), or for one eye's row when `eye` is given. Nothing else on
+  // this editor is touched while the dialog is open.
+  const canAddSupplier = Boolean(onRequestAddSupplier) && full && !lockSupplier;
+  const addSupplier = (target = null) => {
+    if (!canAddSupplier) return;
+    onRequestAddSupplier((created) => {
+      if (!isServerSupplier(created)) {
+        notify(`'${created?.name || 'Supplier'}' is not saved on the server yet, so it can't be a purchase order's supplier.`, 'warning');
+        return;
+      }
+      const id = String(created.id);
+      if (target) {
+        setItems((prev) => setEyeSupplier(prev, target.index, target.eye, id, headerSupplierRef.current));
+      } else {
+        setHeader((h) => ({ ...h, supplier: id }));
+        setTimeout(() => (items.length ? primaryRef.current : orderInputRef.current)?.focus(), 120);
+      }
+    });
+  };
+
   const canDraft = !editing || po.status === 'DRAFT';
   const mainStatus = canDraft ? header.submitAs || 'PENDING' : null;
   const receiveNowOffered = entryMode && !editing;
@@ -375,6 +403,7 @@ export function LensPOEditor({ open, po, seed, suppliers, lensProducts, products
     submit: () => (saving ? true : save(mainStatus)),
     draft: () => { if (!canDraft || saving) return false; save('DRAFT'); return true; },
     vendor: () => { if (!vendorInputRef.current || vendorInputRef.current.disabled) return false; vendorInputRef.current.focus(); return true; },
+    addSupplier: () => { if (!canAddSupplier || saving) return false; addSupplier(); return true; },
     remarks: () => remarksRef.current?.focus(),
     help: () => setHelp(true),
   };
@@ -397,11 +426,22 @@ export function LensPOEditor({ open, po, seed, suppliers, lensProducts, products
             <TextField size="small" fullWidth label="PO Number" value={po?.po_number || (groups.length > 1 ? `${groups.length} POs — auto-numbered on save` : 'Auto-generated on save')} disabled />
           </Grid>
           <Grid item xs={12} sm={6} md={3.5}>
-            <Autocomplete options={suppliers} value={supplier} disabled={!full || lockSupplier} autoHighlight openOnFocus
-              getOptionLabel={(s) => s?.name || ''} isOptionEqualToValue={(a, b) => String(a.id) === String(b.id)}
-              onChange={(e, s) => { setHeader((h) => ({ ...h, supplier: s?.id || '' })); nextAfterPick(s); }}
-              renderInput={(params) => <TextField {...params} inputRef={vendorInputRef} size="small" required
-                label={perLineSupplier ? 'Supplier — both lenses (Alt+V)' : 'Supplier (Alt+V)'} />} />
+            <Stack direction="row" spacing={0.75} alignItems="flex-start">
+              <Autocomplete options={suppliers} value={supplier} disabled={!full || lockSupplier} autoHighlight openOnFocus sx={{ flex: 1, minWidth: 0 }}
+                getOptionLabel={(s) => s?.name || ''} isOptionEqualToValue={(a, b) => String(a.id) === String(b.id)}
+                onChange={(e, s) => { setHeader((h) => ({ ...h, supplier: s?.id || '' })); nextAfterPick(s); }}
+                renderInput={(params) => <TextField {...params} inputRef={vendorInputRef} size="small" required
+                  label={perLineSupplier ? 'Supplier — both lenses (Alt+V)' : 'Supplier (Alt+V)'} />} />
+              {canAddSupplier && (
+                <Tooltip title="Create New Supplier (Alt+U / F4)">
+                  <Button ref={addSupplierBtnRef} variant="outlined" size="small" onClick={() => addSupplier()} disabled={saving}
+                    startIcon={<AddSupplierIcon fontSize="small" />} aria-label="Create New Supplier" data-testid="lens-po-add-supplier"
+                    sx={{ whiteSpace: 'nowrap', minHeight: 40, px: 1.25, fontWeight: 700, flexShrink: 0 }} {...navStop(false)}>
+                    Add Supplier
+                  </Button>
+                </Tooltip>
+              )}
+            </Stack>
           </Grid>
           <Grid item xs={6} md={2}>
             <QuickDatePickerField size="small" fullWidth label="Order Date" value={header.order_date || ''} disabled={scope === 'remarks'}
@@ -489,10 +529,18 @@ export function LensPOEditor({ open, po, seed, suppliers, lensProducts, products
                         {perLineSupplier ? (
                           <>
                             <TextField select size="small" fullWidth value={it.supplier || ''}
-                              onChange={(e) => setItems((prev) => setEyeSupplier(prev, i, p.eye, e.target.value, header.supplier))}
+                              onChange={(e) => {
+                                if (e.target.value === NEW_SUPPLIER) { addSupplier({ index: i, eye: p.eye }); return; }
+                                setItems((prev) => setEyeSupplier(prev, i, p.eye, e.target.value, header.supplier));
+                              }}
                               SelectProps={{ ...enterOpensSelectProps, displayEmpty: true }} inputProps={{ 'aria-label': `Supplier for ${eyeShort(p.eye)} lens of line ${i + 1}` }}>
                               <MenuItem value=""><em>{supplier ? `${supplier.name} (PO supplier)` : 'PO supplier (select above)'}</em></MenuItem>
-                              {suppliers.filter((s) => String(s.id) !== String(header.supplier)).map((s) => <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>)}
+                              {rowSupplierOptions(suppliers, header.supplier, it.supplier).map((s) => <MenuItem key={s.id} value={String(s.id)}>{s.name}</MenuItem>)}
+                              {canAddSupplier && (
+                                <MenuItem value={NEW_SUPPLIER} sx={{ color: 'primary.main', fontWeight: 700, borderTop: 1, borderColor: 'divider' }}>
+                                  <AddIcon fontSize="small" sx={{ mr: 0.5 }} /> Add new supplier for this lens…
+                                </MenuItem>
+                              )}
                             </TextField>
                             {separate && <Typography variant="caption" color="primary" fontWeight={700}>Separate PO</Typography>}
                           </>
@@ -557,7 +605,7 @@ export function LensPOEditor({ open, po, seed, suppliers, lensProducts, products
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 1.5 }}>
         <Button onClick={onClose} disabled={saving}>Close</Button>
-        <KeyHint>Enter: next field · Alt+A: add a customer order · Ctrl+Enter: {receiveNowOffered ? 'add to Purchase Entry' : 'submit'} · Ctrl+/: all keys</KeyHint>
+        <KeyHint>Enter: next field · Alt+A: add a customer order ·{canAddSupplier ? ' Alt+U: new supplier ·' : ''} Ctrl+Enter: {receiveNowOffered ? 'add to Purchase Entry' : 'submit'} · Ctrl+/: all keys</KeyHint>
         {canDraft && <Button variant="outlined" disabled={saving} onClick={() => save('DRAFT')}>Save Draft (Alt+D)</Button>}
         <Button ref={receiveNowOffered ? undefined : primaryRef} variant={entryMode ? 'outlined' : 'contained'} disabled={saving} onClick={() => save(mainStatus)} sx={{ fontWeight: 800 }}
           startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SendIcon />} {...navStop(!receiveNowOffered)}>
@@ -784,7 +832,7 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 // list is searched for that PO and its receive dialog opens once the POs have loaded.
 // {salesOrderId, at} ("Order from Supplier"): the Lens PO screen opens straight away with that
 // customer order's outstanding lenses, ready for supplier selection.
-export default function LensPurchaseOrderView({ suppliers: allSuppliers = [], onConvertToInvoice, onOpenInvoice, focus = null }) {
+export default function LensPurchaseOrderView({ suppliers: allSuppliers = [], onConvertToInvoice, onOpenInvoice, onRequestAddSupplier = null, focus = null }) {
   // Only suppliers saved on the server can be a PO's vendor (browser-only rows have no UUID).
   const suppliers = useMemo(() => allSuppliers.filter((s) => UUID_RE.test(String(s.id))), [allSuppliers]);
   const [orders, setOrders] = useState([]);
@@ -1034,6 +1082,7 @@ export default function LensPurchaseOrderView({ suppliers: allSuppliers = [], on
 
       {editor && (
         <LensPOEditor open po={editor.po} seed={editor.seed} suppliers={suppliers} lensProducts={lensProducts} productsLoading={productsLoading}
+          onRequestAddSupplier={onRequestAddSupplier}
           onClose={() => setEditor(null)} onPartial={(list) => list.forEach(replace)}
           onSaved={(po, { all } = {}) => { (all || [po]).forEach(replace); setEditor(null); }} />
       )}

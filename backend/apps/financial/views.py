@@ -13,13 +13,13 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
-from . import (accounts_reports, bankbook, cashbook, cheques, daybook, expense_categories, integration, reports, settlements, statements,
+from . import (accounts_reports, bankbook, cashbook, cheques, daybook, expense_categories, integration, mini_coa, reports, settlements, statements,
                transactions, voucher_report)
 from .accounting_catalog import SOURCES, ROLES
 from .mapping import role_status, save_mapping, deactivate_mapping, accounts_in_active_mappings
 from .models import (
     AccountGroup, ChartOfAccount, VoucherType, JournalEntry, LedgerEntry, AccountMapping, PostingFailure,
-    FiscalPeriod, AccountingPolicy, FinancialAuditLog, Cheque, PendingBankSettlement,
+    FiscalPeriod, AccountingPolicy, FinancialAuditLog, Cheque, PendingBankSettlement, OpeningEntryLine,
 )
 from .permissions import FinancePermission, FINANCE_OVERRIDE_ROLES, user_role
 from .serializers import (
@@ -187,6 +187,8 @@ class ChartOfAccountViewSet(CompanyWideAccountingMixin, FinanceViewSetMixin, vie
             return _error(f"Cannot delete account '{acc.code} - {acc.name}'. It has ledger postings; mark it Inactive instead.")
         if acc.children.filter(is_deleted=False).exists():
             return _error(f"'{acc.code} - {acc.name}' has child accounts.")
+        if OpeningEntryLine.objects.filter(Q(account=acc) | Q(contra_account=acc)).exists():
+            return _error(f"'{acc.code} - {acc.name}' is used in an opening entry; mark it Inactive instead.")
         acc.is_deleted = True
         acc.save(update_fields=['is_deleted', 'updated_at'])
         audit('ACCOUNT_DELETED', 'account', acc.pk, f"{acc.code} - {acc.name}", user=request.user)
@@ -208,6 +210,58 @@ class ChartOfAccountViewSet(CompanyWideAccountingMixin, FinanceViewSetMixin, vie
         data = ChartOfAccountSerializer(acc).data
         data['expense_type'] = expense_categories.expense_type_of(acc)
         return Response(data, status=status.HTTP_201_CREATED)
+
+    # -- Mini Chart of Accounts (mini_coa.py): a simple screen over these same accounts ---------
+    @staticmethod
+    def _mini_error(exc):
+        body = dict(getattr(exc, 'fields', None) or {'error': str(exc.messages[0] if hasattr(exc, 'messages') else exc)})
+        return Response(body, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['get'], url_path='mini')
+    def mini_list(self, request):
+        branches, _label = viewset_branches(request)
+        return Response({'results': mini_coa.list_rows(request.query_params, branches)})
+
+    @action(detail=False, methods=['get'], url_path='mini-options')
+    def mini_options(self, request):
+        return Response(mini_coa.options(request.user))
+
+    @action(detail=False, methods=['post'], url_path='mini-create')
+    def mini_create(self, request):
+        try:
+            acc, info = mini_coa.create_account(request.data, request.user)
+        except AccountingError as exc:
+            return self._mini_error(exc)
+        branches, _label = viewset_branches(request)
+        row = next((r for r in mini_coa.list_rows({}, branches) if r['id'] == str(acc.pk)), None)
+        return Response({**(row or {}), **info}, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get', 'patch'], url_path='mini')
+    def mini_detail(self, request, pk=None):
+        acc = self.get_object()
+        branches, _label = viewset_branches(request)
+        if request.method == 'PATCH':
+            try:
+                acc, info = mini_coa.update_account(acc, request.data, request.user)
+            except AccountingError as exc:
+                return self._mini_error(exc)
+            row = next((r for r in mini_coa.list_rows({}, branches) if r['id'] == str(acc.pk)), None)
+            return Response({**(row or {}), **info})
+        try:
+            data = mini_coa.account_detail(acc, _date_param(request, 'date_from'), _date_param(request, 'date_to'), branches)
+        except AccountingError as exc:
+            return _error(exc)
+        return Response(data)
+
+    @action(detail=True, methods=['post'], url_path='set-status')
+    def set_status(self, request, pk=None):
+        acc = self.get_object()
+        active = str(request.data.get('status') or '').lower() == 'active'
+        try:
+            acc = mini_coa.set_status(acc, active, request.user)
+        except AccountingError as exc:
+            return self._mini_error(exc)
+        return Response({'id': str(acc.pk), 'status': acc.status})
 
     @action(detail=True, methods=['get'])
     def ledger(self, request, pk=None):

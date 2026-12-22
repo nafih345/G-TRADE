@@ -28,7 +28,10 @@ export function clinicalLayoutConfig(docType, W = 186, { primary = '#0f766e', na
     }),
     E('title', 'field', W - metaW, 0, metaW, 8, { fontSize: small ? 11 : 13, fontWeight: 800, align: 'right', color: primary, uppercase: true, shrinkToFit: true },
       { field: 'document.title', labelPosition: 'none', hideIfEmpty: false, protected: true }),
-    metaList('meta', W - metaW, 9, metaW, 12, [['exam.number', 'Test No'], ['exam.date', 'Date'], ['exam.time', 'Time']], 18),
+    // Mirrors bill_presets.eye_test_page: a Prescription names its order (row hidden when blank).
+    metaList('meta', W - metaW, 9, metaW, 12, docType === 'PRESCRIPTION'
+      ? [['document.orderNumber', 'Order No'], ['exam.number', 'Test No'], ['exam.date', 'Date']]
+      : [['exam.number', 'Test No'], ['exam.date', 'Date'], ['exam.time', 'Time']], 18),
     E('rule', 'line', 0, logoH + 3.5, W, 1, {}, { orientation: 'h', thickness: 0.7, color: primary }),
     E('pbox', 'box', 0, panelY, W, panelH, { bg: '#f8fafc', borderWidth: 0.3, borderColor: '#cbd5e1', radius: 1.5 }),
     { ...metaList('patient', 2, panelY + 1.2, half, panelH - 2, [['patient.name', 'Patient Name'], ['patient.id', 'Patient ID'], ['patient.ageGender', 'Age / Gender'], ['patient.phone', 'Mobile']], lw, pf), hideEmpty: false },

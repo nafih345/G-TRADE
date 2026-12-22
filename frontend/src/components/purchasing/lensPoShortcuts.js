@@ -38,6 +38,7 @@ export const LENS_PO_EDITOR_SHORTCUTS = [
   { id: 'submit', keys: ['Alt+O'], group: 'Save', label: 'Submit Order — one PO per supplier (lenses arrive later)' },
   { id: 'draft', keys: ['Alt+D'], group: 'Save', label: 'Save Draft' },
   { id: 'vendor', keys: ['Alt+V'], group: 'Header', label: 'Supplier' },
+  { id: 'addSupplier', keys: ['Alt+U', 'F4'], group: 'Header', label: 'Create a new supplier (Supplier Master) and select it' },
   { id: 'remarks', keys: ['Alt+M'], group: 'Header', label: 'Remarks' },
   { id: 'help', keys: ['Ctrl+/'], group: 'Help', label: 'This list' },
   ...FIELD_KEYS,

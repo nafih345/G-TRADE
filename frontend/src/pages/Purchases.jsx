@@ -11,7 +11,7 @@ import {
   Grid, Table, TableBody, TableCell, TableContainer, 
   TableHead, TableRow, Paper, Chip, Dialog, 
   DialogTitle, DialogContent, DialogActions, TextField, 
-  MenuItem, Stack, IconButton, Divider, Tooltip, InputAdornment, Autocomplete, CircularProgress
+  MenuItem, Stack, IconButton, Divider, Tooltip, InputAdornment, Autocomplete, CircularProgress, Alert
 } from '@mui/material';
 
 
@@ -43,6 +43,11 @@ import { getMasterSnapshot, loadMaster } from '../utils/masterDataCache';
 import { ensureEditAccess } from '../utils/editPermissions';
 import { formatCurrency, getCurrencySymbol, getTaxRegLabel } from '../utils/localeFormat.js';
 import { XLSX_SCRIPT_URL } from '../utils/edition';
+import { notify } from '../utils/notify';
+import {
+  blankSupplierInput, toSupplierRow, findDuplicateSupplier, supplierPayloadFromInput,
+  describeSupplierApiError as describeSupplierError, mergeSupplierRow,
+} from '../utils/supplierQuickAdd';
 
 // Purchase → Purchase Return (components/returns, backend apps/inventory/returns.py).
 const ReturnEntryView = lazy(() => import('../components/returns/ReturnEntryView'));
@@ -51,25 +56,6 @@ const ReturnsReportSection = lazy(() => import('../components/returns/ReturnsRep
 // Pre-cache key of the last supplier list; read once as a seed until the shared master cache
 // (utils/masterDataCache.js) has its own copy.
 const SUPPLIER_CACHE_KEY = 'optical_suppliers_backend_cache';
-
-// Backend fields are snake_case; the rest of this page's UI (table cells, the Add Supplier
-// dialog, Autocomplete options) reads camelCase — without this mapping, Contact Person/Payment
-// Terms/Balance/Supplier Code all silently render blank for any supplier loaded from the
-// database rather than just-created in this session.
-const toSupplierRow = (s) => ({
-  id: s.id,
-  supplierCode: s.supplier_code || '',
-  name: s.name,
-  contactPerson: s.contact_person || '',
-  phone: s.phone || '',
-  email: s.email || '',
-  gstin: s.gstin || '',
-  address: s.address || '',
-  city: s.city || '',
-  paymentTerms: s.payment_terms || 'Net 30',
-  accountNumber: s.account_number || '',
-  balance: parseFloat(s.outstanding_balance || 0)
-});
 
 export default function Purchases() {
   const location = useLocation();
@@ -192,6 +178,14 @@ export default function Purchases() {
   const [addSupplierOpen, setAddSupplierOpen] = useState(false);
   const [editSupplierId, setEditSupplierId] = useState(null);
   const savingSupplierRef = useRef(false);
+  const [savingSupplier, setSavingSupplier] = useState(false);
+  // Shown inside the Supplier dialog: a failed save keeps the dialog (and whatever screen opened
+  // it, e.g. the Lens PO editor) open with the reason, instead of a notice behind it.
+  const [supplierFormError, setSupplierFormError] = useState('');
+  // Set while the dialog was opened from another screen (Lens Purchase Order "+ Add Supplier",
+  // Purchase Entry F4): called with the saved supplier row so that screen selects it by its id.
+  const supplierCreatedCbRef = useRef(null);
+  const [supplierQuickAdd, setSupplierQuickAdd] = useState(false);
   const [createPoOpen, setCreatePoOpen] = useState(false);
   const [selectedPo, setSelectedPo] = useState(null);
 
@@ -477,13 +471,41 @@ export default function Purchases() {
   }, [activeTab]);
 
   // Handlers
-  const openAddSupplier = () => {
+  // `onCreated` (optional): another screen's "add supplier" — called with the supplier row once it
+  // is saved (or with the existing one when the name is already registered). Buttons pass their
+  // click event here, so only a function counts.
+  const openAddSupplier = (onCreated) => {
+    supplierCreatedCbRef.current = typeof onCreated === 'function' ? onCreated : null;
+    setSupplierQuickAdd(typeof onCreated === 'function');
     setEditSupplierId(null);
-    setSupplierInput({ name: '', supplierCode: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: '', paymentTerms: 'Net 30', accountNumber: '' });
+    setSupplierFormError('');
+    setSupplierInput(blankSupplierInput());
     setAddSupplierOpen(true);
   };
 
+  const closeSupplierDialog = () => {
+    if (savingSupplierRef.current) return;
+    supplierCreatedCbRef.current = null;
+    setSupplierQuickAdd(false);
+    setSupplierFormError('');
+    setAddSupplierOpen(false);
+    setEditSupplierId(null);
+  };
+
+  // Hands the saved supplier to the screen that opened the dialog (once).
+  const deliverCreatedSupplier = (row) => {
+    const cb = supplierCreatedCbRef.current;
+    supplierCreatedCbRef.current = null;
+    setSupplierQuickAdd(false);
+    if (cb) {
+      try { cb(row); } catch (e) { console.warn('Supplier created, but the opening screen could not select it', e); }
+    }
+  };
+
   const openEditSupplier = (s) => {
+    supplierCreatedCbRef.current = null;
+    setSupplierQuickAdd(false);
+    setSupplierFormError('');
     setEditSupplierId(s.id);
     setSupplierInput({
       name: s.name || '',
@@ -502,64 +524,40 @@ export default function Purchases() {
 
   // DRF returns field errors as { field: ["msg"] } — surface them instead of a generic
   // "could not save", otherwise e.g. an invalid email looks like a server outage.
-  const describeSupplierApiError = (e) => {
-    const data = e?.response?.data;
-    if (!data) return '';
-    if (typeof data === 'string') return data.length < 200 ? data : '';
-    if (data.detail) return String(data.detail);
-    const labels = { email: 'Email', supplier_code: 'Supplier Code', name: 'Company Name', phone: 'Phone', gstin: getTaxRegLabel(), city: 'City', account_number: 'Bank Account Number', contact_person: 'Contact Person' };
-    return Object.entries(data)
-      .map(([k, v]) => `${labels[k] || k}: ${Array.isArray(v) ? v.join(' ') : String(v)}`)
-      .join(' | ');
-  };
+  const describeSupplierApiError = (e) => describeSupplierError(e, { gstin: getTaxRegLabel() });
 
   const handleSaveSupplier = async () => {
     if (savingSupplierRef.current) return;
-    const name = (supplierInput.name || '').trim();
-    if (!name) {
-      alert("Please enter Supplier Company Name.");
+    setSupplierFormError('');
+    const { payload, error } = supplierPayloadFromInput(supplierInput);
+    if (error) {
+      setSupplierFormError(error);
       return;
     }
-    const email = (supplierInput.email || '').trim();
 
     // Same company already registered (case/spacing-insensitive): reuse it instead of
     // creating a duplicate row — the backend rejects duplicate names too.
-    const normName = (v) => (v || '').toString().trim().replace(/\s+/g, ' ').toLowerCase();
-    const existing = suppliers.find(s => normName(s.name) === normName(name) && String(s.id) !== String(editSupplierId || ''));
+    const existing = findDuplicateSupplier(suppliers, payload.name, editSupplierId);
     if (existing) {
       if (editSupplierId) {
-        alert(`Another supplier named '${existing.name}' already exists.`);
+        setSupplierFormError(`Another supplier named '${existing.name}' already exists.`);
         return;
       }
       setEntryPrefillSupplierId(existing.id);
-      setSupplierInput({ name: '', supplierCode: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: '', paymentTerms: 'Net 30', accountNumber: '' });
+      setSupplierInput(blankSupplierInput());
       setAddSupplierOpen(false);
-      alert(`Supplier '${existing.name}' already exists — selected the existing supplier.`);
+      deliverCreatedSupplier(existing);
+      notify(`Supplier '${existing.name}' already exists — selected the existing supplier.`, 'info');
       return;
     }
 
-    // Optional fields go as null when blank so length/format validators don't trip on ''.
-    const opt = (v) => {
-      const s = (v ?? '').toString().trim();
-      return s ? s : null;
-    };
-    const payload = {
-      name,
-      supplier_code: opt(supplierInput.supplierCode) || undefined,
-      contact_person: opt(supplierInput.contactPerson),
-      phone: opt(supplierInput.phone),
-      email: email || null,
-      gstin: opt(supplierInput.gstin),
-      address: opt(supplierInput.address),
-      city: opt(supplierInput.city),
-      payment_terms: opt(supplierInput.paymentTerms) || 'Net 30',
-      account_number: opt(supplierInput.accountNumber)
-    };
     savingSupplierRef.current = true;
+    setSavingSupplier(true);
     try {
       await saveSupplierPayload(payload);
     } finally {
       savingSupplierRef.current = false;
+      setSavingSupplier(false);
     }
   };
 
@@ -575,30 +573,17 @@ export default function Purchases() {
           updated = res.data;
         } catch (e) {
           const why = describeSupplierApiError(e);
-          alert(why ? `Could not update the supplier — ${why}` : "Could not update the supplier in the database. Please try again.");
+          setSupplierFormError(why ? `Could not update the supplier — ${why}` : "Could not update the supplier in the database. Please try again.");
           return;
         }
       }
-      const merged = updated ? {
-        id: updated.id,
-        supplierCode: updated.supplier_code,
-        name: updated.name,
-        contactPerson: updated.contact_person || '',
-        phone: updated.phone || '',
-        email: updated.email || '',
-        gstin: updated.gstin || '',
-        address: updated.address || '',
-        city: updated.city || '',
-        paymentTerms: updated.payment_terms || 'Net 30',
-        accountNumber: updated.account_number || '',
-        balance: parseFloat(updated.outstanding_balance || 0)
-      } : { ...supplierInput, id: editSupplierId };
+      const merged = updated ? toSupplierRow(updated) : { ...supplierInput, id: editSupplierId };
       setSuppliers(prev => prev.map(x => (String(x.id) === String(editSupplierId) ? { ...x, ...merged } : x)));
-      setSupplierInput({ name: '', supplierCode: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: '', paymentTerms: 'Net 30', accountNumber: '' });
+      setSupplierInput(blankSupplierInput());
       setEditSupplierId(null);
       setAddSupplierOpen(false);
       window.dispatchEvent(new Event('optical_suppliers_updated'));
-      alert(`Supplier '${merged.name}' updated successfully!`);
+      notify(`Supplier '${merged.name}' updated successfully.`, 'success');
       return;
     }
 
@@ -607,26 +592,14 @@ export default function Purchases() {
       const res = await axios.post('/api/purchase/suppliers/', payload);
       created = res.data;
     } catch (e) {
+      // The dialog stays open with the reason; the screen that opened it is left untouched.
       const why = describeSupplierApiError(e);
-      alert(why ? `Could not save the supplier — ${why}` : "Could not save the supplier to the database. Please try again.");
+      setSupplierFormError(why ? `Could not save the supplier — ${why}` : "Could not save the supplier to the database. Please try again.");
       return;
     }
 
-    const newSupp = {
-      id: created.id,
-      supplierCode: created.supplier_code,
-      name: created.name,
-      contactPerson: created.contact_person || '',
-      phone: created.phone || '',
-      email: created.email || '',
-      gstin: created.gstin || '',
-      address: created.address || '',
-      city: created.city || '',
-      paymentTerms: created.payment_terms || 'Net 30',
-      accountNumber: created.account_number || '',
-      balance: parseFloat(created.outstanding_balance || 0)
-    };
-    setSuppliers([newSupp, ...suppliers]);
+    const newSupp = toSupplierRow(created);
+    setSuppliers(prev => mergeSupplierRow(prev, newSupp));
     // So the Purchase Entry tab picks the newly-created supplier as the selected one, whether
     // "Add Supplier" was triggered from there directly or from another tab.
     setEntryPrefillSupplierId(newSupp.id);
@@ -638,9 +611,13 @@ export default function Purchases() {
       localStorage.setItem('optical_suppliers', JSON.stringify(newSaved));
     } catch (e) {}
 
-    setSupplierInput({ name: '', supplierCode: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: '', paymentTerms: 'Net 30', accountNumber: '' });
+    setSupplierInput(blankSupplierInput());
     setAddSupplierOpen(false);
-    alert(`Supplier '${newSupp.name}' (${newSupp.supplierCode}) registered to database successfully!`);
+    deliverCreatedSupplier(newSupp);
+    // Re-read the list from the server (bypassing the master cache): a list fetch that was already
+    // in flight must not land afterwards and drop the new supplier from the pickers.
+    window.dispatchEvent(new Event('optical_suppliers_updated'));
+    notify(`Supplier '${newSupp.name}'${newSupp.supplierCode ? ` (${newSupp.supplierCode})` : ''} registered successfully.`, 'success');
   };
 
   // Delete a supplier from the database (or just from the local list for offline-only entries)
@@ -974,6 +951,7 @@ export default function Purchases() {
       {activeTab === 'lens' && (
         <LensPurchaseOrderView
           suppliers={cleanSuppList}
+          onRequestAddSupplier={openAddSupplier}
           onConvertToInvoice={goToConvertLensPO}
           onOpenInvoice={goToEditPurchaseEntry}
           focus={lensDashFocus}
@@ -1541,9 +1519,25 @@ export default function Purchases() {
       )}
 
       {/* --- DIALOG: ADD NEW SUPPLIER --- */}
-      <Dialog open={addSupplierOpen} onClose={() => { setAddSupplierOpen(false); setEditSupplierId(null); }} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 4 } }}>
-        <DialogTitle sx={{ fontWeight: 800 }}>{editSupplierId ? 'Edit Optical Supplier / Vendor' : 'Register New Optical Supplier / Vendor'}</DialogTitle>
+      <Dialog open={addSupplierOpen} onClose={closeSupplierDialog} maxWidth="sm" fullWidth
+        PaperProps={{
+          sx: { borderRadius: 4 },
+          'data-testid': 'supplier-master-dialog',
+          // Ctrl+Enter saves from any field (Enter alone keeps opening the Payment Terms list).
+          onKeyDown: (e) => { if (e.ctrlKey && e.key === 'Enter' && !e.repeat) { e.preventDefault(); handleSaveSupplier(); } },
+        }}>
+        <DialogTitle sx={{ fontWeight: 800 }}>
+          {editSupplierId ? 'Edit Optical Supplier / Vendor' : 'Register New Optical Supplier / Vendor'}
+          {supplierQuickAdd && (
+            <Typography variant="caption" display="block" color="text.secondary">
+              Supplier Master — once saved, the supplier is selected on the screen you came from.
+            </Typography>
+          )}
+        </DialogTitle>
         <DialogContent dividers>
+          {supplierFormError && (
+            <Alert severity="error" sx={{ mb: 2 }} data-testid="supplier-form-error" onClose={() => setSupplierFormError('')}>{supplierFormError}</Alert>
+          )}
           {/* Manual Registration Grid */}
           <Grid container spacing={2}>
             <Grid item xs={8}>
@@ -1551,6 +1545,8 @@ export default function Purchases() {
                 label="Supplier Company Name"
                 fullWidth
                 required
+                autoFocus
+                error={!!supplierFormError && !(supplierInput.name || '').trim()}
                 placeholder="e.g. Luxottica Eyewear Ltd"
                 value={supplierInput.name}
                 onChange={(e) => setSupplierInput({ ...supplierInput, name: e.target.value })}
@@ -1640,7 +1636,7 @@ export default function Purchases() {
             A Chart of Accounts ledger under "Sundry Creditors" is created automatically for this supplier, so their dues track individually in Financial → Chart of Accounts / Ledger.
           </Typography>
 
-          {!editSupplierId && (
+          {!editSupplierId && !supplierQuickAdd && (
           <>
           <Divider sx={{ my: 2.5 }}>
             <Chip label="OR BATCH IMPORT SUPPLIERS VIA EXCEL SHEET" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem', color: 'primary.main' }} />
@@ -1702,9 +1698,11 @@ export default function Purchases() {
         </DialogContent>
 
         <DialogActions sx={{ p: 2, justifyContent: 'space-between' }}>
-          <Button onClick={() => { setAddSupplierOpen(false); setEditSupplierId(null); }}>Cancel</Button>
-          <Button variant="contained" onClick={handleSaveSupplier} sx={{ backgroundColor: '#2563EB', fontWeight: 700, px: 3 }}>
-            {editSupplierId ? 'Update Supplier' : 'Save Supplier to Database'}
+          <Button onClick={closeSupplierDialog} disabled={savingSupplier}>Cancel</Button>
+          <Button variant="contained" onClick={handleSaveSupplier} disabled={savingSupplier} data-testid="supplier-save"
+            startIcon={savingSupplier ? <CircularProgress size={16} color="inherit" /> : null}
+            sx={{ backgroundColor: '#2563EB', fontWeight: 700, px: 3 }}>
+            {savingSupplier ? 'Saving…' : editSupplierId ? 'Update Supplier' : 'Save Supplier to Database'}
           </Button>
         </DialogActions>
       </Dialog>

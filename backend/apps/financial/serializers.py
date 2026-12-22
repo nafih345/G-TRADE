@@ -76,6 +76,23 @@ class ChartOfAccountSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError('This account is used by an active posting mapping. Re-map that role first.')
             if type_changed and inst.ledger_entries.exists():
                 raise serializers.ValidationError('This account already has ledger postings; its account type can no longer change.')
+        # Group (heading) accounts hold sub-accounts only — never postings or an opening balance.
+        is_group = attrs.get('is_group', inst.is_group if inst else False)
+        if is_group and not (inst and inst.is_group):
+            if inst is not None:
+                from .mapping import accounts_in_active_mappings
+                if inst.is_system or inst.pk in accounts_in_active_mappings():
+                    raise serializers.ValidationError({'is_group': 'System / mapped posting accounts cannot become group accounts.'})
+                if inst.ledger_entries.exists():
+                    raise serializers.ValidationError({'is_group': 'This account already has ledger postings, so it cannot become a group account.'})
+                from django.db.models import Q
+                from .models import OpeningEntryLine
+                if OpeningEntryLine.objects.filter(Q(account=inst) | Q(contra_account=inst)).exists():
+                    raise serializers.ValidationError({'is_group': 'This account is used in an opening entry, so it cannot become a group account.'})
+        if is_group:
+            opening = attrs.get('opening_balance', inst.opening_balance if inst else 0) or 0
+            if opening:
+                raise serializers.ValidationError({'opening_balance': 'A group account carries no opening balance; enter it on its sub-accounts.'})
         return attrs
 
 

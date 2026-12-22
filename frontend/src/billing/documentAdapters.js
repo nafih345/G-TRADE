@@ -647,8 +647,13 @@ function adaptPrescription(doc, documentType) {
     invoice_number: doc.invoice_number || '', invoice_date: doc.prescription_date, items: [], notes: '',
   } : { ...doc, items: [] }, documentType);
   const rx = isRecord ? doc : (doc.prescription || {});
+  // The order this Rx belongs to, for the "Order No" row of the Prescription presets: the
+  // order's own number, or the order an invoice came from. Blank (row hidden) otherwise.
+  const srcType = String(doc.document_type || doc.documentType || '').toUpperCase();
+  const orderNumber = str(base.document.orderNumber, srcType === 'ORDER' ? base.document.number : '');
   base.document = {
     ...base.document,
+    orderNumber,
     title: autoTitle(documentType),
     date: str(rx.prescription_date, doc.prescription_date, base.document.date),
     salesperson: str(rx.doctor_name, doc.doctor_name, base.document.salesperson),

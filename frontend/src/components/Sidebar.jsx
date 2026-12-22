@@ -137,6 +137,7 @@ const menuItems = [
     subItems: [
       { text: 'Dashboard', path: '/financial/dashboard' },
       { text: 'Chart of Accounts', path: '/financial/chart-of-accounts' },
+      { text: 'Mini Chart of Accounts', path: '/financial/mini-chart-of-accounts' },
       { 
         text: 'Vouchers', 
         path: '/financial/vouchers/receipt',
@@ -169,6 +170,7 @@ const menuItems = [
     icon: <AccountsIcon />,
     roles: ['*'],
     subItems: [
+      { text: 'Mini Chart of Accounts', path: '/accounts/mini-chart-of-accounts' },
       { text: 'Opening Entries', path: '/accounts/opening-entries' },
       { text: 'Payment Voucher', path: '/accounts/vouchers/payment' },
       { text: 'Receipt Voucher', path: '/accounts/vouchers/receipt' },

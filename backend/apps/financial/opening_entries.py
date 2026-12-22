@@ -436,6 +436,14 @@ def _live_entry_ids(exclude=None):
     return qs
 
 
+def _opening_stock_entry_number(product_id):
+    """The Inventory → Opening Stock entry (OS-000001) holding this product's opening units, if any.
+    A matched existing product keeps its own stock_source, so the tag alone doesn't tell."""
+    from apps.inventory.models import OpeningStockLine
+    return (OpeningStockLine.objects.filter(product_id=product_id, batch__status='POSTED', batch__is_deleted=False)
+            .values_list('batch__batch_number', flat=True).first())
+
+
 def _legacy_opening_journal(account_id):
     return JournalEntry.objects.filter(source_module='financial', source_event='opening_balance',
                                        reference_id=account_id, status='POSTED', is_reversal=False).first()
@@ -487,6 +495,8 @@ def line_problems(entry, l):
     if acc is not None:
         if acc.status != 'Active':
             p.append(f"{acc.code} {acc.name} is inactive.")
+        if getattr(acc, 'is_group', False):
+            p.append(f"{acc.code} {acc.name} is a group account; choose one of its sub-accounts.")
         if acc.account_type == 'Income':
             p.append(f"{acc.code} {acc.name} is an Income account: opening capital and balances are never revenue.")
         elif acc.account_type not in spec['types']:
@@ -608,8 +618,10 @@ def _duplicate_problems(entry, lines, row_errors, errors, warnings):
                                 f"({valued} already valued by opening entries); add the rest as new stock.")
         if adj:
             continue
-        if (prod.stock_source or '') == 'OPENING_STOCK':
-            add(l.position, f"{prod.name} was already loaded through Inventory → Opening Stock.")
+        held = _opening_stock_entry_number(prod.pk)
+        if (prod.stock_source or '') == 'OPENING_STOCK' or held:
+            add(l.position, f"{prod.name} was already loaded through Inventory → Opening Stock"
+                            f"{f' ({held})' if held else ''}.")
         elif JournalEntry.objects.filter(source_module='products', source_event='opening_stock', reference_id=prod.pk,
                                          status='POSTED', is_reversal=False).exists():
             add(l.position, f"{prod.name} already has opening stock booked when it was created.")

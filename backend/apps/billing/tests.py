@@ -285,3 +285,41 @@ class ApiTests(APITestCase):
         self.client.post(f'{T}{t.id}/duplicate/')
         self.client.post(f'{T}restore-defaults/', {'reset_modified': True, 'reassign': True}, format='json')
         self.assertEqual(before, (Invoice.all_objects.count(), Payment.all_objects.count(), PurchaseInvoice.all_objects.count()))
+
+    def test_generation_5_gives_untouched_prescription_templates_the_order_number(self):
+        """2026-12-16: the Prescription presets lost the Order No row in the 12-13 clinical redesign.
+        An install below generation 5 gets the new layout on never-edited Prescription templates only."""
+        import copy as _copy
+        from .bill_presets import PRESET_REFRESH
+        from .models import BillingSettings
+        self.client.get(T)  # fresh install at the current generation
+        old_layout = {}
+        for key in PRESET_REFRESH:
+            t = self.tpl(key)
+            self.assertIn('document.orderNumber', str(t.config), key)
+            # What a generation-4 install holds: the same template without the Order No row.
+            cfg = _copy.deepcopy(t.config)
+            for band in cfg['bands'].values():
+                for el in (band.get('elements') or []) if isinstance(band, dict) else []:
+                    if el.get('fields'):
+                        el['fields'] = [f for f in el['fields'] if f['field'] != 'document.orderNumber']
+            old_layout[key] = cfg
+            BillTemplate.objects.filter(pk=t.pk).update(config=cfg)
+        # The owner edited the A5 one (version 2): it must stay exactly as they left it.
+        edited = self.tpl('prescription-a5')
+        BillTemplate.objects.filter(pk=edited.pk).update(version=2)
+        other = self.tpl('eye-test-report-a4')
+        other_before = other.config
+        BillingSettings.objects.filter(pk=BillingSettings.load().pk).update(presets_generation=4)
+        billing_views.reset_seed_flag()
+        self.client.get(T)
+        self.assertIn('document.orderNumber', str(self.tpl('prescription-a4').config))
+        self.assertIn('document.orderNumber', str(self.tpl('prescription-80').config))
+        self.assertEqual(self.tpl('prescription-a5').config, old_layout['prescription-a5'])
+        self.assertEqual(self.tpl('eye-test-report-a4').config, other_before)
+        self.assertEqual(BillingSettings.load().presets_generation, 5)
+        # Once at generation 5 nothing is refreshed again, even a template that lost the row since.
+        BillTemplate.objects.filter(pk=self.tpl('prescription-a4').pk).update(config=old_layout['prescription-a4'])
+        billing_views.reset_seed_flag()
+        self.client.get(T)
+        self.assertEqual(self.tpl('prescription-a4').config, old_layout['prescription-a4'])

@@ -539,6 +539,18 @@ class DuplicateTests(OpeningBase):
         self.assertEqual(self.post(fresh['id']).status_code, 400)
         self.assertEqual(StockLedger.objects.filter(product=self.frames, quantity__gt=0).aggregate(t=Sum('quantity'))['t'], 100)
 
+    def test_existing_product_matched_by_opening_stock_cannot_be_opened_again(self):
+        # Inventory → Opening Stock matched an EXISTING product (its stock_source stays ''): the
+        # units it added are already valued by that entry's journal, so an opening entry refuses it.
+        from apps.inventory.models import OpeningStockBatch, OpeningStockLine
+        batch = OpeningStockBatch.objects.create(batch_number='OS-000009', method='MANUAL', status='POSTED')
+        OpeningStockLine.objects.create(batch=batch, product=self.frames, created_product=False, quantity=5,
+                                        unit_cost=D('1000'))
+        self.assertEqual(Product.objects.get(pk=self.frames.pk).stock_source, '')
+        entry = self.create(self.shop_lines())
+        self.assertIn('Inventory → Opening Stock (OS-000009)', str(entry['problems']['row_errors']))
+        self.assertEqual(self.post(entry['id']).status_code, 400)
+
     def test_legacy_opening_balance_and_opening_entry_never_both(self):
         from apps.financial.services import post_opening_balances
         ChartOfAccount.objects.filter(pk=self.bank.pk).update(opening_balance=D('1000'), opening_balance_date=TODAY)
