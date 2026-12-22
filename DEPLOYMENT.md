@@ -550,3 +550,17 @@ migration files as soon as the auto-reloader picks them up).
   database that has run it. But a database still sitting at `financial/0002` **with journal
   entries in it** would lose the invoice/payment back-references when it catches up. Check
   with `python manage.py db_status` before migrating such a database, and back it up first.
+
+## Vercel Root Directory: both layouts are supported
+
+There are two Vercel configs and they must stay identical apart from paths:
+
+- `vercel.json` (repo root): used when the project's Root Directory is empty (the repo root).
+  It runs `cd frontend && npm install && npm run build` and serves `frontend/dist`.
+- `frontend/vercel.json`: used when the Root Directory is `frontend`. It runs
+  `npm install && npm run build` and serves `dist`.
+
+Without the second file, a project imported with Root Directory = `frontend` fails with
+`sh: cd: frontend: No such file or directory`. If you change a rewrite or header, change it in
+both files. The `/api/*` destination must also match `DEFAULT_DEPLOYED_API_URL` in
+`frontend/src/utils/backendStatus.js`.
