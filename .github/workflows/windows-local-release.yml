@@ -94,6 +94,9 @@ jobs:
         run: |
           npm ci --prefix src/frontend --no-audit --no-fund
           npm ci --prefix src/windows/desktop --no-audit --no-fund
+          # Electron 44 downloads its binary lazily (no postinstall); fetch it now, checksum-verified by install.js.
+          node src/windows/desktop/node_modules/electron/install.js
+          if (-not (Test-Path src/windows/desktop/node_modules/electron/dist/electron.exe)) { throw 'electron binary missing' }
       - name: Stage runtime (python, pgsql, nginx, winsw)
         run: |
           $v = (Get-Content src/windows/desktop/package.json -Raw | ConvertFrom-Json).version
@@ -106,6 +109,9 @@ jobs:
           if ($LASTEXITCODE) { throw 'runtime differs from the installed 1.0.5 runtime' }
       - name: Build installer (finalize_release.py)
         run: |
+          # electron-builder treats a tag build as 'publish to GitHub releases'; the baseline's finalize_release
+          # predates --publish never, so hide the tag from this process (nothing is ever published).
+          $env:GITHUB_REF = 'refs/heads/ci-build'; $env:GITHUB_REF_TYPE = 'branch'; $env:GITHUB_REF_NAME = 'ci-build'
           python src/windows/tooling/finalize_release.py *>&1 | Tee-Object evidence/build.log
           if ($LASTEXITCODE) { throw "finalize_release exit $LASTEXITCODE" }
       - name: Archive integrity (7z t) + checksums
@@ -240,7 +246,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 280
         run: |
-          $args_ = @()
+          # Local mode without labels defaults to apps.licensing only: '.' = every app (as the release runs did).
+          $args_ = @('.')
           if ('${{ matrix.suite }}' -eq 'cloud') { $args_ = @('--cloud') }
           python windows/tests/run_local_django_tests.py @args_ *> backend_${{ matrix.suite }}.log
           $rc = $LASTEXITCODE
@@ -285,8 +292,8 @@ jobs:
             npm run $n *> "../fe-logs/$($n.Replace(':','_')).log"
             $rc = $LASTEXITCODE
             $log = Get-Content "../fe-logs/$($n.Replace(':','_')).log"
-            $p = ($log | Select-String '^# pass (\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
-            $f = ($log | Select-String '^# fail (\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+            $p = ($log | Select-String '^\S{0,2}\s*pass (\d+)\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+            $f = ($log | Select-String '^\S{0,2}\s*fail (\d+)\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
             $pass += $p; $fail += $f
             "{0,-28} exit {1}  pass {2}  fail {3}" -f $n, $rc, $p, $f
             if ($rc) { $failed += $n }
