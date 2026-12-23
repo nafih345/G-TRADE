@@ -110,6 +110,27 @@ def sh(cmd, check=True, timeout=180):
     return p
 
 
+
+def file_owner_sid(path) -> str:
+    """Owner SID of a file (GetNamedSecurityInfoW OWNER_SECURITY_INFORMATION), as S-1-... text."""
+    from gtrade_ctl import winacl
+    ctypes, a, k, *_ = winacl._advapi()
+    owner, sd = ctypes.c_void_p(), ctypes.c_void_p()
+    err = a.GetNamedSecurityInfoW(str(path), 1, 0x1, ctypes.byref(owner), None, None, None, ctypes.byref(sd))
+    if err:
+        return f'error {err}'
+    try:
+        text = ctypes.c_wchar_p()
+        if not a.ConvertSidToStringSidW(owner, ctypes.byref(text)):
+            return f'error {ctypes.get_last_error()}'
+        try:
+            return text.value
+        finally:
+            k.LocalFree(text)
+    finally:
+        k.LocalFree(sd)
+
+
 class SelfTest:
     def __init__(self, remove_stale=False):
         self.remove_stale = remove_stale
@@ -373,11 +394,11 @@ class SelfTest:
         pg.wait_ready(60)
         got = pg.psql('SELECT 1', user='postgres', password=pw)
         self.check('db: real SQL answered under the virtual account', got.strip() == '1', got)
-        got_owner = sh(['powershell', '-NoProfile', '-Command', f"(Get-Acl -LiteralPath '{lay.pg_data / 'postmaster.pid'}').Sddl"],
-                       check=False)
-        owner = got_owner.stdout
-        self.check('db: postmaster.pid created by the service SID', f'O:{services.service_sid(sid)}' in owner,
-                   owner[:120] or f'(no SDDL; exit {got_owner.returncode}) {got_owner.stderr.strip()[-400:]}')
+        # Owner read through the Win32 API: a powershell.exe child of PowerShell 7 (CI) may be unable to
+        # load Get-Acl's module and printed nothing (2026-12-23), which is not a fact about the file.
+        owner_sid = file_owner_sid(lay.pg_data / 'postmaster.pid')
+        self.check('db: postmaster.pid created by the service SID', owner_sid == services.service_sid(sid),
+                   {'owner': owner_sid, 'service_sid': services.service_sid(sid)})
         # Graceful stop. SCM 'STOPPED' alone proves nothing: pg_ctl runservice reports it even when the
         # postmaster did not exit within its 60 s wait. pg.shutdown_report waits for THIS cluster's
         # processes (postmaster + children incl. the syslogger) to exit, then requires pg_control
