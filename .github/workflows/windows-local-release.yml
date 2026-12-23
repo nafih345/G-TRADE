@@ -162,16 +162,50 @@ jobs:
           "exit $($p.ExitCode) ok=$($r.ok) docs=$(@($r.docs).Count) failures=$(@($r.failures).Count)"
           $r.failures
           if (-not $r.ok) { throw 'print self-test failed' }
-      - name: Windows suite (GTRADE_E2E=1, staged build)
+      - name: Windows suite (GTRADE_E2E=1, staged build, NON-elevated token)
         if: matrix.target == 'new'
         id: windows_suite
         continue-on-error: true
-        working-directory: src/windows
-        timeout-minutes: 120
+        timeout-minutes: 150
+        # The suite is written for the developer's NON-elevated shell (Administrators deny-only, the token
+        # initdb/pg_ctl also use); several ACL tests assert writes are DENIED. The runner is elevated, so run
+        # it under runas /trustlevel:0x20000 (Basic User = same restricted-token class). TEMP must be a long
+        # path (runner TEMP is C:\Users\RUNNER~1, which initdb's mkdir and nginx reject), and the layout must
+        # not see GTRADE_PG_BIN (an install-root override): PostgreSQL goes on PATH instead.
         run: |
-          $env:GTRADE_E2E = '1'
-          python -m unittest discover -s tests -t . -v *>&1 | Tee-Object ../../evidence/windows_suite.log
-          if ($LASTEXITCODE) { throw "windows suite exit $LASTEXITCODE" }
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+          $w = 'D:\gts'; New-Item -ItemType Directory -Force "$w\tmp" | Out-Null
+          $me = "$env:USERDOMAIN\$env:USERNAME"
+          icacls $w /grant "${me}:(OI)(CI)F" | Out-Null
+          icacls (Resolve-Path src).Path /grant "${me}:(OI)(CI)F" /Q | Out-Null
+          $py = (Get-Command python).Source
+          $win = (Resolve-Path src/windows).Path
+          @(
+            '@echo off'
+            "set TEMP=$w\tmp"
+            "set TMP=$w\tmp"
+            'set GTRADE_E2E=1'
+            'set GTRADE_PG_BIN='
+            'set PSModulePath='
+            "set PATH=C:\pg\pgsql\bin;%PATH%"
+            "cd /d `"$win`""
+            "whoami /groups | findstr /i S-1-5-32-544 > `"$w\token.txt`""
+            "`"$py`" -m unittest discover -s tests -t . -v > `"$w\suite.log`" 2>&1"
+            "echo %errorlevel% > `"$w\exit.txt`""
+          ) | Set-Content -Encoding ascii "$w\run.cmd"
+          runas /trustlevel:0x20000 "cmd /c $w\run.cmd"
+          $t0 = Get-Date
+          while (-not (Test-Path "$w\exit.txt")) {
+            if (((Get-Date) - $t0).TotalMinutes -gt 140) { throw 'suite timed out' }
+            Start-Sleep 15
+          }
+          Start-Sleep 2
+          "token (Administrators must be 'Group used for deny only'):"; Get-Content "$w\token.txt"
+          Copy-Item "$w\suite.log" evidence/windows_suite.log
+          Copy-Item "$w\token.txt" evidence/windows_suite_token.txt
+          Select-String -Path "$w\suite.log" -Pattern '^(Ran |OK|FAILED|ERROR: |FAIL: )' | ForEach-Object { $_.Line }
+          $rc = [int](Get-Content "$w\exit.txt").Trim()
+          if ($rc) { throw "windows suite exit $rc" }
       - name: Elevated service self-test (disposable GTradeST-* services)
         if: matrix.target == 'new'
         id: elevated_selftest
@@ -179,6 +213,8 @@ jobs:
         working-directory: src/windows
         timeout-minutes: 45
         run: |
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue  # powershell.exe children must load 5.1 modules
+          Remove-Item Env:GTRADE_PG_BIN -ErrorAction SilentlyContinue
           python -m tests.elevated_service_selftest *>&1 | Tee-Object ../../evidence/elevated_selftest.log
           $rc = $LASTEXITCODE
           Copy-Item out/selftest/*.json ../../evidence/ -ErrorAction SilentlyContinue
@@ -313,6 +349,8 @@ jobs:
   rehearsal:
     name: installer upgrade rehearsal (real services)
     needs: build
+    # Runs when both installers were uploaded, even if a verification step of the build job failed.
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
@@ -334,6 +372,7 @@ jobs:
           path: ${{ runner.temp }}/new
       - name: Rehearsal phases
         run: |
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue  # installer + probes run Windows PowerShell 5.1
           $base = Get-ChildItem "$env:RUNNER_TEMP/baseline" -Recurse -Filter 'G-OPTICALS-Setup-*.exe' | Select-Object -First 1
           $new = Get-ChildItem "$env:RUNNER_TEMP/new" -Recurse -Filter 'G-OPTICALS-Setup-*.exe' | Select-Object -First 1
           "baseline: $($base.Name) $((Get-FileHash $base.FullName).Hash)"
