@@ -39,7 +39,7 @@ import { purchaseGroupTotals } from '../utils/purchaseGroups.js';
 import {
   ORDER_PLACED_NOTICE, ORDER_PLACED_STATUS, SALES_RECEIPT_TITLES, isDeliveredDoc, salesDocKind,
 } from '../utils/salesReceipt.js';
-import { prescriptionFromDoc, wantsPrescriptionBox } from './prescriptionBox.js';
+import { prescriptionFromDoc, wantsPrescriptionBox, HIDE_PRESCRIPTION_FLAG, DETAILED_RX_TYPES } from './prescriptionBox.js';
 
 // Bill Designer document types that print a retail sales receipt (New Sale / Orders). The lab
 // job slip (ORDER_BILL), wholesale bills and returns keep their own titles.
@@ -810,7 +810,11 @@ export function toBillModel(rawDoc, documentType = 'SALES_INVOICE', ctx = {}) {
   // A caller may pass an explicit title override (e.g. "PROFORMA INVOICE").
   if (rawDoc && rawDoc.__title) model.document.title = rawDoc.__title;
   // Sales Orders / Invoices print the Prescription box (blank cells when no Rx is on record).
-  if (!fromExam) model.prescription = wantsPrescriptionBox(type, rawDoc || {}) ? prescriptionFromDoc(rawDoc || {}) : null;
+  // The print dialog's "Show Prescription: OFF" (HIDE_PRESCRIPTION_FLAG) drops it for that print only.
+  if (!fromExam) {
+    const hidden = !!(rawDoc && rawDoc[HIDE_PRESCRIPTION_FLAG]) && !DETAILED_RX_TYPES.includes(type);
+    model.prescription = !hidden && wantsPrescriptionBox(type, rawDoc || {}) ? prescriptionFromDoc(rawDoc || {}) : null;
+  }
   model.isSample = false;
   return model;
 }

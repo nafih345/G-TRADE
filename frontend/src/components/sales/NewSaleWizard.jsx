@@ -81,6 +81,7 @@ import { ShortcutHelpDialog, Kbd } from '../../pages/wholesale/WholesaleDialogs'
 import { NEW_SALE_SHORTCUTS, useNewSaleShortcuts } from './newSaleShortcuts';
 import { formatCurrency, currencyPrefix, getCurrencySymbol, effectiveTaxPercent } from '../../utils/localeFormat.js';
 import { computeBill, lineAmounts, serviceTaxConfig, serviceTaxLabel, TAX_INCLUSIVE } from '../../utils/billMath.js';
+import { BULK_DISTRIBUTE, BULK_PER_LINE, planBulkDiscount, splitLineDiscount } from '../../utils/bulkDiscount.js';
 import { useTaxSettings } from '../../context/SettingsContext';
 import { taxRateChoices, taxRateList } from '../../utils/taxRates';
 import { prescriptionPayload, gridFromPrescription, extrasFromPrescription } from '../../billing/prescriptionBox';
@@ -200,7 +201,13 @@ const StockBadge = ({ stock, lens = false }) => {
 // amount off. `discMode` picks which, `discValue` holds whatever the user typed in that mode —
 // and BOTH `disc` (₹) and `discPercent` are always derived from it, so every downstream reader
 // (totals, bill preview, print, save payload) keeps working off the same two fields as before.
-const resolveDiscount = (src, gross) => {
+//
+// `bulkDisc` (₹) is the line's share of "Apply Discount to All Products" (utils/bulkDiscount.js).
+// It is kept apart from the typed discount so editing one doesn't disturb the other, and so a
+// re-apply replaces it instead of stacking. `disc` = own + bulk (bulk capped at what own leaves)
+// — the one line discount every reader (totals, print, save, below-cost check) already uses.
+// `ownDisc` / `discPercent` describe the typed part only.
+const resolveOwnDiscount = (src, gross) => {
   const mode = src.discMode === 'AMT' ? 'AMT' : 'PCT';
   // Rows created before this field existed carry only discPercent — fall back to it.
   const rawValue = src.discValue ?? (mode === 'AMT' ? src.disc : src.discPercent);
@@ -214,6 +221,18 @@ const resolveDiscount = (src, gross) => {
   const pct = Math.min(value, 100);
   return { discMode: mode, discValue: pct, disc: (gross * pct) / 100, discPercent: pct };
 };
+const resolveDiscount = (src, gross) => {
+  const own = resolveOwnDiscount(src, gross);
+  const split = splitLineDiscount({ gross, own: own.disc, bulk: src.bulkDisc });
+  return { ...own, ownDisc: split.own, bulkApplied: split.bulk, disc: split.total };
+};
+// The discount a line has room for (gross), and whether its typed ₹ discount is over it.
+const ownDiscountOverGross = (row) => row.discMode === 'AMT'
+  && (parseFloat(row.discValue) || 0) > (parseInt(row.qty) || 0) * (parseFloat(row.price) || 0) + 0.005;
+// Bulk discounts go on product lines with a price; services (eye test fee, repairs) and
+// zero-price lines keep only what is typed on them.
+const isBulkEligibleRow = (row) => !((row.itemType === 'SERVICE') || row.category === 'SERVICE')
+  && (parseInt(row.qty) || 0) * (parseFloat(row.price) || 0) > 0;
 
 // gross / disc / tax / total for a billing row from its qty, price, discount and tax % — the same
 // arithmetic handleAddItem and the grid's live edits use.
@@ -998,7 +1017,13 @@ export default function NewSaleWizard({
 
   const [couponCode, setCouponCode] = useState('');
   const [couponDisc, setCouponDisc] = useState(0);
-  const [overallDisc, setOverallDisc] = useState(0);
+  // Bill-level discount restored when an older bill with one is edited (no input on screen).
+  const [overallDisc, setOverallDisc] = useState('');
+  // "Apply Discount to All Products": the method + amount being typed, and the last operation
+  // applied ({method, amount, lines}) — rows carry the result in bulkDisc (see resolveDiscount).
+  const [bulkMethod, setBulkMethod] = useState(BULK_PER_LINE);
+  const [bulkAmount, setBulkAmount] = useState('');
+  const [bulkApplied, setBulkApplied] = useState(null);
   // Settings → Pricing Rules & Offers: the floors / running offer of this bill's products
   // ({productId: info}, while the below-cost lock or Offers & Clearance is on) and the manager-approval dialog ({lines, resolve} while open).
   const [priceFloors, setPriceFloors] = useState({ settings: null, floors: {}, canOverride: false });
@@ -1878,8 +1903,41 @@ export default function NewSaleWizard({
     setItemsList(prev => prev.map(item => {
       if (item.id !== id) return item;
       const next = { ...item, [field]: value };
-      return ['qty', 'price', 'discMode', 'discValue', 'taxPercent'].includes(field) ? recalcLine(next) : next;
+      return ['qty', 'price', 'discMode', 'discValue', 'taxPercent', 'bulkDisc'].includes(field) ? recalcLine(next) : next;
     }));
+  };
+
+  // "Apply Discount to All Products". Applying always REPLACES the previous bulk discount on every
+  // line (never adds to it), so pressing Apply twice can't double it. Each line's own typed
+  // discount is left alone; the bulk share is worked out on what that leaves (utils/bulkDiscount.js).
+  const applyBulkDiscount = () => {
+    const amount = parseFloat(bulkAmount);
+    const lines = itemsList.map(r => {
+      const gross = (parseInt(r.qty) || 0) * (parseFloat(r.price) || 0);
+      return { gross, own: resolveOwnDiscount(r, gross).disc, eligible: isBulkEligibleRow(r) };
+    });
+    const plan = planBulkDiscount(lines, { method: bulkMethod, amount });
+    if (plan.error) {
+      notify({
+        amount: 'Enter a discount amount above zero.',
+        no_lines: 'No product line to discount — services and zero-price lines take no bulk discount.',
+        exceeds: `Total discount ${formatCurrency(amount)} is more than the products' remaining amount ${formatCurrency(plan.room)}.`,
+      }[plan.error], 'warning');
+      return;
+    }
+    const shareById = Object.fromEntries(itemsList.map((r, i) => [r.id, plan.shares[i] || 0]));
+    const replacing = !!bulkApplied || itemsList.some(r => (parseFloat(r.bulkDisc) || 0) > 0);
+    setItemsList(prev => prev.map(r => recalcLine({ ...r, bulkDisc: shareById[r.id] || 0 })));
+    setBulkApplied({ method: bulkMethod, amount, lineIds: itemsList.filter((r, i) => plan.shares[i] > 0).map(r => r.id), total: plan.total });
+    const how = bulkMethod === BULK_DISTRIBUTE
+      ? `${formatCurrency(plan.total)} spread over ${plan.eligibleCount} product line(s)`
+      : `${formatCurrency(amount)} on each of ${plan.eligibleCount} product line(s) — ${formatCurrency(plan.total)} in all`;
+    notify(`${replacing ? 'Bulk discount replaced: ' : 'Bulk discount applied: '}${how}.`
+      + (plan.cappedCount ? ` ${plan.cappedCount} line(s) had less left than that and got their full remaining amount.` : ''), 'success');
+  };
+  const clearBulkDiscount = () => {
+    setItemsList(prev => prev.map(r => ((parseFloat(r.bulkDisc) || 0) > 0 ? recalcLine({ ...r, bulkDisc: 0 }) : r)));
+    setBulkApplied(null);
   };
 
   // Settings → Pricing Rules & Offers: sell a line under its running offer — the offer price, and
@@ -1926,6 +1984,10 @@ export default function NewSaleWizard({
   // Power text into serviceDescription.
   const coerceItemRow = (id) => {
     if (!id) return;
+    const target = itemsList.find(r => r.id === id);
+    if (target && ownDiscountOverGross(target)) {
+      notify(`Discount on "${target.item}" can't be more than the line amount ${formatCurrency((parseInt(target.qty) || 0) * (parseFloat(target.price) || 0))} — reduced to that.`, 'warning');
+    }
     setItemsList(prev => prev.map(item => {
       if (item.id !== id) return item;
       const isSvc = (item.itemType === 'SERVICE') || item.category === 'SERVICE';
@@ -1933,7 +1995,10 @@ export default function NewSaleWizard({
       const qty = parseInt(item.qty) || 0;
       const price = parseFloat(item.price) || 0;
       const taxPercent = effectiveTaxPercent(item.taxPercent);
-      const { discMode, discValue, disc: rawDisc, discPercent } = resolveDiscount(item, qty * price);
+      // A ₹ discount over the line amount is cut back to it when the cell is left (negative
+      // amounts are already dropped by resolveDiscount).
+      const capped = ownDiscountOverGross(item) ? { ...item, discValue: round2(qty * price) } : item;
+      const { discMode, discValue, disc: rawDisc, discPercent } = resolveDiscount(capped, qty * price);
       const { gross, discount: disc, tax, total } = priceLine(item, qty, price, rawDisc, taxPercent);
       return {
         ...item,
@@ -2086,7 +2151,10 @@ export default function NewSaleWizard({
     setItemsList([]);
     setCouponCode('');
     setCouponDisc(0);
-    setOverallDisc(0);
+    setOverallDisc('');
+    setBulkMethod(BULK_PER_LINE);
+    setBulkAmount('');
+    setBulkApplied(null);
     setOutRx('');
     setMultiPay({ ...EMPTY_MULTI_PAY });
     setPayBanks({ ...EMPTY_PAY_BANKS });
@@ -2189,17 +2257,22 @@ export default function NewSaleWizard({
     // this wizard saved subtotal = gross − disc + tax, POS Billing the pre-tax gross (its discount
     // is bill-level) — so there "subtotal == gross" means no line discount.
     const savedDisc = it.discount_amount === null || it.discount_amount === undefined ? null : parseFloat(it.discount_amount);
+    // discount_amount holds the whole line discount; bulk_discount_share (NULL on older lines) is
+    // the part "Apply Discount to All Products" put there, so it comes back as the row's bulkDisc.
+    const savedBulk = Math.max(0, parseFloat(it.bulk_discount_share) || 0);
     let discSrc = {
       discMode: 'AMT',
-      discValue: savedDisc !== null && Number.isFinite(savedDisc) ? savedDisc
+      discValue: savedDisc !== null && Number.isFinite(savedDisc) ? Math.max(0, round2(savedDisc - savedBulk))
         : (Math.abs(storedTotal - gross) < 0.01 ? 0 : Math.max(0, round2(gross + storedTax - storedTotal))),
+      bulkDisc: savedDisc !== null && Number.isFinite(savedDisc) ? Math.min(savedBulk, savedDisc) : 0,
     };
     // The local copy knows the exact % / ₹ the user typed — use it while the line is unchanged.
     if (li && li.discMode && (parseInt(li.qty) || 0) === qty && (parseFloat(li.price) || 0) === price) {
-      discSrc = { discMode: li.discMode, discValue: li.discValue, disc: li.disc, discPercent: li.discPercent };
+      discSrc = { discMode: li.discMode, discValue: li.discValue, disc: li.disc, discPercent: li.discPercent, bulkDisc: discSrc.bulkDisc };
     }
     const taxInclusive = Boolean(it.tax_inclusive);
     const { discMode, discValue, disc: rawDisc, discPercent } = resolveDiscount(discSrc, gross);
+    const bulkDisc = discSrc.bulkDisc || 0;
     const { discount: disc, tax, total: lineTotal } = priceLine({ taxInclusive }, qty, price, rawDisc, taxPercent);
 
     const product = it.product ? products.find(p => String(p.id) === String(it.product)) : null;
@@ -2234,7 +2307,7 @@ export default function NewSaleWizard({
       group: li?.group || (isService ? 'SERVICE' : 'GENERIC'),
       power: li?.power || it.power || (isService ? (it.service_details?.problem_description || '') : ''),
       serviceDescription: isService ? (li?.serviceDescription || '') : undefined,
-      qty, price, disc, gross, discMode, discValue, discPercent, tax, taxPercent, taxInclusive,
+      qty, price, disc, gross, discMode, discValue, discPercent, bulkDisc, tax, taxPercent, taxInclusive,
       total: lineTotal,
       pricingOfferId: it.pricing_offer || null,
       regularPrice: it.pricing_offer && product ? parseFloat(product.price || product.sellingPrice || 0) || undefined : undefined,
@@ -2293,6 +2366,10 @@ export default function NewSaleWizard({
       ? (backend.items || []).map((it, idx) => buildEditLine(it, takeLocalLine(it.description), idx))
       : localItems.map((li, idx) => ({ ...li, id: `ITEM-${Date.now()}-${idx}` }));
     setItemsList(lines);
+    // A saved bulk discount comes back on the lines (bulkDisc); the panel starts empty and
+    // "Clear" still removes it. Re-applying replaces it.
+    setBulkAmount('');
+    setBulkApplied(null);
 
     // The coupon / overall bill discount: saved on the bill since 2026-12-16 (bill_discount); on an
     // older bill it's whatever separates the lines' total from the saved net amount.
@@ -2300,8 +2377,11 @@ export default function NewSaleWizard({
       ? parseFloat(backend.bill_discount) : null;
     const net = backend ? (parseFloat(backend.net_amount) || 0) : (parseFloat(local?.netTotal ?? local?.total) || 0);
     const linesNet = lines.reduce((s, l) => s + (parseFloat(l.gross) || 0) - (parseFloat(l.disc) || 0) + (parseFloat(l.tax) || 0), 0);
-    setOverallDisc(savedBillDisc !== null && Number.isFinite(savedBillDisc)
-      ? savedBillDisc : Math.max(0, round2(linesNet - net)));
+    // (The coupon box starts empty on edit, so the whole saved bill discount comes back here and
+    // is re-sent once, never added on top.)
+    const restoredBillDisc = savedBillDisc !== null && Number.isFinite(savedBillDisc)
+      ? savedBillDisc : Math.max(0, round2(linesNet - net));
+    setOverallDisc(restoredBillDisc > 0 ? restoredBillDisc.toFixed(2) : '');
 
     // Payment — the per-mode split saved against the bill (its billing receipts) when the
     // database has one, else this device's copy. Whatever was paid beyond that split (an old bill's
@@ -2647,13 +2727,18 @@ export default function NewSaleWizard({
   // charged on the discounted amount, and Discount = line discounts + that bill discount — the same
   // figures the server stores and books (Discount Allowed in the journal).
   const totalQty = itemsList.reduce((sum, item) => sum + (parseInt(item.qty) || 0), 0);
-  const billCalc = computeBill(itemsList.map(item => ({
+  const billLines = itemsList.map(item => ({
     qty: parseInt(item.qty) || 0,
     price: parseFloat(item.price) || 0,
     discount: parseFloat(item.disc) || 0,
     rate: parseFloat(item.taxPercent) || 0,
     inclusive: Boolean(item.taxInclusive),
-  })), (parseFloat(couponDisc) || 0) + (parseFloat(overallDisc) || 0));
+  }));
+  // Coupon + any bill discount restored on edit; computeBill caps it at what the lines leave after
+  // their own (product / bulk) discounts, so nothing is discounted twice.
+  const couponAmount = Math.max(0, parseFloat(couponDisc) || 0);
+  const invoiceDiscAmount = Math.max(0, parseFloat(overallDisc) || 0);
+  const billCalc = computeBill(billLines, couponAmount + invoiceDiscAmount);
   const grossTotal = billCalc.totals.gross;
   const itemDiscounts = billCalc.totals.lineDiscount;
   const billDiscount = billCalc.totals.billDiscount;
@@ -2661,6 +2746,20 @@ export default function NewSaleWizard({
   const netTotal = billCalc.totals.net;
 
   const totalDiscount = billCalc.totals.discount;
+  // Each line's discount split into what was typed on it and what "Apply Discount to All
+  // Products" put there — two parts of the one line discount above, so the summary rows add up to
+  // Gross Discount without counting the bulk part twice. bulk_discount on the save payload too.
+  const lineDiscParts = itemsList.map((item, idx) => {
+    const gross = billCalc.lines[idx]?.gross || 0;
+    const own = resolveOwnDiscount(item, gross).disc;
+    return splitLineDiscount({ gross, own, bulk: item.bulkDisc });
+  });
+  const bulkDiscountTotal = round2(lineDiscParts.reduce((s, p) => s + p.bulk, 0));
+  const productDiscountTotal = round2(itemDiscounts - bulkDiscountTotal);
+  const bulkEligibleCount = itemsList.filter(isBulkEligibleRow).length;
+  // Product lines added (or emptied) since the last Apply — they don't have the bulk discount yet.
+  const bulkMissingCount = bulkApplied
+    ? itemsList.filter(r => isBulkEligibleRow(r) && !((parseFloat(r.bulkDisc) || 0) > 0)).length : 0;
 
   // Lines priced under their cost / minimum margin / offer price. The server makes the same check
   // and refuses the save without a manager's approval; this only flags them as they are typed.
@@ -2677,8 +2776,8 @@ export default function NewSaleWizard({
       .catch(() => { /* the server still checks on save */ });
   }, [productIdsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const priceViolations = useMemo(
-    () => findPriceViolations(itemsList, priceFloors.floors, (parseFloat(couponDisc) || 0) + (parseFloat(overallDisc) || 0)),
-    [itemsList, priceFloors.floors, couponDisc, overallDisc]
+    () => findPriceViolations(itemsList, priceFloors.floors, couponAmount + invoiceDiscAmount),
+    [itemsList, priceFloors.floors, couponAmount, invoiceDiscAmount]
   );
   const violationRows = itemsList.filter(r => priceViolations[r.id]);
   const requestPriceApproval = (lines) => new Promise(resolve => setPriceApproval({ lines, resolve }));
@@ -2947,6 +3046,9 @@ export default function NewSaleWizard({
             unit_price: i.price,
             // The line's own discount — the server's below-cost check prices the line net of it.
             discount: i.disc || 0,
+            // The part of `discount` that came from "Apply Discount to All Products" (kept so
+            // the bill reopens with the same split; the money is all in `discount`).
+            bulk_discount: lineDiscParts[idx]?.bulk || 0,
             bill_discount_share: billCalc.lines[idx]?.billShare || 0,
             tax_inclusive: Boolean(i.taxInclusive),
             // Sold under a running offer (offer tag scanned / offer price applied): takes from
@@ -4482,7 +4584,7 @@ export default function NewSaleWizard({
                     </TableRow>
                   )}
 
-                  {itemsList.map((row) => {
+                  {itemsList.map((row, rowIdx) => {
                       const isSvcRow = (row.itemType === 'SERVICE') || row.category === 'SERVICE';
                       const set = (field) => (val) => updateItemField(row.id, field, val);
                       const tidy = () => coerceItemRow(row.id);
@@ -4593,11 +4695,31 @@ export default function NewSaleWizard({
                             <DiscModeToggle mode={row.discMode} onChange={set('discMode')} />
                             {cellInput('discValue', { type: 'number', width: 46, align: 'right' })}
                           </Box>
-                          <Box component="span" sx={{ fontSize: '0.62rem', color: 'text.secondary', display: 'block' }}>
-                            {row.discMode === 'AMT'
-                              ? `${(row.discPercent || 0).toFixed(2)}%`
-                              : `${formatCurrency(row.disc || 0)}`}
-                          </Box>
+                          {(() => {
+                            const parts = lineDiscParts[rowIdx] || { own: 0, bulk: 0, total: 0 };
+                            const over = ownDiscountOverGross(row);
+                            return (<>
+                              <Box component="span" data-own-disc={row.id} sx={{ fontSize: '0.62rem', color: over ? '#dc2626' : 'text.secondary', fontWeight: over ? 900 : 400, display: 'block' }}>
+                                {over
+                                  ? `Max ${formatCurrency(row.gross || 0)}`
+                                  : row.discMode === 'AMT'
+                                    ? `${(row.discPercent || 0).toFixed(2)}%`
+                                    : `${formatCurrency(parts.own)}`}
+                              </Box>
+                              {parts.bulk > 0 && (
+                                <Tooltip title="From “Apply Discount to All Products”. Click × to take it off this line only.">
+                                  <Chip size="small" data-bulk-disc={row.id} label={`+${formatCurrency(parts.bulk)} bulk`}
+                                    onDelete={() => set('bulkDisc')(0)}
+                                    sx={{ height: 16, mt: 0.25, fontSize: '0.58rem', fontWeight: 800, bgcolor: '#fef3c7', color: '#92400e', '& .MuiChip-deleteIcon': { fontSize: 12, color: '#92400e' } }} />
+                                </Tooltip>
+                              )}
+                              {parts.bulk > 0 && (
+                                <Box component="span" data-final-disc={row.id} sx={{ fontSize: '0.62rem', fontWeight: 900, color: 'error.main', display: 'block' }}>
+                                  = {formatCurrency(parts.total)}
+                                </Box>
+                              )}
+                            </>);
+                          })()}
                         </TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.8rem' }}>{formatCurrency(row.gross || 0)}</TableCell>
                         {isTaxEnabled && (
@@ -4625,6 +4747,53 @@ export default function NewSaleWizard({
                 </TableBody>
               </Table>
             </TableContainer>
+            {/* Apply Discount to All Products — one entry, written into every eligible product
+                line's discount (each line stays editable). Apply again = replace, never add. */}
+            {itemsList.length > 0 && (
+              <Box data-bulk-discount-panel sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, px: 1.5, py: 1, borderTop: '1px solid #e2e8f0', bgcolor: '#fffbeb' }}>
+                <Typography variant="caption" fontWeight={900} sx={{ color: '#92400e', mr: 0.5 }}>
+                  Apply Discount to All Products
+                </Typography>
+                <ToggleButtonGroup size="small" exclusive value={bulkMethod}
+                  onChange={(_, v) => { if (v) setBulkMethod(v); }}
+                  sx={{ '& .MuiToggleButton-root': { py: 0.25, px: 1, fontSize: '0.68rem', fontWeight: 800, textTransform: 'none' } }}>
+                  <ToggleButton value={BULK_PER_LINE} data-bulk-method="per-line">
+                    <Tooltip title={`The amount comes off EACH product line (10 lines × ${formatCurrency(100)} = ${formatCurrency(1000)} off).`}><span>Same per product</span></Tooltip>
+                  </ToggleButton>
+                  <ToggleButton value={BULK_DISTRIBUTE} data-bulk-method="distribute">
+                    <Tooltip title={`The amount is ONE total, shared over the product lines in proportion to their amounts (${formatCurrency(1000)} in all).`}><span>Split one total</span></Tooltip>
+                  </ToggleButton>
+                </ToggleButtonGroup>
+                <TextField size="small" placeholder="0.00" value={bulkAmount}
+                  label={bulkMethod === BULK_DISTRIBUTE ? 'Total discount' : 'Discount per product'}
+                  onChange={(e) => setBulkAmount(cleanAmountInput(e.target.value))}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyBulkDiscount(); } }}
+                  InputProps={{ startAdornment: <InputAdornment position="start">{getCurrencySymbol()}</InputAdornment> }}
+                  inputProps={{ inputMode: 'decimal', 'data-ns-field': 'bulk-discount', 'aria-label': 'Bulk discount amount', style: { width: 80, fontWeight: 800, padding: '4px 6px', fontSize: '0.8rem' } }}
+                  sx={{ bgcolor: '#fff' }}
+                />
+                <Button size="small" variant="contained" color="warning" data-bulk-apply
+                  disabled={!bulkEligibleCount || !(parseFloat(bulkAmount) > 0)}
+                  onClick={applyBulkDiscount} sx={{ fontWeight: 800, textTransform: 'none' }}>
+                  {bulkApplied || bulkDiscountTotal > 0 ? 'Re-apply (replaces)' : 'Apply'}
+                </Button>
+                <Button size="small" variant="outlined" color="inherit" data-bulk-clear
+                  disabled={!(bulkDiscountTotal > 0) && !bulkApplied}
+                  onClick={clearBulkDiscount} sx={{ fontWeight: 800, textTransform: 'none' }}>
+                  Clear
+                </Button>
+                <Typography variant="caption" data-bulk-status sx={{ color: '#92400e', fontWeight: 700 }}>
+                  {bulkDiscountTotal > 0
+                    ? `Bulk discount on bill: ${formatCurrency(bulkDiscountTotal)}${bulkApplied
+                      ? (bulkApplied.method === BULK_DISTRIBUTE
+                        ? ` (${formatCurrency(bulkApplied.amount)} split over ${bulkApplied.lineIds.length} line(s))`
+                        : ` (${formatCurrency(bulkApplied.amount)} × ${bulkApplied.lineIds.length} line(s))`)
+                      : ''}`
+                    : `${bulkEligibleCount} product line(s) eligible · services and zero-price lines are left out`}
+                  {bulkMissingCount > 0 && ` · ${bulkMissingCount} line(s) not included — Re-apply to include`}
+                </Typography>
+              </Box>
+            )}
             {violationRows.length > 0 && (
               <Alert severity="error" icon={<PriceLockIcon />} data-price-lock-banner sx={{ m: 1.5, borderRadius: 2, fontWeight: 600 }}>
                 <b>Selling price cannot be less than the cost price.</b>{' '}
@@ -4828,7 +4997,7 @@ export default function NewSaleWizard({
 
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', bgcolor: '#f8fafc', borderRadius: 2, p: 1.2 }}>
                       <Typography variant="body2" fontWeight={700} color="text.secondary">
-                        Gross {formatCurrency(editDialogRow.gross || 0)} · Disc {formatCurrency(editDialogRow.disc || 0)} ({(editDialogRow.discPercent || 0).toFixed(2)}%) · Tax {formatCurrency(editDialogRow.tax || 0)}
+                        Gross {formatCurrency(editDialogRow.gross || 0)} · Disc {formatCurrency(editDialogRow.disc || 0)} ({(editDialogRow.discPercent || 0).toFixed(2)}%{(parseFloat(editDialogRow.bulkDisc) || 0) > 0 ? ` own + ${formatCurrency(editDialogRow.disc - resolveOwnDiscount(editDialogRow, editDialogRow.gross || 0).disc)} bulk` : ''}) · Tax {formatCurrency(editDialogRow.tax || 0)}
                       </Typography>
                       <Typography variant="body2" fontWeight={900} color="primary.main">
                         Total {formatCurrency(editDialogRow.total || 0)}
@@ -4854,11 +5023,20 @@ export default function NewSaleWizard({
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Total Qty</Typography></Grid>
                     <Grid item xs={6}><Typography variant="body2" fontWeight={900} align="right">{totalQty}</Typography></Grid>
                     
-                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Item Price</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Gross Amount</Typography></Grid>
                     <Grid item xs={6}><Typography variant="body2" fontWeight={900} align="right">{billFigure(grossTotal)}</Typography></Grid>
-                    
-                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Item Discount</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right">{billFigure(itemDiscounts)}</Typography></Grid>
+
+                    {/* The three parts of Gross Discount (Box 2) — each counted once. */}
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Product Discount</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right" data-summary="product-discount">{billFigure(productDiscountTotal)}</Typography></Grid>
+
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Bulk Discount</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right" data-summary="bulk-discount">{billFigure(bulkDiscountTotal)}</Typography></Grid>
+
+                    {billDiscount > 0 && (<>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Coupon / Bill</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right" data-summary="bill-discount">{billFigure(billDiscount)}</Typography></Grid>
+                    </>)}
 
                     {isTaxEnabled && (<>
                     <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Tax ({taxLabel})</Typography></Grid>
@@ -4872,20 +5050,28 @@ export default function NewSaleWizard({
               <Grid item xs={12} sm={6} md={2.4}>
                 <Paper variant="outlined" sx={{ p: 1.2, borderRadius: 2, bgcolor: '#ffffff', borderLeft: '4px solid #2563eb' }}>
                   <Grid container spacing={0.8}>
-                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Gross</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} align="right">{billFigure(grossTotal)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Gross Total</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} align="right" data-summary="gross-total">{billFigure(grossTotal)}</Typography></Grid>
 
-                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Discount</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="error.main" align="right">−{billFigure(totalDiscount)}</Typography></Grid>
+                    {/* Product (own + bulk) discounts on the lines, then any coupon / bill discount. */}
+                    {itemDiscounts > 0 && (<>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Product Disc.</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="error.main" align="right" data-summary="line-discount">−{billFigure(itemDiscounts)}</Typography></Grid>
+                    </>)}
+
+                    {billDiscount > 0 && (<>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Coupon / Bill Disc.</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="error.main" align="right" data-summary="bill-discount-net">−{billFigure(billDiscount)}</Typography></Grid>
+                    </>)}
 
                     <Grid item xs={6}><Typography variant="caption" fontWeight={900} color="primary.main">Net Payable</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="primary.main" align="right">{billFigure(netTotal)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="primary.main" align="right" data-summary="net-payable">{billFigure(netTotal)}</Typography></Grid>
 
                     {/* Typed as a total; the pay-mode table shows how it splits (whatever Card / UPI /
                         Bank don't hold goes under Cash). */}
-                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Advance Paid</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700}>Total Paid</Typography></Grid>
                     <Grid item xs={6}>
-                      <Tooltip title="Advance received. Card / UPI / Bank amounts in the pay-mode table are kept; the rest goes under Cash." placement="top">
+                      <Tooltip title="Total paid now (advance). Card / UPI / Bank amounts in the pay-mode table are kept; the rest goes under Cash." placement="top">
                         <TextField
                           size="small" placeholder="0.00"
                           value={advanceDraft ?? (totalPaidAmount > 0 ? totalPaidAmount.toFixed(2) : '')}
@@ -4899,7 +5085,7 @@ export default function NewSaleWizard({
                     </Grid>
 
                     <Grid item xs={6}><Typography variant="caption" fontWeight={900} color="error.main">Balance Due</Typography></Grid>
-                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right">{billFigure(balanceDue)}</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right" data-summary="balance-due">{billFigure(balanceDue)}</Typography></Grid>
                   </Grid>
                 </Paper>
               </Grid>

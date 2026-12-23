@@ -456,6 +456,53 @@ test('prescription box prints on orders / invoices in both engines, blank when n
   assert.ok(!renderBillHtml(PRESET_TEMPLATES[0], toBillModel({ invoice_number: 'PE-1', items: [] }, 'PURCHASE_BILL')).includes('data-rx-box'));
 });
 
+test('Show Prescription OFF: no box in either engine, nothing else changes; sunglasses-only default', async () => {
+  const { renderBillHtml } = await import('../renderBillHtml.js');
+  const { withPrescriptionVisibility, defaultShowPrescription, HIDE_PRESCRIPTION_FLAG } = await import('../prescriptionBox.js');
+  const doc = {
+    invoice_number: 'INV-9', document_type: 'INVOICE', customer_name: 'Asha', net_amount: '1180', paid_amount: '500',
+    prescription: { re: { sph: '-1.25' }, le: { sph: '-1.00' } },
+    items: [{ name: 'Polarized Aviator', category_name: 'Sunglasses', qty: 1, price: 1000, tax_amount: 180, total: 1180 }],
+  };
+  const off = withPrescriptionVisibility(doc, false);
+  assert.equal(off[HIDE_PRESCRIPTION_FLAG], true);
+  assert.equal(doc[HIDE_PRESCRIPTION_FLAG], undefined, 'the source document is never modified');
+  assert.equal(withPrescriptionVisibility(off, true)[HIDE_PRESCRIPTION_FLAG], undefined);
+  const on = toBillModel(doc, 'SALES_INVOICE');
+  const hidden = toBillModel(off, 'SALES_INVOICE');
+  assert.ok(on.prescription && hidden.prescription === null);
+  // Same totals, customer and lines: only the box goes.
+  const same = (m) => ({ ...m, prescription: null, document: { ...m.document, printedAt: '' } });
+  assert.deepEqual(same(hidden), same(on));
+  for (const tpl of PRESET_TEMPLATES) {
+    const visual = tpl.config?.schema === 2;
+    const html = visual ? renderVisualBillHtml(tpl, hidden, opts).html : renderBillHtml(tpl, hidden);
+    assert.ok(!html.includes('data-rx-box') && !html.includes('data-band="prescription"'), `${tpl.name}: no box, no heading`);
+    if (visual) assert.equal(renderVisualBillHtml(tpl, hidden, opts).layout.rxH, 0, `${tpl.name}: no space reserved`);
+  }
+  // Detailed Rx documents (Lens Order / Order + Rx / Prescription) always keep it.
+  assert.ok(toBillModel(off, 'ORDER_RX').prescription);
+  // Defaults
+  assert.equal(defaultShowPrescription(doc), false, 'sunglasses only -> OFF');
+  assert.equal(defaultShowPrescription({ items: [{ display_name: 'RB Sunglass Frame 3025', category: 'FRAME' }, { item_type: 'SERVICE', name: 'Fitting' }] }), false, 'sunglass frame + service -> OFF');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Titan 1234', category_name: 'Frames' }] }), false, 'frame only -> OFF');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Titan 1234', category: 'Spectacle Frame' }, { name: 'Aviator', category: 'Sunglasses' }] }), false, 'frame + sunglasses, no lens -> OFF');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Titan 1234', category: 'Frames' }, { name: 'SV 1.56', category_name: 'Prescription Lenses', selling_unit: 'PAIR' }] }), true, 'mixed frame + lens -> ON');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Titan 1234', category: 'Frames', power: 'RE -1.00 / LE -1.25' }] }), true, 'frame with line power -> ON');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Lens Cleaner', category: 'Accessories' }] }), true, 'unidentified product keeps the existing box');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Frame Repair', item_type: 'PRODUCT' }] }), true, 'a product NAME saying frame is not enough');
+  // The switch is offered on a Tax Invoice only — Orders / Quotations print as before.
+  const { offersPrescriptionToggle } = await import('../prescriptionBox.js');
+  assert.equal(offersPrescriptionToggle('SALES_INVOICE', { invoice_number: 'INV-1', document_type: 'INVOICE' }), true);
+  assert.equal(offersPrescriptionToggle('SALES_INVOICE', { invoice_number: 'ORD-1', document_type: 'ORDER' }), false);
+  assert.equal(offersPrescriptionToggle('SALES_INVOICE', { invoiceNumber: 'ORD-2026-0004' }), false);
+  assert.equal(offersPrescriptionToggle('SALES_INVOICE', { documentType: 'Quotation' }), false);
+  assert.equal(offersPrescriptionToggle('SALES_INVOICE', { documentType: 'Invoice' }), true);
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Aviator', category: 'Sunglasses' }, { item_type: 'LENS', name: 'SV 1.56' }] }), true, 'mixed with a lens -> ON');
+  assert.equal(defaultShowPrescription({ items: [{ name: 'Power Sunglass', category: 'Sunglasses', power: 'RE -1.00' }] }), true, 'powered sunglass -> ON');
+  assert.equal(defaultShowPrescription({ items: [] }), true);
+});
+
 // ---------------------------------------------------------------------------
 // Optical order / prescription prints (Lens Order Confirmation, Order + Rx, Prescription)
 // ---------------------------------------------------------------------------

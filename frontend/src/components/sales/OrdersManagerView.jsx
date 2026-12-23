@@ -112,6 +112,8 @@ export default function OrdersManagerView({
   onPrintInvoice,
   onConvertDocument,
   onUpdateDocument,
+  // Payment History (Update dialog) corrected / added a payment: (row, history) => void.
+  onPaymentsChanged,
   onBulkUpdate,
   onFetchDocument,
   // Opens the document in Sales > New Sale with every field (customer, items, payment) editable.
@@ -918,9 +920,12 @@ export default function OrdersManagerView({
                             </Tooltip>
                           ) : (
                             <Tooltip title={docView === 'QUOTATION' ? 'Print Quotation' : 'Print Invoice'}>
-                              <IconButton size="small" color="inherit" onClick={() => {
+                              <IconButton size="small" color="inherit" data-print-invoice={ord.id} aria-label={docView === 'QUOTATION' ? 'Print Quotation' : 'Print Invoice'} onClick={() => {
+                                // The print dialog (preview, Show Prescription ON/OFF on a Tax
+                                // Invoice, Print / Save PDF) — the print starts from there, so a
+                                // choice made in it applies. Without a dialog, print straight away.
                                 if (onPrintInvoice) onPrintInvoice(ord);
-                                printSalesInvoiceReceipt(ord, undefined, billDocType);
+                                else printSalesInvoiceReceipt(ord, undefined, billDocType);
                               }}>
                                 <PrintIcon fontSize="small" />
                               </IconButton>
@@ -1174,6 +1179,7 @@ export default function OrdersManagerView({
           docView={docTypeOf(editTarget)}
           doc={editTarget}
           fullDoc={editFullDoc}
+          onPaymentsChanged={(history) => onPaymentsChanged?.(editTarget, history)}
           onClose={() => { setEditOpen(false); setEditTarget(null); setEditFullDoc(null); }}
           onSave={(patch) => {
             onUpdateDocument?.(editTarget, patch);

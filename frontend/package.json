@@ -55,7 +55,9 @@
     "test:spectacle-order": "node --test src/utils/__tests__/spectacleOrder.test.js",
     "test:order-prints": "node --test src/utils/__tests__/orderPrints.test.js",
     "test:bank-accounts": "node --test src/utils/__tests__/bankAccounts.test.js",
-    "test:bill-math": "node --test src/utils/__tests__/billMath.test.js"
+    "test:bill-math": "node --test src/utils/__tests__/billMath.test.js",
+    "test:bulk-discount": "node --test src/utils/__tests__/bulkDiscount.test.js",
+    "test:payment-history": "node --test src/utils/__tests__/paymentHistory.test.js"
   },
   "dependencies": {
     "@emotion/react": "^11.11.4",
