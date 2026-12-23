@@ -392,13 +392,18 @@ class BackupUpdateE2E(unittest.TestCase):
         self.evidence['retention'] = {'fake_scheduled': 40, 'deleted': len(deleted), 'kept_scheduled': len(left)}
 
     def test_09_scheduler_due_logic(self):
-        from gtrade_server import _db_backup_due
+        # The old in-server scheduler (_db_backup_due) was replaced in b55974f8 by gtrade_ctl.daily_backup;
+        # the same four cases against its pure decide() (this test never ran from 1.0.1 to 2026-12-23,
+        # because the E2E class looked for app/1.0.0 in the stage).
+        from gtrade_ctl import daily_backup as d
         tz = dt.datetime.now().astimezone().tzinfo
-        at = lambda h, m=0, d=12: dt.datetime(2026, 11, d, h, m, tzinfo=tz)  # noqa: E731
-        self.assertFalse(_db_backup_due(at(20), at(21, 31, 11).isoformat(), '21:30'))
-        self.assertTrue(_db_backup_due(at(21, 31), at(21, 31, 11).isoformat(), '21:30'))
-        self.assertTrue(_db_backup_due(at(9), at(10, 0, 10).isoformat(), '21:30'))  # catch-up after downtime
-        self.assertTrue(_db_backup_due(at(9), None, '21:30'))
+        at = lambda h, m=0, day=12: dt.datetime(2026, 11, day, h, m, tzinfo=tz)  # noqa: E731
+        cfg = dict(d.DEFAULTS, time='21:30', enabled_at=at(8, 0, 1).isoformat())
+        due = lambda now, done: d.decide(cfg, {'slot_done': done}, now, today_file_exists=False)[0]  # noqa: E731
+        self.assertIsNone(due(at(20), '2026-11-11'))                       # before today's slot, yesterday's done
+        self.assertEqual(due(at(21, 31), '2026-11-11'), 'scheduled')       # slot passed today, not done
+        self.assertEqual(due(at(9), '2026-11-10'), 'missed')               # catch-up after downtime
+        self.assertEqual(due(at(23), None), 'missed')                      # never done, well after the slot
 
     def test_99_uninstall_keeps_data_unless_confirmed(self):
         self.stack.stop_web()

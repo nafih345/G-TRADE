@@ -489,7 +489,8 @@ class EngineTests(TempRoots):
         self.assertEqual(s['today_file']['name'], 'G-OPTICALS-DAILY-BACKUP-2026-12-11.gbackup')
         self.assertIsNone(s['pending'])
         self.assertFalse(s['attention'])
-        self.assertTrue(s['next_run_at'].startswith('2026-12-12T14:00'))
+        # Rendered in the machine's own zone (a CI runner is UTC); compare the instant, not the text.
+        self.assertEqual(dt.datetime.fromisoformat(s['next_run_at']), at(2026, 12, 12, 14, 0))
         json.dumps(s)  # serialisable for the API
 
 

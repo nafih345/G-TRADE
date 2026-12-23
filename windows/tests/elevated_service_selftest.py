@@ -373,9 +373,11 @@ class SelfTest:
         pg.wait_ready(60)
         got = pg.psql('SELECT 1', user='postgres', password=pw)
         self.check('db: real SQL answered under the virtual account', got.strip() == '1', got)
-        owner = sh(['powershell', '-NoProfile', '-Command', f"(Get-Acl -LiteralPath '{lay.pg_data / 'postmaster.pid'}').Sddl"],
-                   check=False).stdout
-        self.check('db: postmaster.pid created by the service SID', f'O:{services.service_sid(sid)}' in owner, owner[:120])
+        got_owner = sh(['powershell', '-NoProfile', '-Command', f"(Get-Acl -LiteralPath '{lay.pg_data / 'postmaster.pid'}').Sddl"],
+                       check=False)
+        owner = got_owner.stdout
+        self.check('db: postmaster.pid created by the service SID', f'O:{services.service_sid(sid)}' in owner,
+                   owner[:120] or f'(no SDDL; exit {got_owner.returncode}) {got_owner.stderr.strip()[-400:]}')
         # Graceful stop. SCM 'STOPPED' alone proves nothing: pg_ctl runservice reports it even when the
         # postmaster did not exit within its 60 s wait. pg.shutdown_report waits for THIS cluster's
         # processes (postmaster + children incl. the syslogger) to exit, then requires pg_control
