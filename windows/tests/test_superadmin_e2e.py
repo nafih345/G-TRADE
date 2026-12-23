@@ -27,7 +27,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from tests.stack import STAGE, Stack
+from tests.stack import STAGE, STAGE_VERSION, Stack
 
 EVIDENCE = Path(__file__).resolve().parents[1] / 'out' / 'evidence'
 OWNER, OWNER_PW = 'owner', 'Own-' + uuid.uuid4().hex[:12] + '!9'
@@ -52,7 +52,7 @@ class LocalSuperAdminE2E(unittest.TestCase):
         env['GTRADE_CLIENT_DIR'] = str(cls.tmp / 'client')
         proc = subprocess.run([str(cls.stack.python), '-m', 'gtrade_ctl', '--install-root', str(STAGE),
                                '--data-root', str(cls.stack.data_root), 'install', '--mode', 'standalone',
-                               '--version', '1.0.0', '--https-port', str(PORTS['https_port']),
+                               '--version', STAGE_VERSION, '--https-port', str(PORTS['https_port']),
                                '--app-port', str(PORTS['app_port']), '--db-port', str(PORTS['db_port']),
                                '--answers', str(answers), '--no-services', '--no-firewall', '--no-acl'],
                               env=env, capture_output=True, text=True, timeout=1800, encoding='utf-8', errors='replace')

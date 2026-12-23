@@ -44,7 +44,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from tests.stack import STAGE, Stack
+from tests.stack import STAGE, STAGE_VERSION, Stack
 
 WIN = Path(__file__).resolve().parents[1]
 ROOT = WIN.parent
@@ -185,12 +185,12 @@ class LicenceActivationE2E(unittest.TestCase):
         # Local mode: a copy of the staged app without the release marker (dev keys are refused in a
         # release build). Production mode: the staged app exactly as shipped.
         if PROD:
-            cls.dev_app = STAGE / 'app' / '1.0.0'
+            cls.dev_app = STAGE / 'app' / STAGE_VERSION
             if not (cls.dev_app / 'RELEASE').is_file():
                 raise RuntimeError('production mode needs the release-marked staged app')
         else:
-            cls.dev_app = cls.tmp / 'app-dev' / '1.0.0'
-            shutil.copytree(STAGE / 'app' / '1.0.0', cls.dev_app)
+            cls.dev_app = cls.tmp / 'app-dev' / STAGE_VERSION
+            shutil.copytree(STAGE / 'app' / STAGE_VERSION, cls.dev_app)
             (cls.dev_app / 'RELEASE').unlink(missing_ok=True)
         cls.stack = LicenceStack(cls.tmp / 'data', **PORTS)
         answers = cls.tmp / 'answers.json'
@@ -201,7 +201,7 @@ class LicenceActivationE2E(unittest.TestCase):
         env['GTRADE_CLIENT_DIR'] = str(cls.tmp / 'client')
         proc = subprocess.run([str(cls.stack.python), '-m', 'gtrade_ctl', '--install-root', str(STAGE),
                                '--data-root', str(cls.stack.data_root), 'install', '--mode', 'standalone',
-                               '--version', '1.0.0', '--https-port', str(PORTS['https_port']),
+                               '--version', STAGE_VERSION, '--https-port', str(PORTS['https_port']),
                                '--app-port', str(PORTS['app_port']), '--db-port', str(PORTS['db_port']),
                                '--answers', str(answers), '--no-services', '--no-firewall', '--no-acl'],
                               env=env, capture_output=True, text=True, timeout=1800, encoding='utf-8', errors='replace')

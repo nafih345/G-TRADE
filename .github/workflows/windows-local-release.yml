@@ -1,0 +1,356 @@
+# G OPTICALS Windows Local edition: clean-machine installer build + full verification.
+#
+# Why: the release PC has too little free memory for vite + electron-builder (needs ~2.6 GB free
+# commit). This builds the SAME release on a fresh GitHub Windows VM, proves the runtime is
+# byte-identical to the installed 1.0.5 (windows/tooling/runtime_reference_1.0.5.json), runs every
+# suite, and rehearses a real silent install -> upgrade -> backup/restore -> restart -> uninstall
+# with real Windows services on a disposable VM. Customer data never comes here: the rehearsal on a
+# copy of the live backup stays on the release PC.
+#
+# Trigger: push a tag local-build-* (or run manually). No secrets are used: the installer is unsigned
+# like every 1.0.x build and carries only the PUBLIC licence key already in the repository.
+# The repository is public: artifacts are kept 1 day and deleted after download.
+name: Windows Local release (1.0.x)
+
+on:
+  push:
+    tags: ['local-build-*']
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: 'Commit of the previous release to rehearse the upgrade from'
+        default: 'b55974f8'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-local-release
+  cancel-in-progress: false
+
+env:
+  BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'b55974f8' }}
+  PG_VERSION: '17.10'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+  OPENBLAS_NUM_THREADS: '1'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: windows-2025
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [new, baseline]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout CI tooling (this commit)
+        uses: actions/checkout@v4
+        with:
+          path: ci
+      - name: Checkout source to build
+        uses: actions/checkout@v4
+        with:
+          path: src
+          ref: ${{ matrix.target == 'new' && github.sha || env.BASELINE_REF }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Machine resources
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          "RAM total MB: $([int]($os.TotalVisibleMemorySize/1024))  free MB: $([int]($os.FreePhysicalMemory/1024))  free commit MB: $([int]($os.FreeVirtualMemory/1024))"
+          "CPU: $((Get-CimInstance Win32_Processor).Name)  logical: $([Environment]::ProcessorCount)"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[int]($_.Free/1GB)}}
+          "source commit: $(git -C src rev-parse HEAD)"
+          [Environment]::OSVersion.VersionString
+      - name: Python packages (exact runtime lock, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes --no-deps -r src/backend/requirements-local.lock
+      - name: PostgreSQL ${{ env.PG_VERSION }} binaries (must equal the installed runtime)
+        run: |
+          $ref = (Get-Content ci/windows/tooling/runtime_reference_1.0.5.json -Raw | ConvertFrom-Json).files.'runtime/pgsql/bin/postgres.exe'
+          $ok = $false
+          foreach ($b in 2, 1, 3) {
+            $u = "https://get.enterprisedb.com/postgresql/postgresql-$env:PG_VERSION-$b-windows-x64-binaries.zip"
+            try { Invoke-WebRequest $u -OutFile "$env:RUNNER_TEMP\pg.zip" -UseBasicParsing -ErrorAction Stop } catch { "not available: $u"; continue }
+            Remove-Item C:\pg -Recurse -Force -ErrorAction SilentlyContinue
+            & "C:\Program Files\7-Zip\7z.exe" x "$env:RUNNER_TEMP\pg.zip" -oC:\pg -y | Out-Null
+            $h = (Get-FileHash C:\pg\pgsql\bin\postgres.exe -Algorithm SHA256).Hash.ToLower()
+            if ($h -eq $ref) { "EDB build $env:PG_VERSION-$b matches the installed runtime"; $ok = $true; break }
+            "EDB build $env:PG_VERSION-$b postgres.exe $h differs from the reference $ref"
+          }
+          if (-not $ok) { throw 'no EDB binaries zip reproduces the installed PostgreSQL runtime' }
+          & C:\pg\pgsql\bin\pg_ctl.exe --version
+          "GTRADE_PG_BIN=C:\pg\pgsql\bin" >> $env:GITHUB_ENV
+      - name: npm ci (frontend + desktop)
+        run: |
+          npm ci --prefix src/frontend --no-audit --no-fund
+          npm ci --prefix src/windows/desktop --no-audit --no-fund
+      - name: Stage runtime (python, pgsql, nginx, winsw)
+        run: |
+          $v = (Get-Content src/windows/desktop/package.json -Raw | ConvertFrom-Json).version
+          python src/windows/tooling/build_runtime.py --version $v --pg-source C:\pg\pgsql --only python --only pgsql --only nginx --only winsw
+          if ($LASTEXITCODE) { throw "build_runtime exit $LASTEXITCODE" }
+      - name: Runtime byte-identical to installed 1.0.5
+        run: |
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          python ci/windows/tooling/compare_runtime.py --stage src/windows/out/stage --reference ci/windows/tooling/runtime_reference_1.0.5.json --report evidence/runtime_compare.json
+          if ($LASTEXITCODE) { throw 'runtime differs from the installed 1.0.5 runtime' }
+      - name: Build installer (finalize_release.py)
+        run: |
+          python src/windows/tooling/finalize_release.py *>&1 | Tee-Object evidence/build.log
+          if ($LASTEXITCODE) { throw "finalize_release exit $LASTEXITCODE" }
+      - name: Archive integrity (7z t) + checksums
+        run: |
+          $exe = Get-ChildItem src/windows/out/installer/G-OPTICALS-Setup-*.exe | Select-Object -First 1
+          & "C:\Program Files\7-Zip\7z.exe" t $exe.FullName *> evidence/7z_test.log
+          if ($LASTEXITCODE) { throw '7z t failed' }
+          Get-Content evidence/7z_test.log -Tail 6
+          Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List | Out-File evidence/sha256.txt
+          Get-Content src/windows/out/installer/*.sha256.txt
+          Copy-Item src/windows/out/stage/manifest.json evidence/stage_manifest.json
+          Get-Content src/windows/out/stage/app/*/BUILD_ID | Out-File evidence/BUILD_ID.txt
+          "source commit $(git -C src rev-parse HEAD)" | Out-File -Append evidence/BUILD_ID.txt
+          git -C src status --short | Out-File evidence/source_status.txt
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          retention-days: 1
+          compression-level: 0
+          path: |
+            src/windows/out/installer/G-OPTICALS-Setup-*.exe
+            src/windows/out/installer/G-OPTICALS-Setup-*.exe.blockmap
+            src/windows/out/installer/G-OPTICALS-Setup-*.exe.sha256.txt
+            src/windows/out/installer/PACKAGE_VERIFICATION.json
+            evidence/runtime_compare.json
+            evidence/BUILD_ID.txt
+            evidence/sha256.txt
+
+      # ---------------- verification of the NEW build only ----------------
+      - name: Desktop unit tests
+        if: matrix.target == 'new'
+        id: desktop_tests
+        continue-on-error: true
+        working-directory: src/windows/desktop
+        run: |
+          npm test *>&1 | Tee-Object ../../../evidence/desktop_unit.log
+          if ($LASTEXITCODE) { throw "desktop tests exit $LASTEXITCODE" }
+      - name: Desktop print self-test (packaged app)
+        if: matrix.target == 'new'
+        id: print_selftest
+        continue-on-error: true
+        run: |
+          $out = "$env:RUNNER_TEMP\print-selftest.json"
+          $p = Start-Process -FilePath src/windows/out/installer/win-unpacked/G-TRADE.exe -ArgumentList "--print-selftest=`"$out`"" -Wait -PassThru
+          Copy-Item $out evidence/print_selftest.json -ErrorAction SilentlyContinue
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          "exit $($p.ExitCode) ok=$($r.ok) docs=$(@($r.docs).Count) failures=$(@($r.failures).Count)"
+          $r.failures
+          if (-not $r.ok) { throw 'print self-test failed' }
+      - name: Windows suite (GTRADE_E2E=1, staged build)
+        if: matrix.target == 'new'
+        id: windows_suite
+        continue-on-error: true
+        working-directory: src/windows
+        timeout-minutes: 120
+        run: |
+          $env:GTRADE_E2E = '1'
+          python -m unittest discover -s tests -t . -v *>&1 | Tee-Object ../../evidence/windows_suite.log
+          if ($LASTEXITCODE) { throw "windows suite exit $LASTEXITCODE" }
+      - name: Elevated service self-test (disposable GTradeST-* services)
+        if: matrix.target == 'new'
+        id: elevated_selftest
+        continue-on-error: true
+        working-directory: src/windows
+        timeout-minutes: 45
+        run: |
+          python -m tests.elevated_service_selftest *>&1 | Tee-Object ../../evidence/elevated_selftest.log
+          $rc = $LASTEXITCODE
+          Copy-Item out/selftest/*.json ../../evidence/ -ErrorAction SilentlyContinue
+          if ($rc) { throw "elevated self-test exit $rc" }
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-build-${{ matrix.target }}
+          retention-days: 1
+          path: |
+            evidence/
+            src/windows/out/evidence/
+      - name: Verdict
+        if: matrix.target == 'new'
+        run: |
+          $r = @{ desktop_tests = '${{ steps.desktop_tests.outcome }}'; print_selftest = '${{ steps.print_selftest.outcome }}';
+                  windows_suite = '${{ steps.windows_suite.outcome }}'; elevated_selftest = '${{ steps.elevated_selftest.outcome }}' }
+          $r | Format-Table
+          if ($r.Values -contains 'failure') { throw 'one or more verification steps failed' }
+
+  backend:
+    name: backend (${{ matrix.suite }})
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [local, cloud]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Python packages (runtime lock)
+        run: python -m pip install --disable-pip-version-check --require-hashes --no-deps -r backend/requirements-local.lock
+      - name: PostgreSQL ${{ env.PG_VERSION }} binaries
+        run: |
+          foreach ($b in 2, 1, 3) {
+            $u = "https://get.enterprisedb.com/postgresql/postgresql-$env:PG_VERSION-$b-windows-x64-binaries.zip"
+            try { Invoke-WebRequest $u -OutFile "$env:RUNNER_TEMP\pg.zip" -UseBasicParsing -ErrorAction Stop; break } catch { "not available: $u" }
+          }
+          & "C:\Program Files\7-Zip\7z.exe" x "$env:RUNNER_TEMP\pg.zip" -oC:\pg -y | Out-Null
+          & C:\pg\pgsql\bin\pg_ctl.exe --version
+          "GTRADE_PG_BIN=C:\pg\pgsql\bin" >> $env:GITHUB_ENV
+      - name: Missing migrations check (settings_local)
+        if: matrix.suite == 'local'
+        id: makemigrations
+        continue-on-error: true
+        working-directory: backend
+        run: |
+          $env:DJANGO_SETTINGS_MODULE = 'config.settings_local'
+          $env:GTRADE_SECRET_KEY = [guid]::NewGuid().ToString() + [guid]::NewGuid().ToString()
+          $env:GTRADE_DATA_ROOT = "$env:RUNNER_TEMP\mkcheck"; $env:GTRADE_DB_HOST = '127.0.0.1'; $env:GTRADE_DB_PORT = '9'
+          $env:GTRADE_DB_NAME = 'x'; $env:GTRADE_DB_USER = 'x'; $env:GTRADE_DB_PASSWORD = 'x'
+          $env:GTRADE_INSTALL_ID = '5b0c1f7e-1111-4222-8333-444455556666'
+          python manage.py makemigrations --check --dry-run *>&1 | Tee-Object makemigrations_check.log
+          if ($LASTEXITCODE) { throw 'models have changes without a migration' }
+      - name: Full Django suite (${{ matrix.suite }}) on a disposable PostgreSQL 17
+        id: suite
+        continue-on-error: true
+        timeout-minutes: 280
+        run: |
+          $args_ = @()
+          if ('${{ matrix.suite }}' -eq 'cloud') { $args_ = @('--cloud') }
+          python windows/tests/run_local_django_tests.py @args_ *> backend_${{ matrix.suite }}.log
+          $rc = $LASTEXITCODE
+          Select-String -Path backend_${{ matrix.suite }}.log -Pattern '^Ran \d+ tests|^OK|^FAILED' | ForEach-Object { $_.Line }
+          if ($rc) { throw "suite exit $rc" }
+      - name: Failure list
+        if: always()
+        run: |
+          Select-String -Path backend_${{ matrix.suite }}.log -Pattern '^(ERROR|FAIL): ' | ForEach-Object { $_.Line } | Sort-Object -Unique | Out-File backend_${{ matrix.suite }}_failures.txt
+          "failing tests: $((Get-Content backend_${{ matrix.suite }}_failures.txt | Measure-Object -Line).Lines)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-backend-${{ matrix.suite }}
+          retention-days: 1
+          path: |
+            backend_*.log
+            backend_*_failures.txt
+            backend/makemigrations_check.log
+
+  frontend:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - name: Every test:* script (unit + print regression)
+        working-directory: frontend
+        run: |
+          New-Item -ItemType Directory -Force ../fe-logs | Out-Null
+          $names = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.PSObject.Properties.Name | Where-Object { $_ -like 'test:*' }
+          $failed = @(); $pass = 0; $fail = 0
+          foreach ($n in $names) {
+            npm run $n *> "../fe-logs/$($n.Replace(':','_')).log"
+            $rc = $LASTEXITCODE
+            $log = Get-Content "../fe-logs/$($n.Replace(':','_')).log"
+            $p = ($log | Select-String '^# pass (\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+            $f = ($log | Select-String '^# fail (\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+            $pass += $p; $fail += $f
+            "{0,-28} exit {1}  pass {2}  fail {3}" -f $n, $rc, $p, $f
+            if ($rc) { $failed += $n }
+          }
+          "scripts: $($names.Count)  tests passed: $pass  failed: $fail  failing scripts: $($failed -join ', ')" | Tee-Object ../fe-logs/SUMMARY.txt
+          if ($failed) { throw "failing scripts: $($failed -join ', ')" }
+      - name: Production build (cloud) still compiles
+        working-directory: frontend
+        run: npx vite build --mode production *> ../fe-logs/vite_build_cloud.log; if ($LASTEXITCODE) { throw 'vite build failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-frontend
+          retention-days: 1
+          path: fe-logs/
+
+  rehearsal:
+    name: installer upgrade rehearsal (real services)
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-baseline
+          path: ${{ runner.temp }}/baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-new
+          path: ${{ runner.temp }}/new
+      - name: Rehearsal phases
+        run: |
+          $base = Get-ChildItem "$env:RUNNER_TEMP/baseline" -Recurse -Filter 'G-OPTICALS-Setup-*.exe' | Select-Object -First 1
+          $new = Get-ChildItem "$env:RUNNER_TEMP/new" -Recurse -Filter 'G-OPTICALS-Setup-*.exe' | Select-Object -First 1
+          "baseline: $($base.Name) $((Get-FileHash $base.FullName).Hash)"
+          "new:      $($new.Name) $((Get-FileHash $new.FullName).Hash)"
+          $steps = @(
+            @('preflight'), @('install', '--exe', $base.FullName), @('seed'), @('snapshot', '--out', 'out/ci_rehearsal/before.json'),
+            @('upgrade', '--exe', $new.FullName), @('verify', '--before', 'out/ci_rehearsal/before.json', '--out', 'out/ci_rehearsal/after.json'),
+            @('backup-restore'), @('restart'),
+            @('upgrade', '--exe', $new.FullName), @('verify', '--before', 'out/ci_rehearsal/before.json', '--out', 'out/ci_rehearsal/after_repeat.json'),
+            @('uninstall')
+          )
+          foreach ($s in $steps) {
+            "===== $($s -join ' ')"
+            python -m tests.ci_installer_rehearsal @s
+            if ($LASTEXITCODE) { throw "rehearsal phase $($s[0]) failed" }
+          }
+      - name: Collect installer + service logs
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force out/ci_rehearsal/logs | Out-Null
+          Copy-Item C:\ProgramData\G-TRADE\logs\* out/ci_rehearsal/logs -Recurse -ErrorAction SilentlyContinue
+          Get-ChildItem out/ci_rehearsal/logs -Recurse -Include *.key, *secret*, *.pem, gtrade.env | Remove-Item -Force -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-rehearsal
+          retention-days: 1
+          path: windows/out/ci_rehearsal/

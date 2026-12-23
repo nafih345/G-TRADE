@@ -17,7 +17,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from tests.stack import STAGE, Stack
+from tests.stack import STAGE, STAGE_VERSION, Stack
 
 from gtrade_ctl import backup, install_config, nginx, update
 from gtrade_ctl.paths import layout
@@ -76,7 +76,7 @@ class StackController(update.Controller):
         self.s.start_web()
 
 
-@unittest.skipUnless(os.environ.get('GTRADE_E2E') == '1' and (STAGE / 'app' / '1.0.0').exists(), 'GTRADE_E2E=1 + staged build')
+@unittest.skipUnless(os.environ.get('GTRADE_E2E') == '1' and (STAGE / 'app' / STAGE_VERSION).exists(), 'GTRADE_E2E=1 + staged build')
 class BackupUpdateE2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -94,8 +94,12 @@ class BackupUpdateE2E(unittest.TestCase):
         (cls.install_root / 'app').mkdir(parents=True)
         subprocess.run(['cmd', '/c', 'mklink', '/J', str(cls.install_root / 'runtime'), str(STAGE / 'runtime')],
                        check=True, capture_output=True)
-        shutil.copytree(STAGE / 'app' / '1.0.0', cls.install_root / 'app' / '1.0.0')
-        cls.stack = Stack(cls.tmp / 'data', install_root=cls.install_root, https_port=18463, app_port=18021, db_port=15564)
+        # The real staged application, installed under the label 1.0.0 so the probe releases 1.0.1-1.0.4
+        # built from it below are upgrades (the stage itself is 1.0.5 from 1.0.1 on).
+        shutil.copytree(STAGE / 'app' / STAGE_VERSION, cls.install_root / 'app' / '1.0.0')
+        (cls.install_root / 'app' / '1.0.0' / 'VERSION').write_text('1.0.0')
+        cls.stack = Stack(cls.tmp / 'data', install_root=cls.install_root, version='1.0.0',
+                          https_port=18463, app_port=18021, db_port=15564)
         cls.lay = layout(cls.install_root, cls.stack.data_root)
         os.environ['GTRADE_CLIENT_DIR'] = str(cls.tmp / 'client')
         os.environ['GTRADE_SKIP_ACL'] = '1'

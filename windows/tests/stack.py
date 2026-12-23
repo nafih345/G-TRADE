@@ -24,8 +24,20 @@ STAGE = WINDOWS / 'out' / 'stage'
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
+def staged_version(stage: Path = STAGE) -> str:
+    """Version of the application in the staged install root (app/current.json, written by build_runtime).
+    The E2E tests used to hard-code app/1.0.0, so from 1.0.1 on they skipped or failed against every stage."""
+    try:
+        return json.loads((stage / 'app' / 'current.json').read_text(encoding='utf-8'))['version']
+    except (OSError, ValueError, KeyError):
+        return '1.0.0'
+
+
+STAGE_VERSION = staged_version()
+
+
 class Stack:
-    def __init__(self, data_root: Path, install_root: Path = STAGE, version='1.0.0', mode='standalone',
+    def __init__(self, data_root: Path, install_root: Path = STAGE, version=STAGE_VERSION, mode='standalone',
                  https_port=18443, app_port=18001, db_port=15544):
         self.data_root = Path(data_root)
         self.install_root = Path(install_root)

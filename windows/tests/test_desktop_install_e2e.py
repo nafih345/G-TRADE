@@ -18,7 +18,7 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.stack import STAGE, Stack
+from tests.stack import STAGE, STAGE_VERSION, Stack
 
 WIN = Path(__file__).resolve().parents[1]
 DESKTOP = WIN / 'desktop'
@@ -39,7 +39,7 @@ def electron_smoke(client_config: Path, user_data: Path, out_file: Path, login=T
 
 
 @unittest.skipUnless(os.environ.get('GTRADE_E2E') == '1' and ELECTRON.exists()
-                     and (STAGE / 'app' / '1.0.0' / 'frontend' / 'index.html').exists(), 'set GTRADE_E2E=1 and build first')
+                     and (STAGE / 'app' / STAGE_VERSION / 'frontend' / 'index.html').exists(), 'set GTRADE_E2E=1 and build first')
 class DesktopInstallE2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,7 +57,7 @@ class DesktopInstallE2E(unittest.TestCase):
         t = time.monotonic()
         proc = subprocess.run([str(cls.stack.python), '-m', 'gtrade_ctl', '--install-root', str(STAGE),
                                '--data-root', str(cls.stack.data_root), 'install', '--mode', 'standalone',
-                               '--version', '1.0.0', '--https-port', '18453', '--app-port', '18011', '--db-port', '15554',
+                               '--version', STAGE_VERSION, '--https-port', '18453', '--app-port', '18011', '--db-port', '15554',
                                '--answers', str(answers), '--no-services', '--no-firewall', '--no-acl'],
                               env=env, capture_output=True, text=True, timeout=1800)
         cls.install_exit = proc.returncode
@@ -107,7 +107,7 @@ class DesktopInstallE2E(unittest.TestCase):
         self.assertEqual(page['processType'], 'undefined')
         self.assertEqual(page['bridge'], 'object')
         self.assertTrue(page['connProbeBlocked'], 'server content must not manage connections')
-        self.assertEqual(page['info']['appVersion'], '1.0.0')
+        self.assertEqual(page['info']['appVersion'], STAGE_VERSION)
         self.assertNotIn('caPem', json.dumps(page['info']))
         self.assertTrue(res['externalNavigationBlocked'])
         # The blocked probe was routed to the external opener and suppressed: no browser tab opened.
@@ -189,12 +189,12 @@ class DesktopInstallE2E(unittest.TestCase):
         ws_data = self.tmp / 'ws-data'
         base = [str(self.stack.python), '-m', 'gtrade_ctl', '--install-root', str(STAGE), '--data-root', str(ws_data)]
         sheet = self.stack.ctl('connection-sheet')
-        wrong = subprocess.run(base + ['install', '--mode', 'workstation', '--version', '1.0.0',
+        wrong = subprocess.run(base + ['install', '--mode', 'workstation', '--version', STAGE_VERSION,
                                        '--server', 'localhost:18453', '--code', '0000-0000'],
                                env=env, capture_output=True, text=True, timeout=120)
         self.assertNotEqual(wrong.returncode, 0)
         self.assertIn('pairing code does not match', wrong.stdout)
-        ok = subprocess.run(base + ['install', '--mode', 'workstation', '--version', '1.0.0',
+        ok = subprocess.run(base + ['install', '--mode', 'workstation', '--version', STAGE_VERSION,
                                     '--server', 'localhost:18453', '--code', sheet['pairing_code']],
                             env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
