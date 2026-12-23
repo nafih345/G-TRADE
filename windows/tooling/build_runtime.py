@@ -111,6 +111,12 @@ def build_python(out: Path, skip_packages: bool) -> None:
     for test_dir in list(site_packages.glob('*/tests')) + list(site_packages.glob('*/*/tests')):
         if test_dir.is_dir() and test_dir.parent.name in ('pandas', 'numpy', 'openpyxl', 'PIL'):
             shutil.rmtree(test_dir, ignore_errors=True)
+    # Bytecode for the packages, made by the EMBEDDED interpreter (same 3.12.10 magic). Installed under
+    # Program Files the services cannot write __pycache__, so without these every start recompiles
+    # Django/pandas/numpy in memory. unchecked-hash: valid whatever mtimes the installer gives the files.
+    # (Until 2026-12-23 the stage only had the caches that test runs happened to leave behind.)
+    subprocess.run([str(pydir / 'python.exe'), '-m', 'compileall', '-q', '-j', '0', '--invalidation-mode', 'unchecked-hash',
+                    str(site_packages)], check=False)
 
 
 def build_pgsql(out: Path, source: Path) -> None:

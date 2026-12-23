@@ -19,17 +19,16 @@ on:
     inputs:
       baseline_ref:
         description: 'Commit of the previous release to rehearse the upgrade from'
-        default: 'b55974f8'
+        default: 'b55974f81d67b7f4e4ae1d4aca4338f70d07869e'
 
 permissions:
   contents: read
 
-concurrency:
-  group: windows-local-release
-  cancel-in-progress: false
+# No concurrency group: a tag local-build-*-buildonly-* runs only build + rehearsal, in parallel with a
+# full run whose backend/frontend suites (unchanged source) are still going.
 
 env:
-  BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'b55974f8' }}
+  BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'b55974f81d67b7f4e4ae1d4aca4338f70d07869e' }}
   PG_VERSION: '17.10'
   PYTHONUTF8: '1'
   PYTHONIOENCODING: 'utf-8'
@@ -197,6 +196,7 @@ jobs:
 
   backend:
     name: backend (${{ matrix.suite }})
+    if: ${{ !contains(github.ref_name, 'buildonly') }}
     runs-on: windows-2025
     timeout-minutes: 300
     strategy:
@@ -262,6 +262,7 @@ jobs:
             backend/makemigrations_check.log
 
   frontend:
+    if: ${{ !contains(github.ref_name, 'buildonly') }}
     runs-on: windows-2025
     timeout-minutes: 90
     defaults:
