@@ -288,7 +288,10 @@ def snapshot():
     snap['records']['supplier'] = {k: sup.get(k) for k in ('name', 'phone', 'outstanding_balance')}
     tb = get_ok(f'/api/financial/statements/?type=trial_balance&as_on={TODAY}')
     snap['trial_balance_raw_keys'] = sorted(tb.keys()) if isinstance(tb, dict) else None
-    snap['trial_balance_totals'] = tb.get('totals') if isinstance(tb, dict) else None
+    snap['trial_balance_totals'] = ({k: tb.get(k) for k in ('balanced', 'difference', 'summary')}
+                                    if isinstance(tb, dict) else None)
+    check(snap['trial_balance_totals'] and snap['trial_balance_totals']['balanced'] is True,
+          f'trial balance not balanced: {snap["trial_balance_totals"]}')
     so = get_ok('/api/inventory/stock-overview/')
     snap['stock_overview_totals'] = so.get('totals') or so.get('summary') if isinstance(so, dict) else None
     return snap
@@ -313,7 +316,8 @@ def p_upgrade(a):
     rep['build_id'] = build_id()
     check(rep['build_id'] != state().get('baseline_build_id'), 'BUILD_ID unchanged: the new application was not switched in')
     rep['services_before'], rep['services_after'] = before_services, services_state()
-    save('04_upgrade.json', rep)
+    n = len(list(EVIDENCE.glob('04_upgrade*.json')))
+    save('04_upgrade.json' if n == 0 else f'04_upgrade_{n + 1}.json', rep)  # a repeat run never overwrites the first
     state({'new_build_id': rep['build_id']})
     return rep
 
