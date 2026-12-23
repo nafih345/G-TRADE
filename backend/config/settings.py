@@ -31,16 +31,41 @@ IS_RENDER = bool(os.environ.get('RENDER'))
 # regardless of which platform it is: safe DEBUG default, stdout logging, hashed static.
 IS_CLOUD = IS_SERVERLESS or IS_RENDER
 
+# A self-hosted production server (e.g. the Hostinger VPS: nginx terminates TLS and proxies
+# /api/ to gunicorn on 127.0.0.1). Declared explicitly with DEPLOYMENT_ENVIRONMENT=production
+# in the server's environment file rather than guessed from a hosting provider, so the same
+# code is correct on any VPS. It is NOT IS_CLOUD: the disk is persistent, logs stay in files and
+# backups stay on the filesystem exactly as before. It only turns on production safety
+# (DEBUG off by default, TLS-aware cookies/redirects, no SQLite fallback, AUTO_MIGRATE off).
+DEPLOYMENT_ENVIRONMENT = (os.environ.get('DEPLOYMENT_ENVIRONMENT') or '').strip().lower()
+IS_SELF_HOSTED_PRODUCTION = DEPLOYMENT_ENVIRONMENT == 'production' and not IS_CLOUD
+
+# Any production deployment, managed or self-hosted.
+IS_PRODUCTION_HOST = IS_CLOUD or IS_SELF_HOSTED_PRODUCTION
+
+
+def _env_bool(name, default):
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _env_list(name):
+    return [v.strip() for v in (os.environ.get(name) or '').split(',') if v.strip()]
+
+
 # SECURITY WARNING: don't run with debug turned on in production!
 # The default must be driven by IS_CLOUD, not IS_SERVERLESS — Render does not set $VERCEL,
 # so keying off the latter alone silently served the production backend with DEBUG=True
 # (full tracebacks and the entire URL map exposed on any 404).
-DEBUG = os.environ.get('DEBUG', 'False' if IS_CLOUD else 'True') == 'True'
+DEBUG = os.environ.get('DEBUG', 'False' if IS_PRODUCTION_HOST else 'True') == 'True'
 
 # The backend is reached through the Vercel rewrite and/or directly by hostname, and Render
-# health checks hit it by internal address, so the host list stays permissive; CSRF is what
-# actually needs pinning down (below).
-ALLOWED_HOSTS = ['*']
+# health checks hit it by internal address, so the host list stays permissive there; CSRF is
+# what actually needs pinning down (below). A server with a fixed domain lists its hosts in
+# ALLOWED_HOSTS (comma-separated), e.g. "greensolerp.com,www.greensolerp.com,localhost,127.0.0.1".
+ALLOWED_HOSTS = _env_list('ALLOWED_HOSTS') or ['*']
 
 # Comma-separated https origins of the frontend, e.g.
 # "https://g-opticals.vercel.app,https://www.gopticals.com". Once DEBUG=False, Django
@@ -62,13 +87,23 @@ if _render_host:
 # Vercel preview deployments get a new subdomain per build, so they cannot be enumerated.
 CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
 
-if IS_CLOUD and not DEBUG:
-    # Render and Vercel both terminate TLS at their proxy and forward the original scheme
-    # here; without this Django considers the request plain HTTP and redirect/cookie logic
-    # misfires.
+if IS_PRODUCTION_HOST and not DEBUG:
+    # Render, Vercel and the VPS's nginx all terminate TLS at a proxy and forward the original
+    # scheme here; without this Django considers the request plain HTTP and redirect/cookie
+    # logic misfires. (nginx must set X-Forwarded-Proto — it must never pass a client's own.)
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+
+if IS_SELF_HOSTED_PRODUCTION and not DEBUG:
+    # The managed hosts redirect to https and send HSTS themselves; a self-hosted server does
+    # it here. Both are overridable from the environment file without a code change.
+    SECURE_SSL_REDIRECT = _env_bool('SECURE_SSL_REDIRECT', True)
+    SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', '86400'))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', False)
+    SECURE_HSTS_PRELOAD = _env_bool('SECURE_HSTS_PRELOAD', False)
+    # The deploy's own liveness probe talks to gunicorn on 127.0.0.1 over plain HTTP.
+    SECURE_REDIRECT_EXEMPT = [r'^api/health/live/$']
 
 # Application definition
 INSTALLED_APPS = [
@@ -166,6 +201,11 @@ LOGS_DIR = ROOT_DIR / 'logs' if (ROOT_DIR / 'logs').exists() else BASE_DIR / 'lo
 # the only writable location (LOGGING is switched to stdout below anyway).
 if IS_CLOUD:
     LOGS_DIR = Path('/tmp/optical-erp-logs')
+# A server deploying immutable release directories keeps logs outside the release (the release
+# is read-only to the app user and is replaced on every deploy). Same for MEDIA_ROOT and
+# BACKUP_DIR below.
+if (os.environ.get('LOG_DIR') or '').strip():
+    LOGS_DIR = Path(os.environ['LOG_DIR'].strip())
 try:
     os.makedirs(LOGS_DIR, exist_ok=True)
 except OSError:
@@ -317,14 +357,17 @@ elif DB_NAME and DB_USER:
 # Refuse to start instead. A failed release leaves the previous one serving and names the
 # missing variable in Render's build log, which is strictly better than losing another week
 # of data in silence. Local and desktop runs are untouched — they are not IS_CLOUD.
-if IS_CLOUD and str(DATABASES['default'].get('ENGINE', '')).endswith('sqlite3'):
+#
+# A self-hosted production server is held to the same rule: its data lives in PostgreSQL, and
+# an environment file that failed to load must not bring the ERP up on an empty SQLite file.
+if IS_PRODUCTION_HOST and str(DATABASES['default'].get('ENGINE', '')).endswith('sqlite3'):
     from django.core.exceptions import ImproperlyConfigured
 
     raise ImproperlyConfigured(
         "Refusing to start: no external database is configured, but this process is running "
-        "on a managed host (Render/Vercel), where the SQLite fallback lives on an ephemeral "
-        "disk and is destroyed on every deploy and restart. "
-        "Set DATABASE_URL on the service to the Postgres connection string."
+        "as a production deployment (Render/Vercel, or DEPLOYMENT_ENVIRONMENT=production), "
+        "where the SQLite fallback would silently serve an empty database. "
+        "Set DATABASE_URL (or DB_NAME/DB_USER/DB_PASSWORD/DB_HOST) in the service environment."
     )
 
 # The database name this deployment is meant to use (e.g. `neondb`). Optional. On 2026-10-30
@@ -435,7 +478,9 @@ USE_TZ = True
 
 # Static files (CSS, JavaScript, Images)
 STATIC_URL = '/static/'
-STATIC_ROOT = BASE_DIR / 'static'
+# Collected per release (it is built from the release's own code), so it stays inside it
+# unless the server says otherwise.
+STATIC_ROOT = Path(os.environ['STATIC_ROOT'].strip()) if (os.environ.get('STATIC_ROOT') or '').strip() else BASE_DIR / 'static'
 
 # WhiteNoise (middleware above) serves STATIC_ROOT. The compressed+manifest backend
 # fingerprints filenames so they can be cached forever; it requires `collectstatic` to have
@@ -560,7 +605,9 @@ LOGIN_ENABLED_ROLES = [
 # subdomain that cannot be listed ahead of time.
 CORS_ALLOW_CREDENTIALS = True
 
-if IS_CLOUD and FRONTEND_ORIGINS:
+# A self-hosted production server serves its frontend from the same origin, so it needs no CORS
+# at all for itself; it is held to FRONTEND_ORIGINS like the managed hosts.
+if IS_PRODUCTION_HOST and FRONTEND_ORIGINS:
     CORS_ALLOW_ALL_ORIGINS = False
     CORS_ALLOWED_ORIGINS = list(FRONTEND_ORIGINS)
     if _render_host:
@@ -594,5 +641,7 @@ except Exception:
 CORS_EXPOSE_HEADERS = ['Idempotent-Replayed']
 
 MEDIA_URL = '/media/'
-MEDIA_ROOT = BASE_DIR / 'media'
+# Uploads must survive deploys: a server running from release directories points this at a
+# persistent folder outside them (MEDIA_ROOT in its environment file).
+MEDIA_ROOT = Path(os.environ['MEDIA_ROOT'].strip()) if (os.environ.get('MEDIA_ROOT') or '').strip() else BASE_DIR / 'media'
 

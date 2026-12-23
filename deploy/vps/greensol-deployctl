@@ -1,0 +1,300 @@
+#!/bin/bash
+# greensol-deployctl - the ONLY privileged entry point of the VPS deploy (deploy/vps/README.md).
+#
+# Installed root:root 0755 at /usr/local/sbin/greensol-deployctl. sudoers lets greensol-deploy run
+# exactly this file as root (deploy/vps/sudoers.greensol-deploy). It is not updated by deploys:
+# a pushed commit cannot change what runs as root. Reinstall it by hand after reviewing a change.
+#
+# Rules this file keeps:
+#   * fixed subcommands; every argument matched against a strict pattern; no free-form paths
+#   * release code / virtualenv NEVER run as root: Python runs only after setpriv drops to the
+#     app user (greensol). Root itself runs only system binaries (pg_dump, systemctl, stat ...)
+#   * secrets from /etc/greensol/erp.env go to the child's environment, never to argv or output
+#   * root writes only to root-owned locations (/var/backups/greensol, /var/lib/greensol-deploy)
+#
+#   greensol-deployctl version
+#   greensol-deployctl preflight      <release-sha>
+#   greensol-deployctl check          <release-sha>     Django system checks + database identity
+#   greensol-deployctl migration-plan <release-sha>     the gate's verdict; changes nothing
+#   greensol-deployctl backup         <release-sha>     pg_dump -Fc + pg_restore -l validation
+#   greensol-deployctl migrate        <release-sha>     only if the gate permits AND a fresh backup exists
+#   greensol-deployctl restart                         restart greensol-gunicorn
+#   greensol-deployctl status
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+readonly WRAPPER_VERSION=1
+readonly APP_USER=greensol
+readonly DEPLOY_USER=greensol-deploy
+readonly DEPLOY_ROOT=/opt/greensol/deploy
+readonly RELEASES="$DEPLOY_ROOT/releases"
+readonly VENVS="$DEPLOY_ROOT/shared/venvs"
+readonly ENV_FILE=/etc/greensol/erp.env
+readonly CONF_FILE=/etc/greensol/deploy.conf
+readonly APPROVALS_FILE=/etc/greensol/deploy-approved-migrations
+readonly GATE=/usr/local/lib/greensol-deploy/migration_gate.py
+readonly SERVICE=greensol-gunicorn
+readonly STATE_DIR=/var/lib/greensol-deploy
+readonly BACKUP_FRESH_MINUTES=90
+
+# Defaults; /etc/greensol/deploy.conf (root-owned) may override only these keys.
+MIGRATION_POLICY=manual
+DB_BACKUP_DIR=/var/backups/greensol
+DB_BACKUP_KEEP=14
+MIN_FREE_MB=2048
+MIN_TOC_ENTRIES=100
+
+die() { echo "deployctl: ERROR: $*" >&2; exit 1; }
+say() { echo "deployctl: $*"; }
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (via sudo)"
+# Called through sudo by the deploy user (or by root by hand). Nobody else.
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "$DEPLOY_USER" ] && [ "$SUDO_USER" != root ]; then
+  die "not permitted for $SUDO_USER"
+fi
+
+root_owned_not_writable() {  # path must be owned by root and not group/world writable
+  local p=$1 owner mode
+  owner=$(stat -c %u "$p") mode=$(stat -c %a "$p")
+  [ "$owner" = 0 ] || return 1
+  (( (8#$mode & 8#022) == 0 )) || return 1
+}
+
+load_conf() {
+  [ -f "$CONF_FILE" ] || return 0
+  root_owned_not_writable "$CONF_FILE" || die "$CONF_FILE must be root-owned and not group/world writable"
+  local key value
+  while IFS='=' read -r key value; do
+    key=${key//[[:space:]]/}; value=${value%%#*}; value=${value//[[:space:]]/}
+    case "$key" in
+      ''|\#*) ;;
+      MIGRATION_POLICY) [[ $value =~ ^(manual|safe)$ ]] || die "bad MIGRATION_POLICY"; MIGRATION_POLICY=$value ;;
+      DB_BACKUP_DIR) [[ $value =~ ^/var/backups/[A-Za-z0-9._/-]+$ && $value != *..* ]] || die "bad DB_BACKUP_DIR"; DB_BACKUP_DIR=$value ;;
+      DB_BACKUP_KEEP) [[ $value =~ ^[0-9]{1,3}$ ]] && (( value >= 3 )) || die "bad DB_BACKUP_KEEP (>=3)"; DB_BACKUP_KEEP=$value ;;
+      MIN_FREE_MB) [[ $value =~ ^[0-9]{2,7}$ ]] || die "bad MIN_FREE_MB"; MIN_FREE_MB=$value ;;
+      MIN_TOC_ENTRIES) [[ $value =~ ^[0-9]{1,6}$ ]] || die "bad MIN_TOC_ENTRIES"; MIN_TOC_ENTRIES=$value ;;
+      *) die "unknown key in $CONF_FILE: $key" ;;
+    esac
+  done < "$CONF_FILE"
+}
+
+# ---- environment file -------------------------------------------------------------------------
+declare -A ENVV=()
+load_env_file() {
+  [ -f "$ENV_FILE" ] || die "$ENV_FILE missing"
+  root_owned_not_writable "$ENV_FILE" || die "$ENV_FILE must be root-owned and not group/world writable"
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    line=${line#export }
+    [[ $line =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+    # systemd EnvironmentFile semantics for the common cases: surrounding quotes are removed.
+    if [[ $value =~ ^\"(.*)\"$ ]] || [[ $value =~ ^\'(.*)\'$ ]]; then value=${BASH_REMATCH[1]}; fi
+    ENVV[$key]=$value
+  done < "$ENV_FILE"
+}
+env_val() { printf '%s' "${ENVV[$1]:-}"; }
+is_false() { [[ ${1,,} =~ ^(0|false|no|off)$ ]]; }
+
+# ---- release validation -----------------------------------------------------------------------
+RELEASE=""
+VENV=""
+validate_release() {
+  local sha=$1
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "release id must be a 40-character commit sha"
+  RELEASE="$RELEASES/$sha"
+  [ -d "$RELEASE" ] && [ ! -L "$RELEASE" ] || die "release $sha not found"
+  [ "$(readlink -f "$RELEASE")" = "$RELEASE" ] || die "release path is not canonical"
+  [ -f "$RELEASE/.complete" ] || die "release $sha is not completely built"
+  local deploy_uid; deploy_uid=$(id -u "$DEPLOY_USER")
+  [ "$(stat -c %u "$RELEASE")" = "$deploy_uid" ] || die "release not owned by $DEPLOY_USER"
+  [ -f "$RELEASE/backend/manage.py" ] || die "release has no backend/manage.py"
+  [ -L "$RELEASE/venv" ] || die "release has no venv link"
+  VENV=$(readlink -f "$RELEASE/venv")
+  [[ $VENV == "$VENVS"/* ]] || die "release venv is outside $VENVS"
+  [ -x "$VENV/bin/python" ] && [ -f "$VENV/.complete" ] || die "release venv is incomplete"
+}
+
+# Run the release's Python as the app user with the production environment. Nothing secret on argv.
+run_app_python() {  # run_app_python <args...>   (cwd = release backend)
+  (
+    cd "$RELEASE/backend"
+    local v
+    while IFS= read -r v; do unset "$v" 2>/dev/null || true; done < <(compgen -e)
+    for v in "${!ENVV[@]}"; do export "$v=${ENVV[$v]}"; done
+    export PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 HOME=/nonexistent
+    export DJANGO_SETTINGS_MODULE=config.settings PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+    # Belt and braces: never let an import of this release apply migrations or start the backup
+    # scheduler thread inside a deploy command.
+    export AUTO_MIGRATE=False BACKUP_SCHEDULER=False
+    exec setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs -- \
+      "$VENV/bin/python" "$@"
+  )
+}
+
+as_app_writable_dir() {  # true if the app user can write the directory
+  setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs -- test -d "$1" -a -w "$1" -a -x "$1"
+}
+
+gate() {  # gate [extra args]  -> exit code of migration_gate.py
+  [ -f "$GATE" ] && root_owned_not_writable "$GATE" || die "$GATE missing or not root-owned"
+  [ ! -e "$APPROVALS_FILE" ] || root_owned_not_writable "$APPROVALS_FILE" || die "$APPROVALS_FILE must be root-owned"
+  local rc=0
+  run_app_python -I "$GATE" --policy "$MIGRATION_POLICY" --approved-file "$APPROVALS_FILE" "$@" || rc=$?
+  return $rc
+}
+
+# ---- subcommands ------------------------------------------------------------------------------
+cmd_preflight() {
+  local fail=0 k
+  for k in setpriv pg_dump pg_restore systemctl flock curl; do
+    command -v "$k" >/dev/null || { say "missing command: $k"; fail=1; }
+  done
+  load_env_file
+  say "environment file: $ENV_FILE (root-owned, $(stat -c %a "$ENV_FILE"))"
+  [[ $(stat -c %a "$ENV_FILE") =~ [1-7]$ ]] && say "WARNING: $ENV_FILE is world-readable; chmod 640/600 recommended"
+  for k in SECRET_KEY ALLOWED_HOSTS MEDIA_ROOT BACKUP_DIR LOG_DIR; do
+    [ -n "$(env_val $k)" ] || { say "required variable not set: $k"; fail=1; }
+  done
+  if [ -z "$(env_val DATABASE_URL)" ]; then
+    for k in DB_NAME DB_USER DB_PASSWORD DB_HOST; do
+      [ -n "$(env_val $k)" ] || { say "required variable not set: $k (or DATABASE_URL)"; fail=1; }
+    done
+  fi
+  [ "$(env_val DEPLOYMENT_ENVIRONMENT)" = production ] || { say "DEPLOYMENT_ENVIRONMENT must be 'production'"; fail=1; }
+  is_false "$(env_val DEBUG)" || { say "DEBUG must be False"; fail=1; }
+  is_false "$(env_val AUTO_MIGRATE)" || { say "AUTO_MIGRATE must be False (migrations are applied only by the gated deploy)"; fail=1; }
+  [ -n "$(env_val EXPECTED_DATABASE_NAME)" ] || say "WARNING: EXPECTED_DATABASE_NAME not set"
+  for k in MEDIA_ROOT BACKUP_DIR LOG_DIR; do
+    local d; d=$(env_val $k)
+    [ -n "$d" ] || continue
+    if [[ $d != /* || $d == "$DEPLOY_ROOT"* || $d == *..* ]]; then
+      say "$k must be an absolute path outside $DEPLOY_ROOT"; fail=1
+    elif ! as_app_writable_dir "$d"; then
+      say "$k ($d) does not exist or is not writable by $APP_USER"; fail=1
+    else
+      say "$k: $d (writable by $APP_USER)"
+    fi
+  done
+  validate_release "$1"
+  [ -f "$RELEASE/frontend/dist/index.html" ] || { say "release has no frontend/dist/index.html"; fail=1; }
+  if setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs -- test -w "$RELEASE/backend"; then
+    say "release is writable by $APP_USER (must be read-only to the app)"; fail=1
+  fi
+  say "release: $1 (venv $(basename "$VENV"))"
+  say "migration policy: $MIGRATION_POLICY"
+  mkdir -p "$DB_BACKUP_DIR"
+  local free_mb; free_mb=$(df -Pm "$DB_BACKUP_DIR" | awk 'NR==2 {print $4}')
+  say "free space for database backups: ${free_mb} MB (minimum ${MIN_FREE_MB})"
+  (( free_mb >= MIN_FREE_MB )) || { say "not enough free disk space"; fail=1; }
+  systemctl cat "$SERVICE" >/dev/null 2>&1 || { say "service $SERVICE not found"; fail=1; }
+  (( fail == 0 )) || die "preflight failed"
+  say "preflight OK"
+}
+
+cmd_check() {
+  load_env_file; validate_release "$1"
+  say "django system check"
+  run_app_python manage.py check --fail-level ERROR
+  say "django deployment check (report only)"
+  run_app_python manage.py check --deploy --fail-level CRITICAL || true
+  say "database identity"
+  gate --db-check-only
+}
+
+cmd_migration_plan() {
+  load_env_file; validate_release "$1"
+  local rc=0; gate || rc=$?
+  return $rc
+}
+
+db_conn_env() {  # exports PG* for pg_dump from DB_*; the password travels only in the environment
+  [ -n "$(env_val DB_NAME)" ] && [ -n "$(env_val DB_USER)" ] || \
+    die "backups need DB_NAME/DB_USER/DB_PASSWORD/DB_HOST in $ENV_FILE (a DATABASE_URL would put the password on argv)"
+  export PGHOST=$(env_val DB_HOST) PGPORT=$(env_val DB_PORT) PGUSER=$(env_val DB_USER) \
+         PGDATABASE=$(env_val DB_NAME) PGPASSWORD=$(env_val DB_PASSWORD)
+  [ -n "$PGPORT" ] || export PGPORT=5432
+  export PGCONNECT_TIMEOUT=15 PGAPPNAME=greensol-predeploy-backup
+}
+
+cmd_backup() {
+  load_env_file; validate_release "$1"
+  local sha=$1 ts out tmp toc size
+  mkdir -p "$DB_BACKUP_DIR" "$STATE_DIR"; chmod 700 "$STATE_DIR"
+  ts=$(date -u +%Y%m%d_%H%M%S)
+  out="$DB_BACKUP_DIR/predeploy_${ts}_${sha:0:12}.dump"
+  tmp="$out.partial"
+  local pgbin=""; [ -x /usr/lib/postgresql/18/bin/pg_dump ] && pgbin=/usr/lib/postgresql/18/bin/
+  (
+    db_conn_env
+    "${pgbin}pg_dump" --format=custom --compress=6 --no-password --lock-wait-timeout=60000 \
+      --file="$tmp"
+  ) || { rm -f "$tmp"; die "pg_dump failed"; }
+  toc=$("${pgbin}pg_restore" --list "$tmp" | grep -c '^[0-9]' || true)
+  size=$(stat -c %s "$tmp")
+  if (( toc < MIN_TOC_ENTRIES )) || (( size < 1024 )); then
+    rm -f "$tmp"; die "backup validation failed: ${toc} TOC entries, ${size} bytes"
+  fi
+  chmod 600 "$tmp"; mv -f "$tmp" "$out"
+  printf '%s %s %s %s\n' "$(date -u +%s)" "$out" "$toc" "$sha" > "$STATE_DIR/backup-$sha.ok"
+  say "backup OK: $out  (${toc} TOC entries, $((size / 1024)) KiB)"
+  # Retention: only files this wrapper wrote (predeploy_*.dump); never any other backup.
+  local old
+  while IFS= read -r old; do
+    [ -n "$old" ] || continue
+    rm -f -- "$old" && say "retention: removed old pre-deploy backup $(basename "$old")"
+  done < <(ls -1t "$DB_BACKUP_DIR"/predeploy_*.dump 2>/dev/null | tail -n +$((DB_BACKUP_KEEP + 1)))
+}
+
+cmd_migrate() {
+  load_env_file; validate_release "$1"
+  local sha=$1 rc=0
+  gate || rc=$?
+  case $rc in
+    0) say "nothing to migrate"; return 0 ;;
+    10) ;;
+    *) die "migration gate refused (exit $rc); nothing was applied" ;;
+  esac
+  local marker="$STATE_DIR/backup-$sha.ok" made
+  [ -f "$marker" ] || die "no validated backup for this release; run 'backup' first"
+  made=$(awk '{print $1}' "$marker")
+  (( $(date -u +%s) - made <= BACKUP_FRESH_MINUTES * 60 )) || die "backup for this release is older than ${BACKUP_FRESH_MINUTES} min; take a new one"
+  say "applying migrations (backup: $(awk '{print $2}' "$marker"))"
+  run_app_python manage.py migrate --noinput
+  rc=0; gate || rc=$?
+  [ "$rc" = 0 ] || die "migrations still pending after migrate (gate exit $rc)"
+  say "migrations applied"
+}
+
+cmd_restart() {
+  say "restarting $SERVICE"
+  systemctl restart "$SERVICE"
+  local i
+  for i in $(seq 1 30); do
+    systemctl is-active --quiet "$SERVICE" && { say "$SERVICE active"; return 0; }
+    sleep 1
+  done
+  systemctl --no-pager --lines=0 status "$SERVICE" || true
+  die "$SERVICE did not become active"
+}
+
+cmd_status() {
+  say "wrapper version $WRAPPER_VERSION, migration policy $MIGRATION_POLICY"
+  say "$SERVICE: $(systemctl is-active "$SERVICE" 2>/dev/null || true) since $(systemctl show -p ActiveEnterTimestamp --value "$SERVICE" 2>/dev/null)"
+  say "working directory: $(systemctl show -p WorkingDirectory --value "$SERVICE" 2>/dev/null)"
+}
+
+load_conf
+case "${1:-}" in
+  version) [ $# -eq 1 ] || die "usage"; echo "$WRAPPER_VERSION" ;;
+  preflight|check|migration-plan|backup|migrate)
+    [ $# -eq 2 ] || die "usage: $1 <release-sha>"
+    cmd=${1//-/_}; "cmd_$cmd" "$2" ;;
+  restart) [ $# -eq 1 ] || die "usage"; cmd_restart ;;
+  status) [ $# -eq 1 ] || die "usage"; cmd_status ;;
+  *) die "usage: version | preflight|check|migration-plan|backup|migrate <sha> | restart | status" ;;
+esac

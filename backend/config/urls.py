@@ -1,4 +1,6 @@
 import os
+import re
+from pathlib import Path
 from django.contrib import admin
 from django.urls import path, include
 from django.http import JsonResponse, HttpResponse
@@ -45,6 +47,22 @@ def _database_instance_id():
     return _db_instance
 
 
+_RELEASE_REVISION = None
+
+
+def _release_revision():
+    """Commit of a release-directory deploy: the deploy writes it to <release>/REVISION
+    (deploy/vps/deploy-production.sh). Read once; '' when absent (dev, desktop, Render)."""
+    global _RELEASE_REVISION
+    if _RELEASE_REVISION is None:
+        try:
+            text = (Path(settings.BASE_DIR).parent / 'REVISION').read_text(encoding='ascii').strip()
+            _RELEASE_REVISION = text if re.fullmatch(r'[0-9a-f]{7,40}', text) else ''
+        except (OSError, ValueError):
+            _RELEASE_REVISION = ''
+    return _RELEASE_REVISION
+
+
 def health_live_view(request):
     """Liveness only: "this process is up and serving". Touches no database, on purpose.
 
@@ -57,7 +75,7 @@ def health_live_view(request):
     database problem, so the database is not part of liveness. /api/health/ keeps reporting
     database, migrations and the rest for people and the frontend banner.
     """
-    response = JsonResponse({"status": "ok", "commit": (os.environ.get('RENDER_GIT_COMMIT') or '')[:7] or None})
+    response = JsonResponse({"status": "ok", "commit": (os.environ.get('RENDER_GIT_COMMIT') or _release_revision())[:7] or None})
     response['Cache-Control'] = 'no-store'
     return response
 

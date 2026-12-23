@@ -20,6 +20,11 @@ export const DEFAULT_DEPLOYED_API_URL = 'https://g-trade-backend.onrender.com';
 // fails with a bare 404. Comparing versions turns that into one clear "redeploy the backend".
 export const REQUIRED_API_VERSION = 2;
 
+// Build-time switch, inlined by Vite. An empty VITE_API_URL cannot express "same origin" (it is
+// falsy and would fall through to the Render default), hence a flag of its own.
+const isSameOriginBuild = () =>
+  String(import.meta.env.VITE_SAME_ORIGIN_API || '').toLowerCase() === 'true';
+
 const isLocalhost = () =>
   /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
 
@@ -50,6 +55,9 @@ export function resolveApiBaseUrl() {
     /* private mode / blocked storage — fall through to the build-time value */
   }
   if (override) return override.replace(/\/+$/, '');
+  // Self-hosted production (the VPS build: VITE_SAME_ORIGIN_API=true): nginx serves this SPA and
+  // proxies /api/ to the backend on the same host, so every request stays same-origin.
+  if (isSameOriginBuild()) return '';
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
   return isLocalhost() ? '' : DEFAULT_DEPLOYED_API_URL;
 }

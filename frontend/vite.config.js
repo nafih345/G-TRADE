@@ -28,6 +28,16 @@ export default defineConfig(({ mode, command }) => {
   // is served by the shop's own server and must not reach out to the internet on load, so the
   // cloud preconnect and the Google Fonts stylesheet are dropped (system fonts are used).
   const isLocalEdition = (env.VITE_EDITION || process.env.VITE_EDITION) === 'local'
+  // Self-hosted production build (VITE_SAME_ORIGIN_API=true): the API is same-origin, so the
+  // preconnect to the Render backend in index.html is dropped.
+  const isSameOriginBuild = String(env.VITE_SAME_ORIGIN_API || process.env.VITE_SAME_ORIGIN_API || '').toLowerCase() === 'true'
+  const sameOriginHtml = {
+    name: 'gtrade-same-origin-html',
+    transformIndexHtml(html) {
+      if (!isSameOriginBuild) return html
+      return html.split('\n').filter((line) => !/rel="preconnect"[^>]*onrender\.com/.test(line)).join('\n')
+    },
+  }
   const localEditionHtml = {
     name: 'gtrade-local-edition-html',
     transformIndexHtml(html) {
@@ -45,7 +55,7 @@ export default defineConfig(({ mode, command }) => {
 
   return {
     base: './',
-    plugins: [react(), localEditionHtml],
+    plugins: [react(), localEditionHtml, sameOriginHtml],
     define: { __GTRADE_EDITION__: JSON.stringify(isLocalEdition ? 'local' : 'cloud') },
     build: {
       outDir: isLocalEdition ? 'dist-local' : 'dist',

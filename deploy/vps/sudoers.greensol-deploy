@@ -1,0 +1,7 @@
+# /etc/sudoers.d/greensol-deploy   (root:root 0440 — install with: visudo -cf <file> first)
+#
+# The deploy user may run exactly ONE program as root: the root-owned wrapper, which validates
+# every argument itself (fixed subcommands, 40-hex release ids). No shell, no systemctl, no
+# chown, no editor. Release code never runs as root: the wrapper drops to `greensol` first.
+Defaults:greensol-deploy env_reset, !requiretty, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+greensol-deploy ALL=(root) NOPASSWD: /usr/local/sbin/greensol-deployctl
