@@ -11,6 +11,8 @@
 #   dry-run      also build + verify the release on the VPS; production is not changed
 #   live         full deployment
 # A manual run (Actions > this workflow > Run workflow) picks dry-run or live explicitly.
+# The VPS is only ever contacted from main, and only for main's newest commit. A dry run counts too:
+# it runs the release's code against the production database (read-only checks).
 #
 # The repository is public: never print anything secret. Secrets used: VPS_HOST, VPS_USER,
 # VPS_PORT, VPS_KNOWN_HOSTS, VPS_SSH_PRIVATE_KEY.
@@ -29,6 +31,13 @@ on:
 
 permissions:
   contents: read
+
+# One run at a time, tests included, in the order of the pushes: a newer push waits (and replaces one
+# already waiting) and never cancels a running deployment. On the whole workflow, not just the deploy
+# job: otherwise an older push with slower tests could reach the server after a newer one.
+concurrency:
+  group: production-vps-deploy-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PYTHON_VERSION: ${{ vars.VPS_PYTHON_VERSION || '3.12' }}
@@ -65,20 +74,23 @@ jobs:
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then mode=$INPUT_MODE; else mode=${VAR_MODE:-off}; fi
           case "$mode" in off|dry-run|live) ;; *) echo "::error::PRODUCTION_DEPLOY_MODE must be off, dry-run or live"; exit 1 ;; esac
+          if [ "$mode" != off ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::$mode is only allowed from main (this run is on $GITHUB_REF)"; exit 1
+          fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Deploy mode for ${GITHUB_SHA}: **$mode**" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -89,7 +101,8 @@ jobs:
           bash -n deploy/vps/deploy-production.sh
           bash -n deploy/vps/greensol-deployctl
           bash -n deploy/vps/inspect-vps.sh
-          shellcheck --severity=error deploy/vps/deploy-production.sh deploy/vps/greensol-deployctl deploy/vps/inspect-vps.sh
+          bash -n deploy/vps/greensol-backup-check
+          shellcheck --severity=error deploy/vps/deploy-production.sh deploy/vps/greensol-deployctl deploy/vps/inspect-vps.sh deploy/vps/greensol-backup-check
 
       - name: Backend dependencies
         run: python -m pip install --disable-pip-version-check -r backend/requirements.txt
@@ -155,7 +168,7 @@ jobs:
           sha256sum release.tar.gz | cut -c1-64 > release.tar.gz.sha256
           echo "bundle: $(du -h release.tar.gz | cut -f1), sha256 $(cat release.tar.gz.sha256)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: release-${{ github.sha }}
           path: |
@@ -167,14 +180,11 @@ jobs:
   deploy:
     name: Deploy to VPS (${{ needs.test.outputs.mode }})
     needs: test
-    if: needs.test.outputs.mode == 'dry-run' || needs.test.outputs.mode == 'live'
+    if: github.ref == 'refs/heads/main' && (needs.test.outputs.mode == 'dry-run' || needs.test.outputs.mode == 'live')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    # One production deployment at a time; a newer push waits instead of cancelling a running one.
-    concurrency:
-      group: production-vps-deploy
-      cancel-in-progress: false
-    # Optional extra gate: add required reviewers to this environment in the repository settings.
+    # In the repository settings, limit this environment to the branch main and keep the VPS_* secrets
+    # in it: that also holds if a branch edits this file. Required reviewers are an optional extra gate.
     environment:
       name: production
       url: https://greensolerp.com
@@ -183,12 +193,12 @@ jobs:
       SHA: ${{ github.sha }}
       REMOTE: /opt/greensol/deploy/deploy-production.sh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: deploy/vps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: release-${{ github.sha }}
           path: bundle
@@ -223,12 +233,21 @@ jobs:
             ServerAliveInterval 30
             ServerAliveCountMax 10
           EOF
+          # The key must be tied to deploy-production.sh (README, 'Restrict the key'): anything else is refused.
+          if ssh vps true 2>/dev/null; then
+            echo "::error::The deploy key can run any command on the VPS. Restrict it first (deploy/vps/README.md, 'Restrict the key')."; exit 1
+          fi
           ssh vps "$REMOTE status" > status.txt
           sed -n 's/^\(script_version\|wrapper_version\|current\|previous\)=/  \1=/p' status.txt
-          installed=$(sed -n 's/^script_sha256=//p' status.txt)
-          wanted=$(sha256sum deploy/vps/deploy-production.sh | cut -c1-64)
-          if [ "$installed" != "$wanted" ]; then
-            echo "::warning::The VPS runs a different deploy-production.sh than this commit. Update it on the server (deploy/vps/README.md, 'Updating the deploy scripts')."
+          # The scripts on the server are installed by hand. They must be exactly the ones of this commit.
+          differs=""
+          for pair in script:deploy-production.sh wrapper:greensol-deployctl gate:migration_gate.py; do
+            installed=$(sed -n "s/^${pair%%:*}_sha256=//p" status.txt)
+            wanted=$(sha256sum "deploy/vps/${pair#*:}" | cut -c1-64)
+            [ "$installed" = "$wanted" ] || differs="$differs ${pair#*:}"
+          done
+          if [ -n "$differs" ]; then
+            echo "::error::Different on the VPS than in this commit:$differs. Update there first (deploy/vps/README.md, 'Updating the deploy scripts')."; exit 1
           fi
 
       - name: Upload release bundle
@@ -236,8 +255,22 @@ jobs:
           sum=$(cat bundle/release.tar.gz.sha256)
           ssh vps "$REMOTE receive $SHA $sum" < bundle/release.tar.gz
 
+      # Catches a re-run of an old workflow run, and a push that arrived while the tests ran.
+      - name: Only the newest commit of main
+        run: |
+          newest=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          [ -n "$newest" ] || { echo "::error::cannot read main's newest commit; nothing was deployed"; exit 1; }
+          if [ "$newest" != "$SHA" ]; then
+            echo "::error::$SHA is no longer the newest commit of main ($newest is); nothing was deployed. To go back to an older release use 'rollback' on the server."; exit 1
+          fi
+
       - name: Deploy (${{ env.MODE }})
-        run: ssh vps "$REMOTE deploy $SHA $MODE"
+        run: |
+          rc=0; ssh vps "$REMOTE deploy $SHA $MODE" || rc=$?
+          if [ "$rc" = 255 ]; then
+            echo "::error::The connection to the VPS was lost. The deploy goes on there by itself: check 'deploy-production.sh status' and its log before running anything again."
+          fi
+          exit "$rc"
 
       - name: Verify from outside
         if: env.MODE == 'live'

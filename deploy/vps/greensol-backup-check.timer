@@ -1,0 +1,10 @@
+# /etc/systemd/system/greensol-backup-check.timer   (root:root 0644)
+[Unit]
+Description=GreenSol ERP: hourly backup check
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

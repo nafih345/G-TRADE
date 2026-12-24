@@ -26,8 +26,10 @@ umask 022
 export PATH=/usr/local/bin:/usr/bin:/bin
 export LC_ALL=C.UTF-8
 
-readonly SCRIPT_VERSION=1
-readonly EXPECTED_WRAPPER_VERSION=1
+# Raise SCRIPT_VERSION with every change here, and EXPECTED_WRAPPER_VERSION together with
+# WRAPPER_VERSION in greensol-deployctl, so that scripts of different age never work together.
+readonly SCRIPT_VERSION=2
+readonly EXPECTED_WRAPPER_VERSION=2
 readonly ROOT=/opt/greensol/deploy
 readonly RELEASES=$ROOT/releases
 readonly SHARED=$ROOT/shared
@@ -36,7 +38,9 @@ readonly STATE=$SHARED/state
 readonly TMP=$ROOT/tmp
 readonly LOGS=$ROOT/logs
 readonly CURRENT=$ROOT/current
-readonly CTL="sudo -n /usr/local/sbin/greensol-deployctl"
+readonly WRAPPER=/usr/local/sbin/greensol-deployctl
+readonly GATE=/usr/local/lib/greensol-deploy/migration_gate.py
+readonly CTL="sudo -n $WRAPPER"
 readonly MAX_BUNDLE_BYTES=$((400 * 1024 * 1024))
 
 # Non-secret settings; $SHARED/deploy.env may override them (KEY=VALUE lines, see README).
@@ -53,6 +57,11 @@ step() { echo; echo "==> $*"; }
 
 [ "$(id -un)" = greensol-deploy ] || die "run as greensol-deploy"
 
+# Started by hand from root's shell the working directory may be unreadable (/root), which breaks
+# child processes such as Python's parallel byte-compile.
+SELF=$(readlink -f "$0"); readonly SELF
+cd "$ROOT"
+
 load_settings() {
   local f=$SHARED/deploy.env key value
   [ -f "$f" ] || return 0
@@ -60,7 +69,7 @@ load_settings() {
     key=${key//[[:space:]]/}; value=${value%%#*}; value=$(echo "$value" | xargs)
     case "$key" in
       ''|\#*) ;;
-      PYTHON_BIN) [[ $value =~ ^/usr(/local)?/bin/python3(\.[0-9]+)?$ ]] || die "bad PYTHON_BIN"; PYTHON_BIN=$value ;;
+      PYTHON_BIN) [[ $value =~ ^(/usr(/local)?|/opt/greensol/python/[A-Za-z0-9][A-Za-z0-9._-]*)/bin/python3(\.[0-9]+)?$ ]] || die "bad PYTHON_BIN"; PYTHON_BIN=$value ;;
       PIP_CONSTRAINTS) [[ $value =~ ^$SHARED/[A-Za-z0-9._-]+$ || -z $value ]] || die "bad PIP_CONSTRAINTS"; PIP_CONSTRAINTS=$value ;;
       KEEP_RELEASES) [[ $value =~ ^[0-9]+$ ]] && (( value >= 2 )) || die "bad KEEP_RELEASES"; KEEP_RELEASES=$value ;;
       LOCAL_HEALTH_URL) [[ $value =~ ^http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9/_-]*$ ]] || die "bad LOCAL_HEALTH_URL"; LOCAL_HEALTH_URL=$value ;;
@@ -76,9 +85,26 @@ valid_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 start_log() {
   mkdir -p "$LOGS"; chmod 700 "$LOGS"
   LOG_FILE="$LOGS/deploy-$(date -u +%Y%m%d-%H%M%S)-$1.log"
-  exec > >(tee -a "$LOG_FILE") 2>&1
+  # A lost SSH connection must not stop a deploy halfway (between the switch and the health check
+  # there would be no rollback). So hang-ups and closed pipes are ignored, and the output goes
+  # through a reader that keeps writing the log when nobody is listening any more.
+  trap '' HUP PIPE
+  exec > >(copy_output) 2>&1
   say "log: $LOG_FILE"
 }
+
+copy_output() {
+  local line
+  trap '' HUP PIPE INT TERM
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line" 2>/dev/null >> "$LOG_FILE" || true
+    printf '%s\n' "$line" 2>/dev/null || true
+  done
+}
+
+# From the first change to production until it is verified (or rolled back), Ctrl-C and a plain
+# kill are ignored too.
+no_interrupts() { trap '' INT TERM; }
 
 lock() {
   exec 9>"$ROOT/.deploy.lock"
@@ -121,7 +147,8 @@ resolve_python() {
 }
 
 extract_release() {
-  local sha=$1 bundle="$TMP/$sha.tar.gz" dest=$2
+  local sha=$1 dest=$2
+  local bundle="$TMP/$sha.tar.gz"
   [ -f "$bundle" ] || die "no bundle for $sha (run receive first)"
   echo "$(cat "$bundle.sha256")  $bundle" | sha256sum -c --quiet - || die "bundle checksum mismatch"
   # Refuse anything but plain files/dirs under release/ - no absolute paths, '..', links or devices.
@@ -202,9 +229,11 @@ build_release() {
 
 # ---- health -------------------------------------------------------------------------------------
 wait_local_health() {  # wait_local_health <expected-commit-prefix or ''>
-  local want=$1 deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) body=""
+  # Real host name: ALLOWED_HOSTS of an older release may not list 127.0.0.1, and a 400 here would
+  # make a good rollback look broken.
+  local want=$1 deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) body="" host=${PUBLIC_URL#https://}
   while (( $(date +%s) < deadline )); do
-    body=$(curl -fsS --max-time 5 -H 'X-Forwarded-Proto: https' "$LOCAL_HEALTH_URL" 2>/dev/null || true)
+    body=$(curl -fsS --max-time 5 -H "Host: $host" -H 'X-Forwarded-Proto: https' "$LOCAL_HEALTH_URL" 2>/dev/null || true)
     if [[ $body == *'"status": "ok"'* || $body == *'"status":"ok"'* ]]; then
       if [ -z "$want" ] || [[ $body == *"\"${want:0:7}\""* ]]; then
         say "local health OK: $body"; return 0
@@ -255,7 +284,7 @@ rollback_to() {  # rollback_to <name>; returns non-zero if the rollback itself i
 }
 
 prune() {
-  local cur prev keep=() n=0 d
+  local cur prev n=0 d
   cur=$(current_target); prev=$(cat "$STATE/previous" 2>/dev/null || true)
   while IFS= read -r d; do
     d=$(basename "$d")
@@ -276,6 +305,11 @@ prune() {
   find "$LOGS" -maxdepth 1 -name 'deploy-*.log' -mtime +120 -delete 2>/dev/null || true
 }
 
+require_backup_window() {
+  step "ERP backup window"
+  $CTL backup-window || die "an ERP backup or restore is running or about to (or its state is unknown). Nothing was changed; deploy again later."
+}
+
 # ---- deploy -------------------------------------------------------------------------------------
 cmd_deploy() {
   local sha=$1 mode=$2
@@ -289,6 +323,9 @@ cmd_deploy() {
   [ "$wv" = "$EXPECTED_WRAPPER_VERSION" ] || die "greensol-deployctl is v$wv, this script needs v$EXPECTED_WRAPPER_VERSION: reinstall it (README)"
   local before; before=$(current_target)
   say "currently live: ${before:-<none: pipeline not cut over yet>}"
+
+  # Early, to fail before the build; checked again right before anything changes.
+  [ "$mode" != live ] || require_backup_window
 
   build_release "$sha"
 
@@ -319,6 +356,8 @@ cmd_deploy() {
   fi
   [ -n "$before" ] || die "no current release: complete the one-time cut-over (README step 'Cut over') before a live deploy"
 
+  require_backup_window
+  no_interrupts
   if [ "$gate" = 10 ]; then
     step "Apply migrations"
     $CTL migrate "$sha"
@@ -354,8 +393,11 @@ cmd_rollback() {
   [ -n "$target" ] || die "no previous release recorded; name one: rollback <sha>|legacy"
   [[ $target == legacy ]] || valid_sha "$target" || die "bad release name"
   [ -f "$RELEASES/$target/.complete" ] || [ "$target" = legacy ] || die "release $target is not a complete build"
+  # A rollback is an emergency: warn, never refuse.
+  $CTL backup-window || say "WARNING: an ERP backup or restore may be interrupted by this rollback; check the backup history afterwards"
   local before; before=$(current_target)
   [ "$before" != "$target" ] || die "$target is already live"
+  no_interrupts
   echo "$before" > "$STATE/previous"
   rollback_to "$target" || die "rollback to $target is unhealthy: manual intervention needed"
   [ "$target" = legacy ] || check_public "$target" || say "WARNING: public check failed after rollback"
@@ -365,8 +407,10 @@ cmd_rollback() {
 cmd_status() {
   load_settings
   echo "script_version=$SCRIPT_VERSION"
-  echo "script_sha256=$(sha256sum "$0" | cut -c1-64)"
+  echo "script_sha256=$(sha256sum "$SELF" | cut -c1-64)"
   echo "wrapper_version=$($CTL version 2>/dev/null || echo unavailable)"
+  echo "wrapper_sha256=$(sha256sum "$WRAPPER" 2>/dev/null | cut -c1-64)"
+  echo "gate_sha256=$(sha256sum "$GATE" 2>/dev/null | cut -c1-64)"
   echo "current=$(current_target)"
   echo "previous=$(cat "$STATE/previous" 2>/dev/null || true)"
   echo "releases=$(ls -1t "$RELEASES" 2>/dev/null | tr '\n' ' ')"
@@ -381,7 +425,7 @@ cmd_ssh() {
   read -r -a words <<<"$cmdline"
   [ "${words[0]:-}" = "$ROOT/deploy-production.sh" ] && words=("${words[@]:1}")
   case "${words[0]:-}" in
-    receive|deploy|rollback|status) exec "$0" "${words[@]}" ;;
+    receive|deploy|rollback|status) exec "$SELF" "${words[@]}" ;;
     *) die "rejected command" ;;
   esac
 }

@@ -10,7 +10,7 @@
 #   * release code / virtualenv NEVER run as root: Python runs only after setpriv drops to the
 #     app user (greensol). Root itself runs only system binaries (pg_dump, systemctl, stat ...)
 #   * secrets from /etc/greensol/erp.env go to the child's environment, never to argv or output
-#   * root writes only to root-owned locations (/var/backups/greensol, /var/lib/greensol-deploy)
+#   * root writes only to root-owned locations (/var/backups/greensol-predeploy, /var/lib/greensol-deploy)
 #
 #   greensol-deployctl version
 #   greensol-deployctl preflight      <release-sha>
@@ -18,16 +18,20 @@
 #   greensol-deployctl migration-plan <release-sha>     the gate's verdict; changes nothing
 #   greensol-deployctl backup         <release-sha>     pg_dump -Fc + pg_restore -l validation
 #   greensol-deployctl migrate        <release-sha>     only if the gate permits AND a fresh backup exists
+#   greensol-deployctl backup-window                   exit 30 while an ERP backup/restore runs or is about to
 #   greensol-deployctl restart                         restart greensol-gunicorn
 #   greensol-deployctl status
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C.UTF-8
+trap '' HUP   # a closed terminal must not stop a migration or restart halfway
 
-readonly WRAPPER_VERSION=1
+# Raise with every change here, together with EXPECTED_WRAPPER_VERSION in deploy-production.sh.
+readonly WRAPPER_VERSION=2
 readonly APP_USER=greensol
 readonly DEPLOY_USER=greensol-deploy
+readonly WEB_USER=www-data
 readonly DEPLOY_ROOT=/opt/greensol/deploy
 readonly RELEASES="$DEPLOY_ROOT/releases"
 readonly VENVS="$DEPLOY_ROOT/shared/venvs"
@@ -41,10 +45,11 @@ readonly BACKUP_FRESH_MINUTES=90
 
 # Defaults; /etc/greensol/deploy.conf (root-owned) may override only these keys.
 MIGRATION_POLICY=manual
-DB_BACKUP_DIR=/var/backups/greensol
+DB_BACKUP_DIR=/var/backups/greensol-predeploy
 DB_BACKUP_KEEP=14
 MIN_FREE_MB=2048
 MIN_TOC_ENTRIES=100
+BACKUP_GUARD_MINUTES=30
 
 die() { echo "deployctl: ERROR: $*" >&2; exit 1; }
 say() { echo "deployctl: $*"; }
@@ -75,6 +80,7 @@ load_conf() {
       DB_BACKUP_KEEP) [[ $value =~ ^[0-9]{1,3}$ ]] && (( value >= 3 )) || die "bad DB_BACKUP_KEEP (>=3)"; DB_BACKUP_KEEP=$value ;;
       MIN_FREE_MB) [[ $value =~ ^[0-9]{2,7}$ ]] || die "bad MIN_FREE_MB"; MIN_FREE_MB=$value ;;
       MIN_TOC_ENTRIES) [[ $value =~ ^[0-9]{1,6}$ ]] || die "bad MIN_TOC_ENTRIES"; MIN_TOC_ENTRIES=$value ;;
+      BACKUP_GUARD_MINUTES) [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value >= 5 )) || die "bad BACKUP_GUARD_MINUTES (>=5)"; BACKUP_GUARD_MINUTES=$((10#$value)) ;;
       *) die "unknown key in $CONF_FILE: $key" ;;
     esac
   done < "$CONF_FILE"
@@ -99,6 +105,9 @@ load_env_file() {
 }
 env_val() { printf '%s' "${ENVV[$1]:-}"; }
 is_false() { [[ ${1,,} =~ ^(0|false|no|off)$ ]]; }
+# Exactly the values apps/common/startup.py treats as "off". Anything else, "off" included, makes
+# the app apply migrations by itself on every gunicorn start.
+auto_migrate_off() { [[ ${1,,} =~ ^(0|false|no)$ ]]; }
 
 # ---- release validation -----------------------------------------------------------------------
 RELEASE=""
@@ -136,6 +145,19 @@ run_app_python() {  # run_app_python <args...>   (cwd = release backend)
   )
 }
 
+readable_by() {  # readable_by <user> <path>
+  setpriv --reuid="$1" --regid="$1" --init-groups --no-new-privs -- test -r "$2"
+}
+
+# Pre-deploy dumps hold the whole database and are written by root, so the folder must be root's
+# alone: in a folder another user controls (/var/backups/greensol belongs to postgres) that user
+# could swap a file for a symlink.
+ensure_backup_dir() {
+  mkdir -p "$DB_BACKUP_DIR"
+  [ ! -L "$DB_BACKUP_DIR" ] && root_owned_not_writable "$DB_BACKUP_DIR" || \
+    die "$DB_BACKUP_DIR must be a root-owned folder, not group/world writable"
+}
+
 as_app_writable_dir() {  # true if the app user can write the directory
   setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs -- test -d "$1" -a -w "$1" -a -x "$1"
 }
@@ -151,7 +173,7 @@ gate() {  # gate [extra args]  -> exit code of migration_gate.py
 # ---- subcommands ------------------------------------------------------------------------------
 cmd_preflight() {
   local fail=0 k
-  for k in setpriv pg_dump pg_restore systemctl flock curl; do
+  for k in setpriv psql pg_dump pg_restore systemctl flock curl; do
     command -v "$k" >/dev/null || { say "missing command: $k"; fail=1; }
   done
   load_env_file
@@ -167,8 +189,14 @@ cmd_preflight() {
   fi
   [ "$(env_val DEPLOYMENT_ENVIRONMENT)" = production ] || { say "DEPLOYMENT_ENVIRONMENT must be 'production'"; fail=1; }
   is_false "$(env_val DEBUG)" || { say "DEBUG must be False"; fail=1; }
-  is_false "$(env_val AUTO_MIGRATE)" || { say "AUTO_MIGRATE must be False (migrations are applied only by the gated deploy)"; fail=1; }
+  auto_migrate_off "$(env_val AUTO_MIGRATE)" || { say "AUTO_MIGRATE must be False, 0 or no (migrations are applied only by the gated deploy)"; fail=1; }
+  if [ -n "$(env_val BACKUP_SCHEDULER_ENABLED)" ] && [ -z "$(env_val BACKUP_SCHEDULER)" ]; then
+    say "WARNING: BACKUP_SCHEDULER_ENABLED is ignored by the app; set BACKUP_SCHEDULER"
+  fi
   [ -n "$(env_val EXPECTED_DATABASE_NAME)" ] || say "WARNING: EXPECTED_DATABASE_NAME not set"
+  if [[ $(env_val BACKUP_SCHEDULER) =~ ^(0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo])$ ]]; then
+    say "WARNING: BACKUP_SCHEDULER is off: the ERP's own automatic backups never run"
+  fi
   for k in MEDIA_ROOT BACKUP_DIR LOG_DIR; do
     local d; d=$(env_val $k)
     [ -n "$d" ] || continue
@@ -185,9 +213,16 @@ cmd_preflight() {
   if setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs -- test -w "$RELEASE/backend"; then
     say "release is writable by $APP_USER (must be read-only to the app)"; fail=1
   fi
+  # The folders above a release decide this too (a 0750 /opt/greensol/deploy hides every release).
+  for k in backend/manage.py backend/gunicorn.conf.py venv/bin/gunicorn; do
+    readable_by "$APP_USER" "$RELEASE/$k" || { say "$APP_USER cannot read $k of the release"; fail=1; }
+  done
+  for k in frontend/dist/index.html backend/static/admin/css/base.css; do
+    readable_by "$WEB_USER" "$RELEASE/$k" || { say "nginx ($WEB_USER) cannot read $k of the release"; fail=1; }
+  done
   say "release: $1 (venv $(basename "$VENV"))"
   say "migration policy: $MIGRATION_POLICY"
-  mkdir -p "$DB_BACKUP_DIR"
+  ensure_backup_dir
   local free_mb; free_mb=$(df -Pm "$DB_BACKUP_DIR" | awk 'NR==2 {print $4}')
   say "free space for database backups: ${free_mb} MB (minimum ${MIN_FREE_MB})"
   (( free_mb >= MIN_FREE_MB )) || { say "not enough free disk space"; fail=1; }
@@ -224,7 +259,8 @@ db_conn_env() {  # exports PG* for pg_dump from DB_*; the password travels only 
 cmd_backup() {
   load_env_file; validate_release "$1"
   local sha=$1 ts out tmp toc size
-  mkdir -p "$DB_BACKUP_DIR" "$STATE_DIR"; chmod 700 "$STATE_DIR"
+  ensure_backup_dir
+  mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
   ts=$(date -u +%Y%m%d_%H%M%S)
   out="$DB_BACKUP_DIR/predeploy_${ts}_${sha:0:12}.dump"
   tmp="$out.partial"
@@ -250,15 +286,50 @@ cmd_backup() {
   done < <(ls -1t "$DB_BACKUP_DIR"/predeploy_*.dump 2>/dev/null | tail -n +$((DB_BACKUP_KEEP + 1)))
 }
 
+# A gunicorn restart kills an ERP backup or restore in progress, and an interrupted scheduled backup
+# is not retried until the next night. Rows whose heartbeat stopped (a dead process) do not count;
+# nor does a backup long overdue, which a restart is what gets going again.
+backup_activity() {  # prints one line per reason to wait; nothing = clear. Fails if it cannot tell.
+  (
+    db_conn_env
+    export PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000'
+    psql -XAtq -v ON_ERROR_STOP=1 -v mins="$BACKUP_GUARD_MINUTES" <<'SQL'
+SELECT 'a backup is running' FROM security_backuprecord
+ WHERE status IN ('QUEUED', 'RUNNING') AND coalesce(heartbeat_at, created_at) > now() - interval '3 minutes'
+UNION ALL
+SELECT 'a restore is running' FROM security_restorejob
+ WHERE status IN ('QUEUED', 'RUNNING') AND coalesce(heartbeat_at, created_at) > now() - interval '3 minutes'
+UNION ALL
+SELECT 'an automatic backup is due at ' || to_char(next_run_at AT TIME ZONE 'UTC', 'HH24:MI "UTC"')
+  FROM (SELECT enabled, next_run_at FROM security_backupschedule
+        UNION ALL SELECT enabled, next_run_at FROM security_tenantbackupschedule) s
+ WHERE enabled AND next_run_at BETWEEN now() - make_interval(mins => :mins) AND now() + make_interval(mins => :mins);
+SQL
+  )
+}
+
+cmd_backup_window() {
+  load_env_file
+  local busy; busy=$(backup_activity) || die "cannot tell whether an ERP backup is running; refusing"
+  [ -z "$busy" ] && { say "no ERP backup running or due within $BACKUP_GUARD_MINUTES min"; return 0; }
+  while IFS= read -r line; do say "WAIT: $line"; done <<<"$busy"
+  return 30
+}
+
 cmd_migrate() {
   load_env_file; validate_release "$1"
-  local sha=$1 rc=0
+  local sha=$1 rc=0 wd
+  # Before the cut-over the service still runs the old fixed path: a new release could not go live,
+  # so its migrations must not be applied either.
+  wd=$(systemctl show -p WorkingDirectory --value "$SERVICE" 2>/dev/null || true)
+  [ "$wd" = "$DEPLOY_ROOT/current/backend" ] || die "$SERVICE does not run from $DEPLOY_ROOT/current yet (cut-over not done); nothing was applied"
   gate || rc=$?
   case $rc in
     0) say "nothing to migrate"; return 0 ;;
     10) ;;
     *) die "migration gate refused (exit $rc); nothing was applied" ;;
   esac
+  cmd_backup_window || die "an ERP backup is running or about to; nothing was applied"
   local marker="$STATE_DIR/backup-$sha.ok" made
   [ -f "$marker" ] || die "no validated backup for this release; run 'backup' first"
   made=$(awk '{print $1}' "$marker")
@@ -294,7 +365,8 @@ case "${1:-}" in
   preflight|check|migration-plan|backup|migrate)
     [ $# -eq 2 ] || die "usage: $1 <release-sha>"
     cmd=${1//-/_}; "cmd_$cmd" "$2" ;;
+  backup-window) [ $# -eq 1 ] || die "usage"; cmd_backup_window ;;
   restart) [ $# -eq 1 ] || die "usage"; cmd_restart ;;
   status) [ $# -eq 1 ] || die "usage"; cmd_status ;;
-  *) die "usage: version | preflight|check|migration-plan|backup|migrate <sha> | restart | status" ;;
+  *) die "usage: version | preflight|check|migration-plan|backup|migrate <sha> | backup-window | restart | status" ;;
 esac

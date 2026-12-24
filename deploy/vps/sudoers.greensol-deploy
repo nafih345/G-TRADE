@@ -3,5 +3,8 @@
 # The deploy user may run exactly ONE program as root: the root-owned wrapper, which validates
 # every argument itself (fixed subcommands, 40-hex release ids). No shell, no systemctl, no
 # chown, no editor. Release code never runs as root: the wrapper drops to `greensol` first.
-Defaults:greensol-deploy env_reset, !requiretty, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+#
+# Ubuntu 26.04 runs sudo-rs. It always resets the environment, does not know requiretty, and does
+# not match wildcards in arguments, so there is no Defaults line and no argument pattern here. The
+# wrapper sets its own PATH.
 greensol-deploy ALL=(root) NOPASSWD: /usr/local/sbin/greensol-deployctl

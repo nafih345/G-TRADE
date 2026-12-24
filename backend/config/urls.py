@@ -307,8 +307,10 @@ if getattr(settings, 'GTRADE_EDITION', '') == 'local':
                     path('api/local/daily-backup/flush/', DailyBackupFlushView.as_view())]
 
 # The Windows local edition (config/settings_local.py) has DEBUG off and no cloud flag, but nginx
-# proxies /media/ here so the same public-only rule applies.
-if settings.DEBUG or getattr(settings, 'IS_CLOUD', False) or getattr(settings, 'GTRADE_EDITION', '') == 'local':
+# proxies /media/ here so the same public-only rule applies. A self-hosted production server
+# (DEPLOYMENT_ENVIRONMENT=production) is set up the same way.
+if (settings.DEBUG or getattr(settings, 'IS_CLOUD', False) or getattr(settings, 'IS_SELF_HOSTED_PRODUCTION', False)
+        or getattr(settings, 'GTRADE_EDITION', '') == 'local'):
     # Uploaded files. On Render/Vercel there is no nginx in front of the app and `static()` is a
     # no-op once DEBUG=False, so MEDIA_ROOT is wired up here for both cases.
     #
@@ -317,7 +319,7 @@ if settings.DEBUG or getattr(settings, 'IS_CLOUD', False) or getattr(settings, '
     # folders) and answer 404 here; they are downloaded through authenticated, object-checked
     # endpoints (e.g. /api/purchase/invoices/<id>/attachment/) or a 60-second signed link.
     #
-    # NOTE: the filesystem on these hosts is ephemeral: files uploaded at runtime are lost on
+    # NOTE: the filesystem on Render/Vercel is ephemeral: files uploaded at runtime are lost on
     # the next deploy or restart. Moving MEDIA to object storage is the durable fix.
     from django.urls import re_path as _re_path
     from apps.common.media_paths import public_media_view as _public_media

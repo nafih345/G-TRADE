@@ -1,0 +1,73 @@
+#!/bin/bash
+# greensol-backup-check - is the ERP's own automatic backup really happening?
+#
+# Installed root:root 0755 at /usr/local/bin/greensol-backup-check. greensol-backup-check.timer runs it
+# every hour as the app user (greensol), with /etc/greensol/erp.env as its environment. It only
+# reads: one read-only database query and the size of the newest backup file.
+#
+#   exit 0  OK (or the first scheduled run is still ahead)
+#   exit 1  a problem: shown by `systemctl --failed` and `journalctl -u greensol-backup-check`
+#
+# It exists because a backup that never starts leaves no error anywhere.
+set -uo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C.UTF-8
+SLACK_HOURS=2        # allowed on top of the schedule's own interval
+OVERDUE_MINUTES=60   # a due backup that has not started after this long means no scheduler is running
+MIN_FREE_MB=2048
+
+ok()   { echo "backup-check: OK: $*"; exit 0; }
+fail() { echo "<3>backup-check: FAIL: $*"; exit 1; }   # <3> = journal priority "error"
+
+case "$(printf %s "${BACKUP_SCHEDULER:-True}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|no) fail "BACKUP_SCHEDULER is off in erp.env, so automatic backups never run" ;;
+esac
+[ -n "${DB_NAME:-}" ] && [ -n "${BACKUP_DIR:-}" ] || fail "DB_NAME or BACKUP_DIR is not set (is erp.env loaded?)"
+
+export PGHOST="${DB_HOST:-127.0.0.1}" PGPORT="${DB_PORT:-5432}" PGUSER="${DB_USER:-}" PGPASSWORD="${DB_PASSWORD:-}" \
+       PGDATABASE="$DB_NAME" PGCONNECT_TIMEOUT=15 PGAPPNAME=greensol-backup-check \
+       PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000'
+
+row=$(psql -XAtq -F '|' -v ON_ERROR_STOP=1 -v slack="$SLACK_HOURS" -v overdue="$OVERDUE_MINUTES" 2>&1 <<'SQL'
+WITH s AS (
+  SELECT enabled, next_run_at, last_run_at, last_run_status, now() - make_interval(hours => :slack)
+         - CASE frequency WHEN 'WEEKLY' THEN interval '7 days' WHEN 'MONTHLY' THEN interval '31 days' ELSE interval '1 day' END AS oldest
+  FROM security_backupschedule WHERE id = 1
+), b AS (
+  SELECT filename, file_size, storage_location, completed_at FROM security_backuprecord
+  WHERE backup_type = 'SCHEDULED' AND status = 'SUCCESS' AND verified AND client_tenant_id IS NULL
+  ORDER BY completed_at DESC LIMIT 1
+)
+SELECT CASE
+         WHEN NOT s.enabled THEN 'DISABLED'
+         WHEN s.next_run_at IS NULL OR s.next_run_at < now() - make_interval(mins => :overdue) THEN 'OVERDUE'
+         WHEN b.filename IS NOT NULL AND b.completed_at >= s.oldest THEN 'FRESH'
+         WHEN b.filename IS NULL AND s.last_run_at IS NULL THEN 'PENDING'
+         ELSE 'OLD' END,
+       coalesce(to_char(b.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI "UTC"'), 'never'),
+       coalesce(b.storage_location, ''), coalesce(b.filename, ''), coalesce(b.file_size, 0),
+       coalesce(to_char(s.next_run_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI "UTC"'), 'not planned'),
+       coalesce(nullif(s.last_run_status, ''), 'none')
+FROM s LEFT JOIN b ON true;
+SQL
+) || fail "cannot read the backup status from the database: $(printf '%s\n' "$row" | grep -m1 -iE 'error|fatal' || printf %s "$row" | head -n 1)"
+[ -n "$row" ] || fail "automatic backups were never set up (no schedule in the database)"
+
+IFS='|' read -r state last location file size next status <<<"$row"
+case "$state" in
+  DISABLED) fail "automatic backups are turned off in the ERP (Settings > System Security & Backup)" ;;
+  OVERDUE)  fail "a scheduled backup was due at $next and has not started (is greensol-gunicorn running?)" ;;
+  PENDING)  ok "schedule is on; the first automatic backup is due $next" ;;
+  OLD)      fail "last good automatic backup: $last; last attempt: $status (reason in the ERP's backup history)" ;;
+  FRESH)    ;;
+  *)        fail "unexpected answer from the database" ;;
+esac
+
+if [ "$location" = FILESYSTEM ]; then
+  path=$BACKUP_DIR/$file
+  [ -f "$path" ] || fail "backup file $file is missing from $BACKUP_DIR"
+  actual=$(stat -c %s "$path")
+  [ "$actual" = "$size" ] || fail "backup file $file is $actual bytes, expected $size"
+fi
+free=$(df -Pm "$BACKUP_DIR" | awk 'NR==2 {print $4}')
+[ "${free:-0}" -ge "$MIN_FREE_MB" ] || fail "only ${free:-0} MB free where backups are stored (minimum $MIN_FREE_MB)"
+ok "last automatic backup $last ($size bytes), next $next"

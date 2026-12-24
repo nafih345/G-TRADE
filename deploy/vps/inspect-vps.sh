@@ -1,81 +1,176 @@
 #!/bin/bash
-# READ-ONLY inspection of the production VPS before the deploy pipeline is set up.
-# Run as root:   sudo bash inspect-vps.sh 2>&1 | tee /root/greensol-inspect.txt
+# READ-ONLY inspection of the production VPS (Nginx, Gunicorn, paths, deploy settings).
 #
-# It changes nothing, restarts nothing, and prints no secret values: from erp.env only the
-# variable NAMES are shown (plus DEBUG / AUTO_MIGRATE / DEPLOYMENT_ENVIRONMENT, which are not
-# secret). Lines of the settings diff that mention a key/password/secret are masked.
-# Still: read the output before you paste it anywhere.
+#   Run as root:  bash inspect-vps.sh
+#
+# Prints to the terminal only. It writes no file (not even a report or a temp file), restarts
+# nothing, changes no permission, runs no migration, no Django and no application code.
+#
+#  * /etc/greensol/erp.env: variable NAMES only, never a value.
+#  * systemd Environment= lines: names only. Other config lines that look secret are masked.
+#  * git runs as the owner of the checkout, not as root, with its index refresh disabled.
+#  * `nginx -t` / `nginx -T` are not used: as root they can create missing log files and folders.
+#
+# Masking is a safety net, not a guarantee: read the output before you paste it anywhere.
 set -u
-export LC_ALL=C.UTF-8
-APP=/opt/greensol/app
+set -f                                   # no wildcard expansion of anything read from a file
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 SYSTEMD_PAGER=cat PAGER=cat
+unset BASH_ENV ENV CDPATH PYTHONPATH LD_PRELOAD LD_LIBRARY_PATH
+
+BASE=/opt/greensol
+APP=$BASE/app
+VENV=$BASE/venv-prod
+DEPLOY=$BASE/deploy
+ENV_FILE=/etc/greensol/erp.env
+SERVICE=greensol-gunicorn
+SITE=/etc/nginx/sites-available/greensol-erp
+DOMAIN=greensolerp.com
+
+[ "$(id -u)" -eq 0 ] || { echo "Run this as root (it only reads, but erp.env is root-only)." >&2; exit 1; }
+
 sec() { echo; echo "===== $* ====="; }
-mask() { sed -E 's/((SECRET|PASSWORD|PASSWD|TOKEN|KEY)[A-Za-z_]*[[:space:]]*[=:][[:space:]]*).*/\1<masked>/I'; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Hides values in config text: Environment= (with continuation lines), any line naming a secret,
+# user:password@ in URLs, and long random-looking strings.
+mask() {
+  awk '
+    hiding { print "    <continuation hidden>"; hiding = ($0 ~ /\\$/); next }
+    /^[ \t]*Environment[ \t]*=/ {
+      name = $0; sub(/^[ \t]*Environment[ \t]*=[ \t]*["\047]?/, "", name)
+      if (name ~ /^[A-Za-z_][A-Za-z0-9_]*=/) sub(/=.*/, "", name); else name = "?"
+      print "Environment=" name "=<hidden>"; hiding = ($0 ~ /\\$/); next
+    }
+    {
+      low = tolower($0)
+      if (match(low, /secret|passw|pwd|token|api_?key|private|credential|database_url|redis_url|dsn|authorization|bearer/)) {
+        print substr($0, 1, RSTART + RLENGTH - 1) " <rest of line hidden>"; hiding = ($0 ~ /\\$/); next
+      }
+      print
+    }' | sed -E 's#://[^/@[:space:]]+@#://<hidden>@#g; s#[A-Za-z0-9+=_-]{40,}#<long string hidden>#g'
+}
+
+# Shows a config file, masked. Refuses symlinks and non-files outside /etc, because the app user
+# could point one at something only root may read.
+show() {
+  case "$1" in /etc/*) ;; *) [ -L "$1" ] && { echo "(symlink, not read) $1"; return; } ;; esac
+  [ -f "$1" ] || { echo "(absent) $1"; return; }
+  echo "--- $1"; mask < "$1"
+}
+
+perms() {
+  local p
+  for p in "$@"; do
+    if [ -L "$p" ]; then echo "symlink $p -> $(readlink "$p")"
+    elif [ -e "$p" ]; then stat -c '%U:%G %a %n' "$p"
+    else echo "(absent) $p"; fi
+  done
+}
 
 sec "system"
-. /etc/os-release; echo "$PRETTY_NAME  kernel $(uname -r)"
-free -m | head -2; df -hP / /opt /var/backups 2>/dev/null
-for c in python3 python3.12 python3.13 python3.14 node npm git curl flock setpriv pg_dump pg_restore psql nginx redis-cli shellcheck; do
-  printf '%-12s %s\n' "$c" "$(command -v $c 2>/dev/null || echo -)"
+sed -n 's/^PRETTY_NAME=//p' /etc/os-release; uname -r
+free -m | head -n 2
+df -hP / /opt /var/backups 2>/dev/null
+for c in python3 python3.12 python3.13 python3.14 node npm git curl flock setpriv pg_dump pg_restore psql nginx redis-cli; do
+  printf '%-12s %s\n' "$c" "$(command -v "$c" || echo -)"
 done
-python3 -V 2>&1; pg_dump --version 2>&1; ls /usr/lib/postgresql 2>/dev/null; pg_lsclusters 2>/dev/null
-systemctl is-active postgresql redis-server nginx greensol-gunicorn 2>&1 | paste -sd' '
-
-sec "users"
-id greensol; id greensol-deploy
-sudo -l -U greensol-deploy 2>&1 | tail -n +1
-ls -la ~greensol-deploy/.ssh 2>&1
-ssh-keygen -lf ~greensol-deploy/.ssh/authorized_keys 2>&1
-grep -c 'command=' ~greensol-deploy/.ssh/authorized_keys 2>/dev/null | sed 's/^/authorized_keys lines with command=: /'
-
-sec "directories (owner group mode path)"
-for d in /opt/greensol /opt/greensol/app /opt/greensol/app/backend /opt/greensol/app/frontend \
-         /opt/greensol/app/frontend/dist /opt/greensol/app/backend/static /opt/greensol/app/backend/media \
-         /opt/greensol/app/backend/backups /opt/greensol/app/backend/logs /opt/greensol/app/logs \
-         /opt/greensol/app/config /opt/greensol/venv-prod /opt/greensol/deploy /opt/greensol/deploy/releases \
-         /opt/greensol/deploy/shared /opt/greensol/deploy/tmp /etc/greensol /var/backups/greensol /var/log/greensol; do
-  [ -e "$d" ] && stat -c '%U %G %a %n' "$d" || echo "(absent) $d"
+python3 -I -V 2>&1
+ls /usr/lib/postgresql 2>/dev/null
+for s in postgresql redis-server nginx "$SERVICE"; do
+  printf '%-20s %s\n' "$s" "$(systemctl is-active "$s" 2>/dev/null)"
 done
-for d in /opt/greensol/app/backend/media /opt/greensol/app/backend/backups /opt/greensol/app/backend/logs /opt/greensol/app/logs; do
-  [ -d "$d" ] && echo "$d: $(find "$d" -type f 2>/dev/null | wc -l) files, $(du -sh "$d" 2>/dev/null | cut -f1)"
-done
-ls -la /opt/greensol/app/config 2>/dev/null
-echo "where does greensol write? (files owned by greensol under $APP, first 15)"
-find "$APP" -user greensol -not -path '*/node_modules/*' 2>/dev/null | head -15
-ls -la /var/backups/greensol 2>/dev/null | tail -n 8
+echo "-- listening TCP ports:"; ss -H -ltn 2>/dev/null | awk '{print $4}' | sort -u
 
-sec "python environment"
-cat /opt/greensol/venv-prod/pyvenv.cfg 2>&1
-/opt/greensol/venv-prod/bin/python -V 2>&1
-/opt/greensol/venv-prod/bin/python -m pip freeze --all 2>/dev/null | grep -iE '^(django|djangorestframework|gunicorn|psycopg|pillow|pandas|whitenoise|cryptography|redis|django-redis)'
-
-sec "git state of $APP (read-only)"
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$APP"
-git -C "$APP" log -1 --format='HEAD %H %cd %s' 2>&1
-git -C "$APP" branch -vv 2>&1 | head -3
-git -C "$APP" remote -v 2>&1 | sed -E 's#//[^@/]+@#//<credentials>@#'
-echo "-- changed / untracked files:"; git -C "$APP" status --short 2>&1 | head -40
-echo "-- diff of the production-specific edits (secret-looking lines masked):"
-git -C "$APP" diff -- backend/config/settings.py frontend/src/utils/backendStatus.js 2>&1 | mask
+sec "nginx"
+nginx -v 2>&1
+systemctl show nginx -p ActiveState -p ActiveEnterTimestamp -p FragmentPath
+echo "-- enabled sites and conf.d:"
+find /etc/nginx/sites-enabled /etc/nginx/conf.d -mindepth 1 -maxdepth 1 -printf '%p -> %l\n' 2>/dev/null
+show /etc/nginx/nginx.conf
+show "$SITE"
+echo "-- every other config that mentions this app (names only):"
+grep -rlE "greensol|127\.0\.0\.1:8000" /etc/nginx 2>/dev/null
 
 sec "gunicorn service"
-systemctl cat greensol-gunicorn 2>&1 | mask
-systemctl show greensol-gunicorn -p User -p Group -p WorkingDirectory -p ExecStart -p EnvironmentFiles -p MainPID -p ActiveEnterTimestamp 2>&1 | mask
+systemctl cat "$SERVICE" 2>&1 | mask
+echo "-- effective values:"
+systemctl show "$SERVICE" -p User -p Group -p WorkingDirectory -p ExecStart -p ExecReload \
+  -p EnvironmentFiles -p FragmentPath -p DropInPaths -p MainPID -p ActiveState -p ActiveEnterTimestamp \
+  -p NRestarts -p TimeoutStopUSec -p ProtectSystem -p ProtectHome -p ReadWritePaths 2>&1 | mask
+show "$APP/backend/gunicorn.conf.py"
+
+sec "application paths (owner:group mode path)"
+perms "$BASE" "$APP" "$APP/backend" "$APP/backend/config/settings.py" "$APP/frontend" "$APP/frontend/dist" \
+  "$APP/frontend/dist/index.html" "$APP/backend/static" "$APP/backend/staticfiles" "$APP/backend/media" \
+  "$APP/backend/backups" "$APP/backend/logs" "$APP/logs" "$APP/config" "$VENV" /var/backups/greensol /var/log/greensol
+echo "-- data folder sizes (no file names):"
+for d in "$APP/backend/media" "$APP/backend/backups" "$APP/backend/logs" "$APP/logs" /var/backups/greensol; do
+  [ -d "$d" ] && echo "$d: $(find "$d" -type f -printf . 2>/dev/null | wc -c) files, $(du -sh "$d" 2>/dev/null | cut -f1)"
+done
+echo "-- folders under $APP holding files owned by greensol (count, folder; media/backups left out):"
+find "$APP" \( -name node_modules -o -name .git -o -path "$APP/backend/media" -o -path "$APP/backend/backups" \) -prune \
+  -o -type f -user greensol -printf '%h\n' 2>/dev/null | sort | uniq -c | sort -rn | head -n 15
+
+sec "python environment (read from files, venv not executed)"
+if [ -f "$VENV/pyvenv.cfg" ] && [ ! -L "$VENV/pyvenv.cfg" ]; then
+  grep -E '^(home|version|version_info|executable|include-system-site-packages)[[:space:]]*=' "$VENV/pyvenv.cfg"
+else echo "(absent) $VENV/pyvenv.cfg"; fi
+find "$VENV/lib" -maxdepth 3 -type d -name '*.dist-info' -printf '%f\n' 2>/dev/null | sed 's/\.dist-info$//' | sort -f
+
+sec "git state of $APP"
+if [ -d "$APP/.git" ] && have git && have setpriv; then
+  OUID=$(stat -c %u "$APP/.git"); OGID=$(stat -c %g "$APP/.git")
+  echo "(running git as uid $OUID, the owner of .git)"
+  g() {
+    setpriv --reuid="$OUID" --regid="$OGID" --clear-groups --no-new-privs \
+      env -i PATH="$PATH" LC_ALL=C.UTF-8 HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 \
+      git --no-pager -c safe.directory="$APP" -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c core.hooksPath=/dev/null \
+      -C "$APP" "$@" 2>&1
+  }
+  g log -1 --no-show-signature --format='HEAD %H%n%cd'
+  echo "branch: $(g rev-parse --abbrev-ref HEAD)"
+  echo "origin: $(g config --get remote.origin.url | sed -E 's#://[^/@]+@#://<hidden>@#; s#\?.*##')"
+  echo "-- changed / untracked paths (first 40):"; g status --short | head -n 40
+  echo "-- size of the local edits:"; g diff --no-ext-diff --no-textconv --stat | tail -n 40
+  echo "-- setting names on changed lines of settings.py (no values):"
+  g diff --no-ext-diff --no-textconv -U0 -- backend/config/settings.py |
+    sed -nE 's/^([+-])[[:space:]]*([A-Z][A-Z0-9_]*)[[:space:]]*=.*/\1 \2/p' | sort -u
+else echo "skipped: no $APP/.git directory, or git/setpriv missing"; fi
 
 sec "environment file: names only"
-stat -c '%U %G %a %n' /etc/greensol/erp.env
-sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' /etc/greensol/erp.env | sort | paste -sd' '
-grep -E '^[[:space:]]*(DEBUG|AUTO_MIGRATE|DEPLOYMENT_ENVIRONMENT|BACKUP_SCHEDULER|BACKUP_SCHEDULER_ENABLED|DB_HOST|DB_PORT)=' /etc/greensol/erp.env
+perms /etc/greensol "$ENV_FILE"
+if [ -f "$ENV_FILE" ]; then
+  # Upper-case names only, so a stray line of a multi-line key can never be taken for a name.
+  names=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Z][A-Z0-9_]*)[[:space:]]*=.*/\2/p' "$ENV_FILE" | sort)
+  printf '%s\n' "$names" | uniq
+  echo "-- defined more than once: $(printf '%s\n' "$names" | uniq -d | paste -sd' ')"
+  echo "-- names the deploy setup needs:"
+  for n in DEPLOYMENT_ENVIRONMENT AUTO_MIGRATE ALLOWED_HOSTS MEDIA_ROOT BACKUP_DIR LOG_DIR BACKUP_SCHEDULER; do
+    if printf '%s\n' "$names" | grep -qx "$n"; then echo "$n present"; else echo "$n MISSING"; fi
+  done
+fi
 
-sec "nginx site (no secrets in it; certificate paths are not secret)"
-ls -la /etc/nginx/sites-enabled/ 2>&1
-cat /etc/nginx/sites-available/greensol-erp 2>&1
-nginx -t 2>&1 | tail -2
+sec "deploy pipeline settings"
+id greensol 2>&1; id greensol-deploy 2>&1
+perms "$DEPLOY" "$DEPLOY/current" "$DEPLOY/releases" "$DEPLOY/shared" "$DEPLOY/tmp" "$DEPLOY/deploy-production.sh" \
+  /usr/local/sbin/greensol-deployctl /usr/local/lib/greensol-deploy/migration_gate.py \
+  /etc/sudoers.d/greensol-deploy /etc/greensol/deploy.conf /etc/greensol/deploy-approved-migrations
+show /etc/sudoers.d/greensol-deploy
+show /etc/greensol/deploy.conf
+DHOME=$(getent passwd greensol-deploy | cut -d: -f6)
+if [ -n "$DHOME" ]; then
+  AK=$DHOME/.ssh/authorized_keys
+  perms "$DHOME" "$DHOME/.ssh" "$AK"
+  if [ -f "$AK" ] && [ ! -L "$AK" ]; then
+    echo "keys: $(grep -cE '^[^#]*(ssh-|ecdsa-|sk-)' "$AK"), of which with a forced command: $(grep -cE '^[^#]*command=' "$AK")"
+  fi
+fi
 
-sec "health (read-only GETs)"
-curl -sS --max-time 10 -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/api/health/live/; echo
-curl -sS --max-time 10 https://greensolerp.com/api/health/live/; echo
-curl -sS -o /dev/null -w 'GET / -> %{http_code}\n' --max-time 10 https://greensolerp.com/
-curl -sS -o /dev/null -w 'GET /static/admin/css/base.css -> %{http_code}\n' --max-time 10 https://greensolerp.com/static/admin/css/base.css
-curl -sS --max-time 20 https://greensolerp.com/api/health/ | head -c 1500; echo
-echo; echo "inspection done - nothing was changed"
+sec "health (GET requests, no login)"
+curl -q -sS --max-time 10 -H "Host: $DOMAIN" -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/api/health/live/ 2>&1 | head -c 500; echo
+for u in / /api/health/live/ /static/admin/css/base.css; do
+  curl -q -sS -o /dev/null -w "GET $u -> %{http_code}\n" --max-time 10 "https://$DOMAIN$u" 2>&1
+done
+
+echo; echo "Inspection finished. Nothing was changed."
