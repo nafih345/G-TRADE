@@ -45,6 +45,10 @@ test('held stock ignores this order and the same patient', () => {
   assert.equal(heldForOthers(reserved, 'f1', { orderId: 'o2' }), 1);
   assert.equal(heldForOthers(reserved, 'f1', { customerId: 'c1' }), 2);
   assert.equal(heldForOthers(reserved, null), 0);
+  // A lens bought for this patient's own order is still that order's.
+  const own = [{ kind: 'LENS', product: 'l1', units: 1, sales_order: 'o1', customer: 'c1' }];
+  assert.equal(heldForOthers(own, 'l1', { customerId: 'c1' }), 1);
+  assert.equal(heldForOthers(own, 'l1', { orderId: 'o1' }), 0);
 });
 
 test('mixed = in-stock frame + lens to order', () => {

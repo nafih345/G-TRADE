@@ -24,8 +24,9 @@ import {
   LENS_QUEUE_API, RESERVED_LENS_API, queueStatusMeta, canBillOrder, lensQueueSummary,
 } from '../../utils/lensOrderQueue';
 import {
-  MIXED_ORDER_MESSAGE, heldForOthers, lineFulfilment, spectacleOrderSummary, readAutoPrintOrder, writeAutoPrintOrder,
+  MIXED_ORDER_MESSAGE, heldForOthers, isLensLine, lineFulfilment, spectacleOrderSummary, readAutoPrintOrder, writeAutoPrintOrder,
 } from '../../utils/spectacleOrder';
+import { lensNeedsOrder } from '../../utils/customerOrderStage';
 import {
   PAIR, PIECE, BOTH, RE, LE, BASE_OPTIONS, isPairSellable, isSpectacleLensCategory, lensPricing, unitPrice,
   priceBasis, physicalQty, unitWord, qtyLabel, stockHint, formatDioptre, eyeEntered,
@@ -982,32 +983,32 @@ export default function NewSaleWizard({
     return () => { alive = false; };
   }, [selectedCustomerId, editingDoc, lastCompletedOrder]);
 
-  // Stock held for another customer's not-yet-billed order: lenses bought for it (kind LENS) and
-  // frames on it (kind FRAME — an Order doesn't deduct until it is billed). Selling one here is
-  // allowed but flagged — it leaves that customer's order short.
+  // Stock held for not-yet-billed orders. A lens (kind LENS) belongs to its order: another sale
+  // becomes a Customer Order of its own (effect below), and the server refuses it on an invoice.
+  // A frame (kind FRAME) can still be sold, with a warning that it leaves that order short.
   const [reservedLenses, setReservedLenses] = useState([]);
   // Settings for this device: print the Order / Rx straight after an Order is saved.
   const [autoPrintOrder, setAutoPrintOrder] = useState(() => readAutoPrintOrder());
   useEffect(() => {
     if (lastCompletedOrder) return undefined;
     let alive = true;
-    axios.get(RESERVED_LENS_API)
+    const load = () => axios.get(RESERVED_LENS_API)
       .then(res => { if (alive) setReservedLenses(Array.isArray(res.data) ? res.data : []); })
       .catch(() => {});
-    return () => { alive = false; };
-  }, [lastCompletedOrder]);
-  const warnReservedLens = (productId) => {
+    load();
+    window.addEventListener('optical_stock_updated', load);
+    return () => { alive = false; window.removeEventListener('optical_stock_updated', load); };
+  }, [lastCompletedOrder, selectedCustomerId]);
+  const warnHeldFrame = (productId) => {
     if (!productId) return;
-    const held = reservedLenses.filter(r => String(r.product) === String(productId)
+    const held = reservedLenses.filter(r => r.kind === 'FRAME' && String(r.product) === String(productId)
       && String(r.sales_order) !== String(editingDoc?.id || '')
       && String(r.customer || '') !== String(selectedCustomerId || ''));
     if (!held.length) return;
     // A frame only matters when the shelf can't cover both this sale and the orders holding it.
-    if (held.every(r => r.kind === 'FRAME')) {
-      const heldUnits = held.reduce((a, r) => a + (Number(r.units) || 0), 0);
-      const onHand = Number(liveStock(productId, 0)) || 0;
-      if (onHand - heldUnits >= 1) return;
-    }
+    const heldUnits = held.reduce((a, r) => a + (Number(r.units) || 0), 0);
+    const onHand = Number(liveStock(productId, 0)) || 0;
+    if (onHand - heldUnits >= 1) return;
     notify(`Held stock: ${held.map(r => `${r.units} unit(s) of ${r.product_name} are reserved for ${r.sales_order_number} (${r.customer_name || 'customer'})`).join('; ')}. Selling it here leaves that order short.`, 'warning');
   };
 
@@ -1771,7 +1772,7 @@ export default function NewSaleWizard({
     };
 
     setItemsList([...itemsList, newItem]);
-    warnReservedLens(newItem.productId);
+    warnHeldFrame(newItem.productId);
     setEntryInput({
       ...entryInput,
       productId: '', barcode: '', item: '', modelNo: '', color: '', size: '',
@@ -2485,6 +2486,34 @@ export default function NewSaleWizard({
     return (Number(onHand) || 0) - heldForOthers(reservedLenses, row.productId, { orderId: editingDoc?.id, customerId: selectedCustomerId });
   };
   const lineStatusFor = (row) => lineFulfilment(row, availableFor(row));
+  // A lens this customer can't be handed now (held for another order, or not on the shelf) makes a
+  // new tax invoice a Customer Order of their own — however the line got here (search, scan,
+  // + Add Item, a raised quantity). Once per line, so staff can still choose Invoice again; the
+  // server has the last word on a reserved lens.
+  const orderedLensRows = useRef(new Set());
+  useEffect(() => {
+    if (editingDoc || lastCompletedOrder) return;
+    if (!itemsList.length) { orderedLensRows.current.clear(); return; }
+    if (docType !== 'Invoice') return;
+    for (const row of itemsList) {
+      if (!row.productId || orderedLensRows.current.has(row.id)) continue;
+      const holds = reservedLenses.filter(r => r.kind === 'LENS' && String(r.product) === String(row.productId));
+      // A product held as a lens is one, whatever its category says.
+      if (!isLensLine(row) && !holds.length) continue;
+      const mine = holds.length && selectedCustomerId
+        && holds.every(r => String(r.customer || '') === String(selectedCustomerId));
+      const why = lensNeedsOrder({
+        qty: row.qty, onHand: liveStock(row.productId, row.stock),
+        held: heldForOthers(reservedLenses, row.productId, { customerId: selectedCustomerId }),
+        ownOrder: mine ? holds[0].sales_order_number : '',
+      });
+      if (!why) continue;
+      orderedLensRows.current.add(row.id);
+      handleDocTypeChange('Order');
+      notify(`${why} This sale is now a Customer Order.`, 'warning');
+      return;
+    }
+  }, [itemsList, reservedLenses, docType, editingDoc, lastCompletedOrder, selectedCustomerId]); // eslint-disable-line react-hooks/exhaustive-deps
   const orderMix = spectacleOrderSummary(showLineStatus ? itemsList.map(lineStatusFor) : []);
 
   // While the user is still typing in the Optical DB selector (nothing selected/added yet),
@@ -2542,12 +2571,6 @@ export default function NewSaleWizard({
       notify('This product is currently out of stock (0 Qty).', 'warning');
       focusNsFieldSoon('search');
       return;
-    }
-    // A lens not on the shelf is a special order: like "+ NEW Lens", a new tax invoice becomes a
-    // Customer Order (saved as Pending Supplier Purchase, billed when the lens is received).
-    if (isLensToOrderMatch(src) && !editingDoc && docType === 'Invoice') {
-      handleDocTypeChange('Order');
-      notify('Lens is out of stock — switched to Customer Order. It will be ordered from the supplier and billed when it arrives.');
     }
     const rowId = handleAddItem(src);
     setMatchIndex(-1);
@@ -3074,7 +3097,14 @@ export default function NewSaleWizard({
             break;
           } catch (err) {
             const code = err?.response?.data?.code;
-            if (attempt >= 2 || (code !== 'insufficient_stock' && code !== 'below_cost')) throw err;
+            // The lens is another order's. Never overridable when it was bought for that order.
+            if (code === 'lens_reserved' && !editingDoc) {
+              window.dispatchEvent(new Event('optical_stock_updated'));
+              if (docType === 'Invoice') handleDocTypeChange('Order');
+              notify(`The invoice was NOT saved. ${err.response.data.detail} This sale is now a Customer Order: check it and complete it again.`, 'warning');
+              return;
+            }
+            if (attempt >= 2 || !['insufficient_stock', 'below_cost', 'lens_committed'].includes(code)) throw err;
             if (code === 'below_cost') {
               // The server found a line under its floor the grid didn't flag (rules changed since
               // the lines were added): a manager approves it, or the bill goes back for a new price.
@@ -3099,7 +3129,12 @@ export default function NewSaleWizard({
               + 'Cancel: go back and change the quantities.'
             );
             if (!ok) {
-              notify(`The ${docType.toLowerCase()} was NOT saved — not enough stock.`);
+              if (code === 'lens_committed' && !editingDoc && docType === 'Invoice') {
+                handleDocTypeChange('Order');
+                notify('The invoice was NOT saved. This sale is now a Customer Order: check it and complete it again.', 'warning');
+              } else {
+                notify(`The ${docType.toLowerCase()} was NOT saved — not enough stock.`);
+              }
               return;
             }
             extra = { ...extra, override_negative_stock: true };

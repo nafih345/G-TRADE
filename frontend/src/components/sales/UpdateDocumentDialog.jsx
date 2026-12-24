@@ -24,6 +24,7 @@ const PIPELINE_STAGES = [
 
 import PaymentModeDetails from '../common/PaymentModeDetails';
 import PaymentHistoryPanel from './PaymentHistoryPanel';
+import ConvertInvoiceToOrder from './ConvertInvoiceToOrder';
 import { needsBank } from '../../utils/paymentModes';
 import { formatCurrency, formatDate } from '../../utils/localeFormat.js';
 import { Table, TableBody, TableCell, TableHead, TableRow, Box } from '@mui/material';
@@ -44,11 +45,13 @@ const todayStr = () => new Date().toISOString().split('T')[0];
  * state and lab/delivery status only. `doc` is the table row; `fullDoc` (optional) is the
  * backend detail. `onSave(patch)` receives a normalised patch the parent maps to the API.
  */
-export default function UpdateDocumentDialog({ open, docView, doc, fullDoc, onClose, onSave, onPaymentsChanged }) {
+export default function UpdateDocumentDialog({ open, docView, doc, fullDoc, onClose, onSave, onPaymentsChanged, onConvertedToOrder }) {
   const [form, setForm] = useState(null);
   // Guards the init effect so a late-arriving `fullDoc` (async fetch) never wipes edits the
   // user already made in the open dialog. We only build the form fresh once per opened row.
   const initedFor = useRef(null);
+  // Payments changed while the dialog is open: what "Convert Invoice to Order" would do changed too.
+  const [paymentsRev, setPaymentsRev] = useState(0);
 
   useEffect(() => {
     if (!open || !doc) { initedFor.current = null; return; }
@@ -80,6 +83,20 @@ export default function UpdateDocumentDialog({ open, docView, doc, fullDoc, onCl
   // A bill saved in the database: its payments are the saved receipts (Payment History below) —
   // corrected or added one by one there, never by overwriting Total Paid here.
   const savedBill = isBackendUuid(doc.id);
+  // An invoice already converted back to an order is kept for the record: nothing here can change it.
+  const reversal = doc.reversal || fullDoc?.reversal || null;
+  if (reversal) {
+    return (
+      <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+        <DialogTitle sx={{ fontWeight: 800 }}>Invoice — {doc.invoiceNumber || doc.id}</DialogTitle>
+        <DialogContent dividers>
+          <InvoiceDetailsSection doc={doc} fullDoc={fullDoc} />
+          <ConvertInvoiceToOrder invoiceId={doc.id} />
+        </DialogContent>
+        <DialogActions sx={{ p: 2.5 }}><Button variant="contained" onClick={onClose}>Close</Button></DialogActions>
+      </Dialog>
+    );
+  }
 
   const balance = Math.max(0, num(form.total) - num(form.paidAmount));
   const balanceSettled = num(form.total) > 0 && balance <= 0;
@@ -147,6 +164,7 @@ export default function UpdateDocumentDialog({ open, docView, doc, fullDoc, onCl
                 const s = history?.summary || {};
                 set({ paidAmount: parseFloat(s.total_paid) || 0, origPaid: parseFloat(s.total_paid) || 0 });
                 onPaymentsChanged?.(history);
+                setPaymentsRev((n) => n + 1);
               }} />
             <Box sx={{ mb: isQuotation ? 0 : 3 }} />
           </>
@@ -223,6 +241,13 @@ export default function UpdateDocumentDialog({ open, docView, doc, fullDoc, onCl
               Mark as Delivered (today)
             </Button>
           </>
+        )}
+        {savedBill && docView === 'INVOICE' && (
+          <Box sx={{ mt: 3 }}>
+            <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>D. Convert Invoice to Order</Typography>
+            <ConvertInvoiceToOrder invoiceId={doc.id} invoiceRef={doc.invoiceNumber || ''} refreshKey={paymentsRev}
+              onConverted={onConvertedToOrder} />
+          </Box>
         )}
       </DialogContent>
       <DialogActions sx={{ p: 2.5 }}>

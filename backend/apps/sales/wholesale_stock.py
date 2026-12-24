@@ -155,7 +155,10 @@ def _move(inv, product, branch, warehouse, delta, enforce_stock):
             reference=inv.invoice_number[:100])
         ledger = {'warehouse': warehouse, 'transaction_type': 'ADJ_SUB' if delta > 0 else 'ADJ_ADD',
                   'reference_id': adj.id, 'notes': reason}
-    adjust_branch_stock(product, branch, -int(delta), ledger=ledger, enforce_stock=enforce_stock)
+    from apps.purchasing.lens_allocation import StockGuard
+    adjust_branch_stock(product, branch, -int(delta), ledger=ledger, enforce_stock=enforce_stock,
+                        # A lens received for a retail customer's order is theirs, not dealer stock.
+                        guard=StockGuard(None, reserved_only=True))
 
 
 def sync_wholesale_invoice_stock(inv, request=None, enforce_stock=True):

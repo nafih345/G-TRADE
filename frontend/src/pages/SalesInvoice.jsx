@@ -182,6 +182,10 @@ const apiInvoiceToRow = (inv) => {
     // and the automatic moves on the server.
     orderStatus: inv.order_status || '',
     orderStatusLabel: inv.order_status_label || '',
+    // Convert Invoice to Order: on the invoice, what it became; on the order, what it came from.
+    reversal: inv.reversal || null,
+    restoredFrom: inv.restored_from || null,
+    sourceOrderNumber: inv.source_order_number || '',
     deliveredAt: inv.delivered_at || null,
     fulfillmentNotes: inv.fulfillment_notes || '',
     paymentMethod: inv.payment_method || 'Cash',
@@ -1048,6 +1052,16 @@ export default function SalesInvoice() {
     }
   };
 
+  // An invoice became an order again: keep the invoice row (now locked) and add the order, then
+  // refetch — stock, receipts and accounts changed on the server.
+  const handleConvertedToOrder = (invoice, { order, reversal }) => {
+    const restored = apiInvoiceToRow(order);
+    const patch = { docStatus: 'CANCELLED', paidAmount: 0, reversal };
+    setOrders(prev => [restored, ...prev.filter(o => o.id !== restored.id)
+      .map(o => (o.id === invoice.id ? normalizeSalesRow({ ...o, ...patch }) : o))]);
+    patchLocalStorageRow(invoice, patch);
+  };
+
   // Delete Management results for Orders / Invoices / Quotations rows: removed rows leave the
   // list AND every local cache bucket (or the next refetch would merge the offline copy back in);
   // voided rows stay, marked Cancelled. Stock / receipts changed on the server, so refetch.
@@ -1283,6 +1297,7 @@ export default function SalesInvoice() {
           onPaymentsChanged={applyPaymentHistory}
           onBulkUpdate={bulkUpdateDocuments}
           onDocumentsDeleted={handleDocumentsDeleted}
+          onConvertedToOrder={handleConvertedToOrder}
           onConvertDocument={async (order, targetType) => {
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(order.id);
             const nextStatus = targetType === 'ORDER'

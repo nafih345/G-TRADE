@@ -328,6 +328,10 @@ class Invoice(BaseUUIDModel):
     # from fulfillment_status (the lab stage label staff pick) and status (payment). Every change
     # is written to OrderStatusEvent; it is only ever set through order_status.py.
     order_status = models.CharField(max_length=30, blank=True, default='')
+    # The order number this invoice had before it was billed (billing re-numbers the same row), so
+    # the order can be named - and given its own number back - later. Blank for direct sales and
+    # for orders billed before this was recorded. db_default: a code-only rollback can still insert.
+    source_order_number = models.CharField(max_length=50, blank=True, default='', db_default='')
 
     class Meta:
         constraints = [
@@ -355,6 +359,45 @@ class OrderStatusEvent(BaseUUIDModel):
 
     def __str__(self):
         return f"{self.invoice_id}: {self.from_status or '-'} -> {self.to_status}"
+
+
+class InvoiceOrderReversal(BaseUUIDModel):
+    """One invoice converted back into a customer order (sales/invoice_reversal.py).
+
+    The invoice row itself stays, CANCELLED, with its number, lines and amounts; `restored_order` is
+    the new ORDER row that took over its lenses, receipts and prescription. Written in the same
+    transaction as the reversal and never edited or deleted: this is the correction's audit
+    history. One-to-one, so the database itself refuses a second reversal of the same invoice."""
+    invoice = models.OneToOneField(Invoice, on_delete=models.PROTECT, related_name='order_reversal')
+    restored_order = models.OneToOneField(Invoice, on_delete=models.PROTECT, related_name='restored_from')
+    invoice_number = models.CharField(max_length=50)
+    restored_order_number = models.CharField(max_length=50)
+    original_order_number = models.CharField(max_length=50, blank=True, default='')
+    customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    customer_name = models.CharField(max_length=150, blank=True, default='')
+    reason = models.CharField(max_length=500)
+    converted_by_name = models.CharField(max_length=150, blank=True, default='')
+    invoice_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # Statuses before: {status, fulfillment_status, order_status, delivered_at}; and after.
+    statuses_before = models.JSONField(default=dict, blank=True)
+    statuses_after = models.JSONField(default=dict, blank=True)
+    # The goods had been marked delivered and staff confirmed they are back in the shop.
+    goods_confirmed_in_shop = models.BooleanField(default=False)
+    # [{product, name, branch, quantity}] put back into stock.
+    stock_restored = models.JSONField(default=list, blank=True)
+    # [{payment, receipt_no, method, amount, date, old_entry, reversal_entry, new_entry}]
+    payments = models.JSONField(default=list, blank=True)
+    # The sales journal and its reversal: {entry, reversal}.
+    accounting = models.JSONField(default=dict, blank=True)
+    # [{po_number, supplier, pieces, eyes}] lens purchase orders that moved to the restored order.
+    lens_orders = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.invoice_number} -> {self.restored_order_number}"
 
 
 class InvoiceItem(BaseUUIDModel):
