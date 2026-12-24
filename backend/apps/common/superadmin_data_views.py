@@ -30,9 +30,8 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.common import tenant_data
+from apps.common import client_access, tenant_data, tenancy
 from apps.common.models import TenantAuditLog
-from apps.common.permissions import is_platform_admin
 from apps.common.tenant_onboarding import log_event
 
 DOWNLOAD_SALT = 'superadmin.client-backup.download'
@@ -73,7 +72,7 @@ def _schedule_payload(s):
 
 
 class TenantDataBackupMixin:
-    """Actions for TenantAdminViewSet (which supplies get_object and the IsPlatformAdmin gate)."""
+    """Actions for TenantAdminViewSet (which supplies get_object and the permission gate)."""
 
     # ---- data inspection ----------------------------------------------------------------
 
@@ -233,10 +232,13 @@ class ClientBackupDownloadView(APIView):
         if claims.get('b') != str(pk):
             return Response({'detail': 'Invalid download link.'}, status=status.HTTP_403_FORBIDDEN)
         user = get_user_model().objects.filter(pk=claims.get('u')).first()
-        if not is_platform_admin(user):
+        if not (user and client_access.DATA in client_access.operations_for(user)):
             return Response({'detail': 'You are not allowed to download client backups.'},
                             status=status.HTTP_403_FORBIDDEN)
         record = get_object_or_404(BackupRecord.objects.filter(client_tenant_id__isnull=False), pk=pk)
+        if record.client_tenant_id == tenancy.DEFAULT_TENANT_ID and not client_access.is_owner(user):
+            return Response({'detail': 'You are not allowed to download client backups.'},
+                            status=status.HTTP_403_FORBIDDEN)
         if not record.available:
             return Response({'detail': 'This backup is not available for download.'}, status=status.HTTP_409_CONFLICT)
         store = storage.store_for(record)

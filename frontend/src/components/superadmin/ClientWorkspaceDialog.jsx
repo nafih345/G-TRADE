@@ -24,6 +24,7 @@ import ManualSubscriptionPanel from './ManualSubscriptionPanel';
 import { SUBSCRIPTION_STATUS } from './licensing/HostedSubscriptionFields';
 import { IS_LOCAL_EDITION } from '../../utils/edition';
 import { useAuth } from '../../context/AuthContext';
+import { MAIN_PC_NOTICE, clientAccess } from '../../utils/clientAccess';
 import {
   API, STATUS_META, countryName, fmtDate, fmtDateTime, isReauth, lifecycleOf, packageLabel, planLabel, splitErrors,
 } from './clientApi';
@@ -113,7 +114,7 @@ const toApi = (kind, value) => {
   return value ?? '';
 };
 
-function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscriptions }) {
+function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscriptions, readOnly }) {
   const view = subscriptionView(tenant);
   const subMeta = SUBSCRIPTION_STATUS[view.status];
   // A licensed cloud client's seats and branches come from its licence; a Windows hosted workspace
@@ -142,7 +143,8 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
   };
   const field = (key, label, props = {}) => (
     <TextField fullWidth size="small" label={label} value={form[key] ?? ''} onChange={set(key)}
-      error={Boolean(errors[key])} helperText={errors[key] || props.helperText || ' '} {...props} />
+      error={Boolean(errors[key])} helperText={errors[key] || props.helperText || ' '} {...props}
+      disabled={readOnly || props.disabled} />
   );
 
   return (
@@ -186,7 +188,7 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
               </Grid>
             </>
           )}
-          <Stack direction="row" justifyContent="flex-end">
+          <Stack direction="row" justifyContent="flex-end" sx={{ display: readOnly ? 'none' : 'flex' }}>
             <Button type="submit" variant="contained" disabled={!dirty || saving}
               startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />}>Save</Button>
           </Stack>
@@ -234,11 +236,13 @@ function Overview({ catalog, tenant, onSave, saving, onLifecycle, onSubscription
         </Box>
         {!tenant.is_platform && (
           <Stack direction="row" spacing={1} sx={{ mt: 2 }} flexWrap="wrap" useFlexGap>
-            <Button variant="outlined" onClick={onSubscriptions}>Manage subscription</Button>
-            <Button variant="outlined" color={lifecycleOf(tenant.status).color} startIcon={<PowerIcon />}
-              onClick={onLifecycle}>
-              {`${lifecycleOf(tenant.status).label} client…`}
-            </Button>
+            {onSubscriptions && <Button variant="outlined" onClick={onSubscriptions}>Manage subscription</Button>}
+            {!readOnly && (
+              <Button variant="outlined" color={lifecycleOf(tenant.status).color} startIcon={<PowerIcon />}
+                onClick={onLifecycle}>
+                {`${lifecycleOf(tenant.status).label} client…`}
+              </Button>
+            )}
           </Stack>
         )}
       </Grid>
@@ -344,7 +348,9 @@ export default function ClientWorkspaceDialog({ catalog, tenantId, initialTab = 
   const [error, setError] = useState('');
   const [tab, setTab] = useState(initialTab);
   const [saving, setSaving] = useState(false);
-  const { refreshProfile } = useAuth() || {};
+  const { user, refreshProfile } = useAuth() || {};
+  const access = clientAccess(user);
+  const can = (op) => access.operations.includes(op);
   const [lifecycle, setLifecycle] = useState(false);
   const [version, setVersion] = useState(0);
 
@@ -404,12 +410,12 @@ export default function ClientWorkspaceDialog({ catalog, tenantId, initialTab = 
         </Stack>
         <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ mt: 1 }}>
           <Tab label="Overview" value={0} />
-          {data && !data.is_platform && <Tab label="Subscription & Plans" value={WORKSPACE_TABS.subscription} />}
-          <Tab label="Modules & Permissions" value={1} />
-          <Tab label={data ? `Users (${data.users.length})` : 'Users'} value={2} />
-          <Tab label={data ? `Branches (${data.branches.length})` : 'Branches'} value={3} />
-          <Tab label="Data & Audit" value={4} />
-          <Tab label="Backups" value={5} />
+          {data && !data.is_platform && access.owner && <Tab label="Subscription & Plans" value={WORKSPACE_TABS.subscription} />}
+          {can('clients') && <Tab label="Modules & Permissions" value={1} />}
+          {can('users') && <Tab label={data ? `Users (${data.users.length})` : 'Users'} value={2} />}
+          {can('clients') && <Tab label={data ? `Branches (${data.branches.length})` : 'Branches'} value={3} />}
+          {can('data') && <Tab label="Data & Audit" value={4} />}
+          {can('data') && <Tab label="Backups" value={5} />}
           <Tab label="History" value={6} />
         </Tabs>
       </DialogTitle>
@@ -417,21 +423,26 @@ export default function ClientWorkspaceDialog({ catalog, tenantId, initialTab = 
         {error && <Alert severity="error">{error}</Alert>}
         {!data && !error && <LinearProgress />}
         {data && tab === 0 && <Overview catalog={catalog} tenant={data} onSave={save} saving={saving} onLifecycle={() => setLifecycle(true)}
-          onSubscriptions={() => setTab(WORKSPACE_TABS.subscription)} />}
-        {data && tab === WORKSPACE_TABS.subscription && !data.is_platform && (
+          readOnly={!can('clients')} onSubscriptions={access.owner ? () => setTab(WORKSPACE_TABS.subscription) : undefined} />}
+        {data && tab === WORKSPACE_TABS.subscription && !data.is_platform && access.owner && !access.manageSubscription && (
+          <Alert severity="info">{MAIN_PC_NOTICE} The current plan and dates are shown under Overview.</Alert>
+        )}
+        {data && tab === WORKSPACE_TABS.subscription && !data.is_platform && access.manageSubscription && (
           <>
             {!data.licence && !data.subscription && (
               <ManualSubscriptionPanel catalog={catalog} tenant={data} onSave={save} saving={saving} />
             )}
-            <HostedSubscriptionsPanel tenant={data}
-              onChanged={() => axios.get(`${API}${tenantId}/`).then(({ data: d }) => changed(d)).catch(() => {})} />
+            {access.licenceConsole && (
+              <HostedSubscriptionsPanel tenant={data}
+                onChanged={() => axios.get(`${API}${tenantId}/`).then(({ data: d }) => changed(d)).catch(() => {})} />
+            )}
           </>
         )}
-        {data && tab === 1 && <ModulesTab catalog={catalog} tenant={data} onSave={save} saving={saving} />}
-        {data && tab === 2 && <ClientUsersPanel catalog={catalog} tenant={data} onChanged={changed} />}
-        {data && tab === 3 && <ClientBranchesPanel tenant={data} onChanged={changed} />}
-        {data && tab === 4 && <ClientDataPanel tenant={data} />}
-        {data && tab === 5 && <ClientBackupsPanel tenant={data} />}
+        {data && tab === 1 && can('clients') && <ModulesTab catalog={catalog} tenant={data} onSave={save} saving={saving} />}
+        {data && tab === 2 && can('users') && <ClientUsersPanel catalog={catalog} tenant={data} onChanged={changed} />}
+        {data && tab === 3 && can('clients') && <ClientBranchesPanel tenant={data} onChanged={changed} />}
+        {data && tab === 4 && can('data') && <ClientDataPanel tenant={data} />}
+        {data && tab === 5 && can('data') && <ClientBackupsPanel tenant={data} />}
         {data && tab === 6 && <HistoryTab catalog={catalog} tenantId={tenantId} version={version} />}
       </DialogContent>
       <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>

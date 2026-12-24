@@ -1,7 +1,8 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import axios from 'axios';
 import { SESSION_ENDED_EVENT, TOKEN_REFRESHED_EVENT, refreshAccessToken, UNAVAILABLE } from '../utils/sessionGuard';
-import { prefetchMasters } from '../utils/masterDataCache';
+import { clearMasterCache, prefetchMasters } from '../utils/masterDataCache';
+import { isDifferentUser } from '../utils/clientAccess';
 import { clearLocalDataIfScopeChanged } from '../utils/localDataReset';
 import {
   COMPANIES_KEY, COMPANY_PICK_KEY, afterLoginCompanyStep, companyPickPending, readStoredCompanies,
@@ -64,6 +65,9 @@ function tokenTenantId(token) {
 // While the platform owner works inside a client's workspace, their own platform session is
 // parked here so "Return to platform" can resume it (see openWorkspace below).
 const PLATFORM_SESSION_KEY = 'platform_session_backup';
+
+// Who signed in here last (id only). It survives sign-out, so the next sign-in can tell a user switch.
+const LAST_USER_KEY = 'last_signed_in_user';
 
 function clearSession() {
   localStorage.removeItem('access_token');
@@ -220,6 +224,12 @@ export const AuthProvider = ({ children }) => {
 
     // Another client signing in on this browser must not see the last one's cached records.
     clearLocalDataIfScopeChanged('tenant', tokenTenantId(data.access));
+    // A different person of the same business: drop the lists fetched with the previous user's
+    // permissions, and (below) reload so no open screen or module keeps their data in memory.
+    // Bills held or not yet synced on this PC belong to the shop and stay.
+    const switched = isDifferentUser(localStorage.getItem(LAST_USER_KEY), profile);
+    if (switched) clearMasterCache();
+    if (profile.id) localStorage.setItem(LAST_USER_KEY, String(profile.id));
     // A fresh sign-in starts at the branch the server binds this user to (their assigned branch;
     // Head Office for the owner) — never the branch the previous user picked on this browser.
     localStorage.removeItem('active_branch_id');
@@ -233,6 +243,7 @@ export const AuthProvider = ({ children }) => {
     axios.defaults.headers.common['Authorization'] = `Bearer ${data.access}`;
     setUser(profile);
     setToken(data.access);
+    if (switched) setTimeout(() => window.location.reload(), 0); // after the sign-in page navigated
     return { success: true };
   };
 

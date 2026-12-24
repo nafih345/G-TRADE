@@ -108,7 +108,7 @@ INSTALLED_APPS = [
 ]
 
 # Application version of this deployment (shown in Software Updates next to the Windows releases).
-GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.5')
+GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.6')
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',

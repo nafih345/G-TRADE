@@ -5,6 +5,7 @@
     POST  /api/auth/users/                       create a user — ID, password, role, branch access
     PATCH /api/auth/users/<uid>/                 role, contact, active, branch access
     POST  /api/auth/users/<uid>/reset-password/
+    GET   /api/auth/users/<uid>/sessions/        the user's recent sign-ins (time, address, device)
 
 Admin staff only (IsUserAdmin): an admin role (USER_ADMIN_ROLES) that also has 'full' on the
 Administration module. An account is created and usable at once — no approval step and no
@@ -14,6 +15,11 @@ Everything stays inside the admin's own tenant, and an admin can't hand out more
 ROLE_RANK caps which roles they may assign and which accounts they may edit (an Administrator
 can't create or edit a Super Admin; a Branch Admin can't touch Administrators either). The rules
 for seats, passwords and branch access are the platform console's (apps/common/superadmin_*).
+
+Windows Local edition: the installation owner also gives single users of the installation's own
+company Client Management operations here (User.client_management, apps/common/client_access.py). An
+account that holds any can be edited, or have its password reset, only by an owner: otherwise an
+Administrator could take it over and with it the clients.
 """
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
@@ -22,7 +28,7 @@ from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.common import module_access, tenancy
+from apps.common import client_access, edition, module_access, tenancy
 from apps.common.models import Tenant
 from apps.common.superadmin_serializers import (
     ClientUserCreateSerializer, ClientUserUpdateSerializer, PasswordResetSerializer, _password_errors,
@@ -70,17 +76,38 @@ def _tenant(request):
     return Tenant.objects.get(pk=request_tenant_id(request.user))
 
 
+def _can_delegate(actor, tenant):
+    return edition.is_local() and tenant.pk == tenancy.DEFAULT_TENANT_ID and client_access.is_owner(actor)
+
+
+def _delegation(request, tenant, v, role):
+    """The client_management value to store, or None when it was not sent. Raises OnboardingError."""
+    if 'client_management' not in v:
+        return None
+    try:
+        wanted = client_access.normalize_operations(v['client_management'])
+    except ValueError as exc:
+        raise OnboardingError('client_management', str(exc))
+    if wanted and not _can_delegate(request.user, tenant):
+        raise OnboardingError('client_management', 'Only the installation owner can give access to Client Management.')
+    return [] if role == 'SUPER_ADMIN' else wanted  # an owner has every operation without a grant
+
+
 def _payload(request, tenant):
     from apps.company.models import Branch
     actor = request.user
     access = _branch_access_map(tenant)
-    users = list(get_user_model().objects.filter(tenant=tenant).order_by('date_joined').values(*USER_FIELDS))
+    can_delegate = _can_delegate(actor, tenant)
+    users = list(get_user_model().objects.filter(tenant=tenant).order_by('date_joined')
+                 .values(*USER_FIELDS, 'client_management'))
     for u in users:
         superuser = bool(u.pop('is_superuser'))
         u['branch_access'] = access.get(u['username'])
         u['is_platform_admin'] = superuser and tenant.pk == tenancy.DEFAULT_TENANT_ID
         u['can_manage'] = (not superuser and str(u['id']) != str(actor.pk)
-                           and can_manage_role(actor, u['role']))
+                           and can_manage_role(actor, u['role'])
+                           and (can_delegate or not u['client_management']))
+        u['client_management'] = u['client_management'] or []
     with tenancy.use_tenant(tenant.pk):
         branches = list(Branch.objects.filter(is_active=True).order_by('-is_default', 'name').values(*BRANCH_FIELDS))
     config = {'modules': module_access.subscribed_modules(tenant),
@@ -103,6 +130,9 @@ def _payload(request, tenant):
             'login_enabled_roles': catalog['login_enabled_roles'],
             'assignable_roles': [r for r in module_access.CLIENT_ROLE_KEYS if can_manage_role(actor, r)],
             'role_access': role_access,
+            # Only where the signed-in owner may give Client Management access (else nothing to show).
+            'client_operations': [{'key': k, 'label': label, 'description': d}
+                                  for k, label, d in client_access.OPERATIONS] if can_delegate else [],
         },
     }
 
@@ -129,10 +159,11 @@ class StaffUsersView(APIView):
                     username=v['username'], password=v['password'], role=v['role'], tenant=tenant,
                     email=v['email'], first_name=v['first_name'], last_name=v['last_name'],
                     phone=v['phone'] or None,
-                    can_use_wholesale_order_status=v.get('can_use_wholesale_order_status', True))
+                    can_use_wholesale_order_status=v.get('can_use_wholesale_order_status', True),
+                    client_management=_delegation(request, tenant, v, v['role']) or None)
                 _save_branch_access(tenant, user.username, v)
                 log_event(tenant, 'USER_ADDED', request.user, username=user.username, role=user.role,
-                          via='administration')
+                          via='administration', client_management=user.client_management or [])
         except OnboardingError as e:
             return _bad(e.field, e.message)
         except IntegrityError:
@@ -149,6 +180,8 @@ def _target(request, tenant, user_id):
         return None, 'You cannot change your own account here. Ask another administrator.'
     if not can_manage_role(request.user, user.role):
         return None, 'You cannot edit an account with this role.'
+    if user.client_management and not _can_delegate(request.user, tenant):
+        return None, 'This account has access to Client Management; only the installation owner can change it.'
     return user, None
 
 
@@ -186,6 +219,12 @@ class StaffUserDetailView(APIView):
                     if getattr(user, field) != value:
                         changes[field] = {'from': getattr(user, field), 'to': value}
                         setattr(user, field, value)
+                granted = _delegation(request, tenant, v, role)
+                if granted is None and role == 'SUPER_ADMIN':
+                    granted = []
+                if granted is not None and granted != (user.client_management or []):
+                    changes['client_management'] = {'from': user.client_management or [], 'to': granted}
+                    user.client_management = granted or None
                 if changes:
                     user.save()
                 _save_branch_access(tenant, user.username, v)
@@ -194,7 +233,7 @@ class StaffUserDetailView(APIView):
                               via='administration')
         except OnboardingError as e:
             return _bad(e.field, e.message)
-        if changes.get('is_active', {}).get('to') is False or 'role' in changes:
+        if changes.get('is_active', {}).get('to') is False or 'role' in changes or 'client_management' in changes:
             _end_tenant_sessions(tenant, user=user)  # new role / disabled: sign in again
         return Response(_payload(request, tenant))
 
@@ -218,3 +257,21 @@ class StaffUserPasswordView(APIView):
         _end_tenant_sessions(tenant, user=user)
         log_event(tenant, 'PASSWORD_RESET', request.user, username=user.username, via='administration')
         return Response({'detail': f'Password for {user.username} changed. Their open sessions were ended.'})
+
+
+class StaffUserSessionsView(APIView):
+    """The last sign-ins of one user this admin may see (their own included)."""
+    permission_classes = [permissions.IsAuthenticated, IsUserAdmin]
+
+    def get(self, request, user_id):
+        from apps.security.models import AuthSession
+        tenant = _tenant(request)
+        if str(user_id) != str(request.user.pk):
+            user, refusal = _target(request, tenant, user_id)
+            if user is None:
+                return Response({'detail': refusal}, status=status.HTTP_403_FORBIDDEN)
+        rows = AuthSession.objects.filter(user_id=user_id).order_by('-created_at')[:50]
+        return Response({'sessions': [{
+            'id': str(s.pk), 'signed_in_at': s.created_at, 'last_activity_at': s.last_activity_at,
+            'ended_at': s.ended_at, 'end_reason': s.get_end_reason_display() if s.end_reason else '',
+            'ip_address': s.ip_address, 'device': s.user_agent} for s in rows]})

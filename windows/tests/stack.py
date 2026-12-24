@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 WINDOWS = Path(__file__).resolve().parents[1]
-STAGE = WINDOWS / 'out' / 'stage'
+STAGE = Path(os.environ.get('GTRADE_STAGE') or WINDOWS / 'out' / 'stage')  # another staged build to test
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 

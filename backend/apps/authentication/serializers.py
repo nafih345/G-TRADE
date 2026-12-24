@@ -18,9 +18,17 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ('id', 'username', 'email', 'first_name', 'last_name', 'role', 'role_display', 'phone', 'is_active',
                   'tenant', 'is_platform_admin', 'workspace', 'module_access',
                   'settings_features', 'module_features', 'enable_wholesale_order_status',
-                  'edit_permissions', 'can_view_cost',
+                  'edit_permissions', 'can_view_cost', 'client_management',
                   'active_company', 'organization', 'is_org_admin', 'company_count')
         read_only_fields = ('id', 'is_active', 'tenant')
+
+    # Client Management operations, subscription ownership and whether this is the Main Owner PC
+    # (apps/common/client_access.py).
+    client_management = serializers.SerializerMethodField()
+
+    def get_client_management(self, obj):
+        from apps.common.client_access import profile
+        return profile(obj, self.context.get('request'))
 
     # Phase 2 (multi-company): the company this session acts in (the token's tenant), the user's
     # organization, whether they administer it, and how many companies they can switch between.
@@ -157,7 +165,7 @@ def ensure_login_tenant(user):
     heal_tenant_defaults(tenant)
 
 
-def login_user_payload(user, tenant_id=None):
+def login_user_payload(user, tenant_id=None, request=None):
     """The signed-in user as the frontend caches it, computed in the tenant the new tokens are
     for (the user's own, or `tenant_id` for a platform workspace) — not whatever tenant the
     sign-in request itself happened to carry."""
@@ -168,7 +176,7 @@ def login_user_payload(user, tenant_id=None):
     # Phase 2: inside another company of the organization the payload carries the membership role.
     subject = company_user(user, active) or user
     with tenancy.use_tenant(active):
-        data = UserSerializer(subject).data
+        data = UserSerializer(subject, context={'request': request}).data
     if user.is_superuser:
         data['role'] = 'SUPER_ADMIN'
         data['role_display'] = 'Super Admin'

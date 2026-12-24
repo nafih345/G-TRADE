@@ -34,6 +34,7 @@ import { canOpenModule, canUseFeature } from '../utils/moduleAccess';
 import { fetchPendingEditCount } from '../utils/editPermissions';
 import { deleteApi } from '../utils/deleteManager';
 import { IS_LOCAL_EDITION } from '../utils/edition';
+import { canOpenClientManagement } from '../utils/clientAccess';
 
 const DRAWER_WIDTH = 280;
 
@@ -250,8 +251,9 @@ const menuItems = [
     ]
   },
 
-  // Platform owner only (user.is_platform_admin) — onboarding client businesses (tenants).
-  { text: 'Client Management', icon: <ClientsIcon />, path: '/superadmin/tenants', roles: ['*'], platformOnly: true },
+  // The platform owner; on the Windows edition also the installation owner and users who were given
+  // Client Management operations (user.client_management, decided by the server).
+  { text: 'Client Management', icon: <ClientsIcon />, path: '/superadmin/tenants', roles: ['*'], clientAccess: true },
   // Vendor licence console (customers' subscriptions, plans, signed keys): cloud console only. On
   // the Windows edition customer subscriptions live inside Client Management.
   ...(IS_LOCAL_EDITION ? [] : [{ text: 'Windows Local Subscriptions', icon: <LicenceIcon />, path: '/superadmin/licences',
@@ -336,6 +338,7 @@ export default function Sidebar({ open, toggleSidebar, isMobile = false }) {
     })
     .filter(item => {
     if (item.platformOnly && !user?.is_platform_admin) return false;
+    if (item.clientAccess && !canOpenClientManagement(user)) return false;
     if (item.orgAdminOnly && (!user?.is_org_admin || user?.workspace)) return false;
     // The client's subscribed modules and this role's level (user.module_access, server-side).
     if (item.module && !canOpenModule(user, item.module)) return false;

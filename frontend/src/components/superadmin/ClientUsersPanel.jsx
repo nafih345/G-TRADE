@@ -5,7 +5,7 @@
 // business's own Administration → Users (usersUrl = /api/auth/users/). The latter's catalog adds
 // assignable_roles (roles this admin may hand out), role_access (what each role opens) and marks
 // users with can_manage = false when this admin may not edit them.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import {
   Box, Stack, Typography, Button, Table, TableHead, TableRow, TableCell, TableBody, TableContainer,
@@ -14,16 +14,17 @@ import {
 } from '@mui/material';
 import {
   PersonAdd as AddIcon, Edit as EditIcon, LockReset as ResetIcon, AutoAwesome as GenerateIcon,
-  Visibility, VisibilityOff, ContentCopy as CopyIcon, Link as LinkIcon,
+  Visibility, VisibilityOff, ContentCopy as CopyIcon, Link as LinkIcon, History as HistoryIcon,
 } from '@mui/icons-material';
 import { notify } from '../../utils/notify';
 import { apiErrorMessage } from '../../utils/apiError';
 import {
-  API, copy, fetchInvitationLink, fmtDate, generatePassword, isReauth, roleLabel, splitErrors,
+  API, copy, fetchInvitationLink, fmtDate, fmtDateTime, generatePassword, isReauth, roleLabel, splitErrors,
 } from './clientApi';
+import { toggleOperation } from '../../utils/clientAccess';
 
 const FIELDS = ['username', 'password', 'role', 'first_name', 'last_name', 'email', 'phone', 'is_active',
-  'branch_ids', 'default_branch_id', 'access_all_branches', 'max_users', 'can_use_wholesale_order_status'];
+  'branch_ids', 'default_branch_id', 'access_all_branches', 'max_users', 'can_use_wholesale_order_status', 'client_management'];
 
 function PasswordField({ value, onChange, error, disabled, label = 'Password' }) {
   const [show, setShow] = useState(false);
@@ -88,10 +89,13 @@ function UserDialog({ catalog, tenant, usersUrl, user, onClose, onSaved, allowIn
     email: user?.email || '', phone: user?.phone || '', is_active: user ? user.is_active : true,
     // Feature permission: Wholesale Order Status is built into Wholesale; this decides if THIS user may open it.
     can_use_wholesale_order_status: user ? user.can_use_wholesale_order_status !== false : true,
+    client_management: user?.client_management || [],
     access_all_branches: Boolean(access.access_all_branches),
     branch_ids: access.branch_ids || (tenant.branches.length === 1 ? [String(tenant.branches[0].id)] : []),
     default_branch_id: access.default_branch_id || (tenant.branches.find((b) => b.is_default)?.id ?? null),
   });
+  // Windows edition, for the installation owner only: the operations they may hand to this user.
+  const clientOps = catalog.client_operations || [];
   const [errors, setErrors] = useState({});
   const [general, setGeneral] = useState('');
   const [saving, setSaving] = useState(false);
@@ -115,6 +119,7 @@ function UserDialog({ catalog, tenant, usersUrl, user, onClose, onSaved, allowIn
     setGeneral('');
     const body = { ...form, default_branch_id: form.default_branch_id ? String(form.default_branch_id) : null };
     if (!isNew) { delete body.username; delete body.password; }
+    if (!clientOps.length) delete body.client_management;
     if (!allowInvite) delete body.invite;
     if (body.invite) body.password = '';
     try {
@@ -204,6 +209,30 @@ function UserDialog({ catalog, tenant, usersUrl, user, onClose, onSaved, allowIn
               </Typography>
             </Box>} />
           </>)}
+          {clientOps.length > 0 && (
+            <Box sx={{ mb: 1 }}>
+              <Typography variant="subtitle2" fontWeight={700} sx={{ mt: 1 }}>Client Management</Typography>
+              {form.role === 'SUPER_ADMIN' ? (
+                <Typography variant="caption" color="text.secondary">An owner (Super Admin) has full access.</Typography>
+              ) : (
+                <>
+                  <Typography variant="caption" color="text.secondary" component="div">
+                    Off by default: the user does not see Client Management. Subscriptions always stay with the owner.
+                  </Typography>
+                  {clientOps.map((o) => (
+                    <FormControlLabel key={o.key} sx={{ display: 'flex', alignItems: 'flex-start', mt: 0.5 }}
+                      control={<Checkbox size="small" checked={form.client_management.includes(o.key)}
+                        onChange={(e) => set('client_management', toggleOperation(form.client_management, o.key, e.target.checked))} />}
+                      label={<Box sx={{ pt: 0.75 }}>
+                        <Typography variant="body2" fontWeight={600}>{o.label}</Typography>
+                        <Typography variant="caption" color="text.secondary">{o.description}</Typography>
+                      </Box>} />
+                  ))}
+                </>
+              )}
+              {errors.client_management && <Typography variant="caption" color="error">{errors.client_management}</Typography>}
+            </Box>
+          )}
           <Typography variant="subtitle2" fontWeight={700} sx={{ mt: 1 }}>Branch access</Typography>
           <FormControlLabel control={<Switch checked={form.access_all_branches} onChange={(e) => set('access_all_branches', e.target.checked)} />}
             label="All branches" />
@@ -283,11 +312,52 @@ function ResetPasswordDialog({ usersUrl, user, onClose }) {
   );
 }
 
+// Recent sign-ins of one user (Administration → Users only).
+function SignInsDialog({ usersUrl, user, onClose }) {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    axios.get(`${usersUrl}${user.id}/sessions/`).then(({ data }) => setRows(data.sessions))
+      .catch((err) => setError(apiErrorMessage(err, 'The sign-in history could not be loaded.')));
+  }, [usersUrl, user.id]);
+  return (
+    <Dialog open onClose={onClose} maxWidth="md" fullWidth aria-labelledby="sign-ins-title">
+      <DialogTitle id="sign-ins-title">Sign-in history — {user.username}</DialogTitle>
+      <DialogContent dividers>
+        {error && <Alert severity="error">{error}</Alert>}
+        {!rows && !error && <LinearProgress />}
+        {rows && !rows.length && <Typography color="text.secondary">No sign-ins recorded yet.</Typography>}
+        {rows?.length > 0 && (
+          <Table size="small" aria-label="Sign-in history">
+            <TableHead>
+              <TableRow sx={{ '& th': { fontWeight: 700 } }}>
+                <TableCell>Signed in</TableCell><TableCell>Last activity</TableCell><TableCell>Ended</TableCell><TableCell>PC address</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {rows.map((s) => (
+                <TableRow key={s.id}>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(s.signed_in_at)}</TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(s.last_activity_at)}</TableCell>
+                  <TableCell>{s.ended_at ? `${fmtDateTime(s.ended_at)}${s.end_reason ? ` · ${s.end_reason}` : ''}` : 'Open'}</TableCell>
+                  <TableCell title={s.device}>{s.ip_address || '—'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </DialogContent>
+      <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>
+    </Dialog>
+  );
+}
+
 export default function ClientUsersPanel({ catalog, tenant, onChanged, usersUrl = `${API}${tenant.id}/users/`, seatHint }) {
   const [editing, setEditing] = useState(null); // 'new' | user
   const [resetting, setResetting] = useState(null);
   const [created, setCreated] = useState(null);
   const [linking, setLinking] = useState(null);
+  const [signIns, setSignIns] = useState(null);
   // Setup links are a platform-console feature (POST .../tenants/<id>/users/<uid>/invitation/).
   const allowInvite = usersUrl.startsWith(API);
 
@@ -385,6 +455,9 @@ export default function ClientUsersPanel({ catalog, tenant, onChanged, usersUrl 
                   </TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>{u.last_login ? fmtDate(u.last_login) : 'Never'}</TableCell>
                   <TableCell>
+                    {u.client_management?.length > 0 && (
+                      <Chip size="small" sx={{ mr: 0.5 }} variant="outlined" color="primary" label="Client Management" />
+                    )}
                     <Chip size="small" label={u.is_active ? 'Active' : 'Disabled'} color={u.is_active ? 'success' : 'default'}
                       variant={u.is_active ? 'filled' : 'outlined'} />
                     {u.setup_pending && u.is_active && (
@@ -396,6 +469,9 @@ export default function ClientUsersPanel({ catalog, tenant, onChanged, usersUrl 
                       <>
                         <Button size="small" startIcon={<EditIcon />} onClick={() => setEditing(u)} aria-label={`Edit ${u.username}`}>Edit</Button>
                         <Button size="small" startIcon={<ResetIcon />} onClick={() => setResetting(u)} aria-label={`Reset password of ${u.username}`}>Password</Button>
+                        {!allowInvite && (
+                          <Button size="small" startIcon={<HistoryIcon />} onClick={() => setSignIns(u)} aria-label={`Sign-in history of ${u.username}`}>Sign-ins</Button>
+                        )}
                         {allowInvite && u.is_active && (
                           <Tooltip title="One-time link for the user to set their own password">
                             <Button size="small" startIcon={<LinkIcon />} disabled={linking === u.id}
@@ -418,6 +494,7 @@ export default function ClientUsersPanel({ catalog, tenant, onChanged, usersUrl 
         <UserDialog catalog={catalog} tenant={tenant} usersUrl={usersUrl} user={editing === 'new' ? null : editing}
           onClose={() => setEditing(null)} onSaved={saved} allowInvite={allowInvite} />
       )}
+      {signIns && <SignInsDialog usersUrl={usersUrl} user={signIns} onClose={() => setSignIns(null)} />}
       {resetting && <ResetPasswordDialog usersUrl={usersUrl} user={resetting} onClose={() => setResetting(null)} />}
     </Box>
   );

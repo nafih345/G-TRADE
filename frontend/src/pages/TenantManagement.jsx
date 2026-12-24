@@ -5,8 +5,9 @@
 // (GET /api/superadmin/tenants/?page=…). "New client" opens the Create Client wizard
 // (components/superadmin/OnboardClientWizard); a row opens the client's workspace dialog
 // (overview & subscription, modules & role permissions, users, branches, data, backups, history).
-// Only user.is_platform_admin reaches this page (route guard in App.jsx, sidebar link); the API
-// refuses everyone else with 403. Writes may ask for the password again first — sessionGuard /
+// Only users with a Client Management operation reach this page (user.client_management, see
+// utils/clientAccess.js; cloud: the platform owner). Customers, plans and the licence audit need
+// the Local Super Admin on the Main Owner PC. The API refuses everything else with 403. Writes may ask for the password again first — sessionGuard /
 // ReauthDialogHost handle that and retry.
 //
 // Keyboard: "/" focuses search, Esc clears it · Alt+N opens New client · Esc closes dialogs.
@@ -26,6 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiErrorMessage } from '../utils/apiError';
 import { notify } from '../utils/notify';
 import { IS_LOCAL_EDITION } from '../utils/edition';
+import { MAIN_PC_NOTICE, clientAccess } from '../utils/clientAccess';
 import OnboardClientWizard from '../components/superadmin/OnboardClientWizard';
 import NewLicenceDialog from '../components/superadmin/licensing/NewLicenceDialog';
 import KeyReveal from '../components/superadmin/licensing/KeyReveal';
@@ -153,20 +155,24 @@ function Stat({ label, value, tone, onClick, active }) {
 }
 
 export default function TenantManagement() {
-  const { openWorkspace: openClientWorkspace } = useAuth();
+  const { user, openWorkspace: openClientWorkspace } = useAuth();
+  const access = clientAccess(user);
+  const can = (op) => access.operations.includes(op);
+  const mayManageSubs = access.manageSubscription && access.licenceConsole;
   const location = useLocation();
   const navigate = useNavigate();
   const viewParam = new URLSearchParams(location.search).get('view');
-  const view = IS_LOCAL_EDITION ? (LOCAL_VIEWS.includes(viewParam) ? viewParam : 'customers') : 'hosted';
-  const setView = (v) => navigate({ pathname: location.pathname, search: v === 'customers' ? '' : `?view=${v}` }, { replace: true });
+  const localDefault = mayManageSubs ? 'customers' : 'hosted';
+  const view = IS_LOCAL_EDITION && access.licenceConsole ? (LOCAL_VIEWS.includes(viewParam) ? viewParam : localDefault) : 'hosted';
+  const setView = (v) => navigate({ pathname: location.pathname, search: v === localDefault ? '' : `?view=${v}` }, { replace: true });
   const [licCatalog, setLicCatalog] = useState(null);
   const [licPlans, setLicPlans] = useState([]);
   const [newCustomer, setNewCustomer] = useState(0);
   const loadLicensing = useCallback(() => {
-    if (!IS_LOCAL_EDITION) return;
+    if (!IS_LOCAL_EDITION || !mayManageSubs) return;
     axios.get(`${LIC_API}catalog/`).then(({ data }) => setLicCatalog(data)).catch(() => {});
     axios.get(`${LIC_API}plans/`).then(({ data }) => setLicPlans(data)).catch(() => {});
-  }, []);
+  }, [mayManageSubs]);
   useEffect(() => { loadLicensing(); }, [loadLicensing]);
   const [catalog, setCatalog] = useState(null);
   const [summary, setSummary] = useState(null);
@@ -196,6 +202,8 @@ export default function TenantManagement() {
   const requestRef = useRef(0);
   const viewRef = useRef(view);
   viewRef.current = view;
+  const mayCreateRef = useRef(false);
+  mayCreateRef.current = view === 'hosted' ? can('clients') : mayManageSubs;
 
   const openWorkspace = (id, tab = WORKSPACE_TABS.overview) => { setWorkspaceTab(tab); setWorkspaceId(id); };
 
@@ -249,6 +257,7 @@ export default function TenantManagement() {
         searchRef.current?.focus();
       } else if (e.altKey && (e.key === 'n' || e.key === 'N')) {
         e.preventDefault();
+        if (!mayCreateRef.current) return;
         if (viewRef.current === 'customers') setNewCustomer((n) => n + 1);
         else setWizard(true);
       }
@@ -303,7 +312,8 @@ export default function TenantManagement() {
           </Typography>
           <Typography variant="body2" color="text.secondary">
             {IS_LOCAL_EDITION
-              ? 'Your clients, their subscriptions and licence keys; and the client businesses hosted on this installation.'
+              ? (access.licenceConsole ? 'Your clients, their subscriptions and licence keys; and the client businesses hosted on this installation.'
+                : 'The client businesses hosted on this installation, each with its own data, users and branches.')
               : 'Each client is a separate business with its own data, modules, users and branches.'}
           </Typography>
         </Box>
@@ -311,7 +321,7 @@ export default function TenantManagement() {
           <Tooltip title="Refresh">
             <span><IconButton onClick={refresh} disabled={loading} aria-label="Refresh"><RefreshIcon /></IconButton></span>
           </Tooltip>
-          {(view === 'hosted' || view === 'customers') && (
+          {((view === 'hosted' && can('clients')) || (view === 'customers' && mayManageSubs)) && (
             <Button variant="contained" startIcon={<OnboardIcon />} disabled={view === 'hosted' ? !catalog : !licCatalog}
               onClick={() => (view === 'customers' ? setNewCustomer((n) => n + 1) : setWizard(true))}>
               {view === 'hosted' && IS_LOCAL_EDITION ? 'New hosted client' : 'New client'}
@@ -320,7 +330,7 @@ export default function TenantManagement() {
         </Stack>
       </Stack>
 
-      {IS_LOCAL_EDITION && (
+      {IS_LOCAL_EDITION && access.licenceConsole && (
         <Tabs value={view} onChange={(_, v) => setView(v)} sx={{ mb: 2 }} variant="scrollable" allowScrollButtonsMobile>
           <Tab value="customers" label="Customers & Subscriptions" />
           <Tab value="hosted" label="Hosted workspaces" />
@@ -331,9 +341,10 @@ export default function TenantManagement() {
       {view !== 'hosted' && (
         <Stack spacing={2}>
           <LocalLicenseNotice summary={summary} />
-          {view === 'customers' && <CustomerClientsPanel catalog={licCatalog} plans={licPlans} createSignal={newCustomer} />}
-          {view === 'plans' && <PlansTab catalog={licCatalog} plans={licPlans} reload={loadLicensing} />}
-          {view === 'audit' && <AuditTab />}
+          {!mayManageSubs && <Alert severity="info">{MAIN_PC_NOTICE}</Alert>}
+          {mayManageSubs && view === 'customers' && <CustomerClientsPanel catalog={licCatalog} plans={licPlans} createSignal={newCustomer} />}
+          {mayManageSubs && view === 'plans' && <PlansTab catalog={licCatalog} plans={licPlans} reload={loadLicensing} />}
+          {mayManageSubs && view === 'audit' && <AuditTab />}
         </Stack>
       )}
       <Stack spacing={3} sx={{ display: view === 'hosted' ? 'flex' : 'none' }}>
@@ -499,13 +510,13 @@ export default function TenantManagement() {
                             Manage
                           </Button>
                         </Tooltip>
-                        <Tooltip title="Records, audit and backups">
+                        {can('data') && <Tooltip title="Records, audit and backups">
                           <Button size="small" startIcon={<DataIcon />} onClick={() => openWorkspace(t.id, WORKSPACE_TABS.data)}
                             aria-label={`View data of ${t.name}`}>
                             Data
                           </Button>
-                        </Tooltip>
-                        {!t.is_platform && (
+                        </Tooltip>}
+                        {!t.is_platform && access.openWorkspace && (
                           <Tooltip title={['INACTIVE', 'EXPIRED'].includes(t.status)
                             ? 'Reactivate or renew the client to work in its workspace'
                             : 'Create and manage records as this client (audited)'}>
@@ -517,14 +528,14 @@ export default function TenantManagement() {
                             </span>
                           </Tooltip>
                         )}
-                        <Tooltip title={t.is_platform ? 'The platform account cannot be deactivated' : ''}>
+                        {can('clients') && <Tooltip title={t.is_platform ? 'The platform account cannot be deactivated' : ''}>
                           <span>
                             <Button size="small" color={life.color} startIcon={<PowerIcon />} disabled={t.is_platform || !catalog}
                               onClick={() => setLifecycle(t)} aria-label={`${life.label} ${t.name}`}>
                               {life.label}
                             </Button>
                           </span>
-                        </Tooltip>
+                        </Tooltip>}
                       </TableCell>
                     </TableRow>
                   );

@@ -279,7 +279,9 @@ if getattr(settings, 'GTRADE_EDITION', '') == 'local':
     from apps.common.local_views import (DailyBackupFlushView, DailyBackupHistoryView, DailyBackupRunView,
                                          DailyBackupSettingsView, DailyBackupVerifyView, DailyBackupView,
                                          ServerBackupsView)
+    from apps.common.local_setup_views import InitialSetupView
     urlpatterns += [path('api/licensing/', include('apps.licensing.urls')),
+                    path('api/local/setup/', InitialSetupView.as_view()),
                     path('api/local/backups/', ServerBackupsView.as_view()),
                     path('api/local/daily-backup/', DailyBackupView.as_view()),
                     path('api/local/daily-backup/settings/', DailyBackupSettingsView.as_view()),

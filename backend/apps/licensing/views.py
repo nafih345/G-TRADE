@@ -2,9 +2,9 @@
 
 GET  status/     any signed-in user: verdict, plan, limits, usage (the frontend only displays it)
 POST activate/   {key}          paste a vendor licence key (verified here; online only to bind a key
-                                that is not bound to an installation yet)         } Local Super Admin /
-POST import/     {license}      licence file: the SAME rules as a pasted key       } administrator of the
-POST checkin/                   renew / status / revocation check with the vendor } installation owner
+                                that is not bound to an installation yet)         } subscription owner,
+POST import/     {license}      licence file: the SAME rules as a pasted key       } on the Main Owner PC
+POST checkin/                   renew / status / revocation check with the vendor } (the server computer)
 POST request/    {}             installation request code for the vendor            } only
                  {key}          legacy offline activation request file
 The customer can never change the plan, period, limits or modules: they come only from the
@@ -22,28 +22,33 @@ ADMIN_ROLES = ('SUPER_ADMIN', 'ADMINISTRATOR')
 
 
 class IsLicenseAdmin(permissions.BasePermission):
-    """The installation's licence covers every client on this server, so only the Local Super Admin
-    or an owner / administrator of the installation owner's organization may change it
-    (edition.installation_admin). A client company's administrator may not."""
-    message = 'Only the Local Super Admin or the installation owner\'s administrator can manage the licence.'
+    """The installation's licence covers every client and every PC on this server, so only the
+    subscription owner may change it, and only on the Main Owner PC (the server computer). The other
+    PCs read the same licence through status/. See apps.common.client_access."""
 
     def has_permission(self, request, view):
-        from apps.common.edition import installation_admin
-        return installation_admin(request.user)
+        from apps.common.client_access import require_subscription_manager
+        require_subscription_manager(request)
+        return True
 
 
 def _payload(verdict, request=None):
+    from apps.common import client_access
     from apps.common.edition import installation_admin
     data = verdict.as_dict()
     data['install_id'] = state.install_id()
-    data['can_manage'] = bool(request is not None and installation_admin(request.user))
+    admin = bool(request is not None and installation_admin(request.user))
+    refusal = client_access.subscription_refusal(request) if request is not None else None
+    data['can_manage'] = request is not None and refusal is None
+    data['main_pc'] = client_access.is_main_pc(request)
+    data['manage_blocked'] = {'code': refusal[0], 'message': refusal[1]} if refusal else None
     data['service_configured'] = service.service_configured()
     st = LicenseState.load()
     data['activation'] = {'activated_at': st.activated_at, 'last_checkin_at': st.last_checkin_at,
                           'last_checkin_error': st.last_checkin_error, 'client_id': st.client_id,
                           'revoked_at': st.revoked_at}
     # Installation-wide usage (every client's users / branches) is for installation admins only.
-    if request is None or data['can_manage']:
+    if request is None or admin:
         data['usage'] = service.usage()
         data['activation_confirmation'] = service.activation_confirmation(verdict)
     return data
@@ -116,6 +121,10 @@ class PlatformOwnerView(APIView):
     signing key is provisioned here and trusted by this build)? POST: issue + install it. Only on the
     vendor's installation; a customer installation has no signing key, so POST always fails there."""
     permission_classes = [permissions.IsAuthenticated, IsLocalSuperAdmin]
+
+    def get_permissions(self):
+        extra = [IsLicenseAdmin()] if self.request.method not in permissions.SAFE_METHODS else []
+        return [*super().get_permissions(), *extra]
 
     def get(self, request):
         from django.apps import apps as django_apps

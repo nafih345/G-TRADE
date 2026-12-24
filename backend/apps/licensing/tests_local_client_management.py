@@ -243,9 +243,10 @@ class LocalClientManagementTests(LicensingBase):
         with self.assertRaises(LocalEditionGuardError):
             Organization.objects.create(name='Sneaky', code='sneaky')
 
-    def test_only_platform_owner_reaches_client_management(self):
+    def test_client_owner_and_staff_never_reach_client_management(self):
+        # The installation owner does since 2026-12-24: see tests_client_access.py.
         client_id = self._onboard().data['id']
-        for username, pw in (('owner', 'x-Very-Long-Pass-1'), ('lakeadmin', CLIENT_PW)):
+        for username, pw in (('cashier', 'x-Very-Long-Pass-1'), ('lakeadmin', CLIENT_PW)):
             api = self._login(username, pw)
             self.assertFalse(api.login_payload['user']['is_platform_admin'])
             self.assertEqual(api.get(URL).status_code, 403)

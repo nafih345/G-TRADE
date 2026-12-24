@@ -29,7 +29,7 @@ def _signed_in(user, request, two_factor=False):
     tokens = policy.issue_tokens(user, request, two_factor=two_factor)
     # Phase 2: the session starts in the user's home company. With more than one company the
     # frontend shows the company picker next; picking another one calls /api/auth/switch-company/.
-    return Response({'access': tokens['access'], 'refresh': tokens['refresh'], 'user': login_user_payload(user),
+    return Response({'access': tokens['access'], 'refresh': tokens['refresh'], 'user': login_user_payload(user, request=request),
                      'companies': accessible_companies(user),
                      'session': {'inactivity_timeout_minutes': policy.get_settings().inactivity_timeout_minutes}})
 

@@ -16,7 +16,8 @@
     POST  licences/<id>/replace-key/       {reason, installation?, clear_binding?}
     GET   audit/                           recent licence audit events
 
-Platform owner only (IsPlatformAdmin); every write is a SENSITIVE_WRITE (password re-check) and is
+Subscription owner only (client_access.SubscriptionPermission); on the Windows Local edition every
+change is accepted from the Main Owner PC only. Every write is a SENSITIVE_WRITE (password re-check) and is
 audit logged (LicenseAuditEvent).
 """
 
@@ -27,7 +28,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.common import module_access
-from apps.common.permissions import IsPlatformAdmin
+from apps.common.client_access import SubscriptionPermission
 
 from . import service, signing, tokens
 from .models import ClientLicense, LicenseAuditEvent, LicensedClient, LicensePlan, SubscriptionPayment
@@ -47,7 +48,7 @@ def _error(exc: service.LicenceError):
 
 
 class _Console(APIView):
-    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
+    permission_classes = [permissions.IsAuthenticated, SubscriptionPermission]
 
     def run(self, fn):
         try:

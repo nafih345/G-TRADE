@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import axios from 'axios';
 import {
   Box, TextField, Button, Typography, Alert, Stack, CircularProgress,
   InputAdornment, IconButton, Tooltip, Fade
@@ -20,6 +21,8 @@ import TwoFactorLoginStep from '../components/security/TwoFactorLoginStep';
 import { AUTH_NOTICE_KEY } from '../utils/sessionGuard';
 import BRAND from '../utils/brand';
 import { IS_LOCAL_EDITION } from '../utils/edition';
+
+const InitialSetup = lazy(() => import('./InitialSetup'));
 
 // The Windows edition's platform owner is the Local Super Admin: it signs in against this
 // installation's own database (no cloud, no internet).
@@ -103,6 +106,14 @@ export default function Login({ variant = 'staff' }) {
     }
   });
   const portal = isSuperAdminPage ? 'super_admin' : 'staff';
+  // Windows edition: an installation without any account shows its first-run setup instead.
+  const [setup, setSetup] = useState(null);
+  const [setupDone, setSetupDone] = useState('');
+  const checkSetup = useCallback(() => {
+    if (!IS_LOCAL_EDITION) return;
+    axios.get('/api/local/setup/', { __silentError: true }).then(({ data }) => setSetup(data)).catch(() => {});
+  }, []);
+  useEffect(() => { checkSetup(); }, [checkSetup]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -157,6 +168,18 @@ export default function Login({ variant = 'staff' }) {
       '&.Mui-focused': { boxShadow: '0 0 0 4px rgba(99, 102, 241, 0.12)' },
     },
   };
+
+  if (setup?.needed) {
+    return (
+      <Suspense fallback={null}>
+        <InitialSetup mainPc={setup.main_pc} onRetry={checkSetup}
+          onDone={(name) => {
+            setSetup(null);
+            if (name) { setUsername(name); setSetupDone('Your account is ready. Sign in with the password you chose.'); }
+          }} />
+      </Suspense>
+    );
+  }
 
   return (
     <Box sx={{
@@ -276,6 +299,10 @@ export default function Login({ variant = 'staff' }) {
               <Alert severity="error" sx={{ mb: 3, borderRadius: 2.5 }} onClose={() => setError('')}>
                 {error}
               </Alert>
+            )}
+
+            {setupDone && !error && !twoFactor && (
+              <Alert severity="success" sx={{ mb: 3, borderRadius: 2.5 }}>{setupDone}</Alert>
             )}
 
             {notice && !error && !twoFactor && (
