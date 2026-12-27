@@ -31,7 +31,11 @@ _ran = False
 
 
 def _is_managed_host():
-    return bool(os.environ.get('RENDER') or os.environ.get('VERCEL') or os.environ.get('AWS_LAMBDA_FUNCTION_NAME'))
+    # A self-hosted production server (DEPLOYMENT_ENVIRONMENT=production, config/settings.py)
+    # counts too: its deploy pipeline applies migrations only after a backup and a reviewed
+    # migration plan, so a gunicorn restart must never apply them on its own.
+    return bool(os.environ.get('RENDER') or os.environ.get('VERCEL') or os.environ.get('AWS_LAMBDA_FUNCTION_NAME')
+                or (os.environ.get('DEPLOYMENT_ENVIRONMENT') or '').strip().lower() == 'production')
 
 
 def _enabled():

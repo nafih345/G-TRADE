@@ -1,0 +1,17 @@
+# /etc/greensol/deploy.conf   (root:root 0644) — read by /usr/local/sbin/greensol-deployctl
+#
+# manual : every pending migration must be approved (listed in /etc/greensol/deploy-approved-migrations)
+# safe   : purely additive, reversible migrations apply unattended; anything else needs approval
+MIGRATION_POLICY=manual
+# Where pre-deploy pg_dump archives go and how many to keep. Must be under /var/backups/ and owned by
+# root (0700). Not /var/backups/greensol: that folder belongs to postgres and its own backups.
+# Retention only ever deletes predeploy_*.dump files that the wrapper itself wrote.
+DB_BACKUP_DIR=/var/backups/greensol-predeploy
+DB_BACKUP_KEEP=14
+# Refuse to deploy with less free space than this on the backup filesystem.
+MIN_FREE_MB=2048
+# A valid dump of this database has ~1,800 TOC entries; anything under this is treated as broken.
+MIN_TOC_ENTRIES=500
+# A live deploy is refused while an ERP backup/restore runs, or when a scheduled one is due within this
+# many minutes: the restart would kill it.
+BACKUP_GUARD_MINUTES=30

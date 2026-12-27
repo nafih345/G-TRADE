@@ -1,0 +1,17 @@
+# /etc/systemd/system/greensol-backup-check.service   (root:root 0644), started by the timer
+[Unit]
+Description=GreenSol ERP: check that the automatic backup is happening
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=greensol
+Group=greensol
+EnvironmentFile=/etc/greensol/erp.env
+ExecStart=/usr/local/bin/greensol-backup-check
+TimeoutStartSec=120
+# Read-only by construction: no writable path, no new privileges.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

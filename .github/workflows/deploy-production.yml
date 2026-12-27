@@ -1,0 +1,299 @@
+# GreenSol ERP: test, build and deploy to the production VPS (https://greensolerp.com).
+#
+# Flow: push to main -> tests + checks + frontend build -> release bundle -> SSH to the VPS ->
+# deploy/vps/deploy-production.sh (build release, preflight, Django checks, migration gate,
+# pg_dump backup, gated migrate, atomic activate, gunicorn restart, health checks, auto-rollback).
+# See deploy/vps/README.md.
+#
+# SAFETY SWITCH: repository variable PRODUCTION_DEPLOY_MODE (Settings > Secrets and variables >
+# Actions > Variables) decides what a push to main does:
+#   unset / off  tests only, the VPS is not contacted            (the default)
+#   dry-run      also build + verify the release on the VPS; production is not changed
+#   live         full deployment
+# A manual run (Actions > this workflow > Run workflow) picks dry-run or live explicitly.
+# The VPS is only ever contacted from main, and only for main's newest commit. A dry run counts too:
+# it runs the release's code against the production database (read-only checks).
+#
+# The repository is public: never print anything secret. Secrets used: VPS_HOST, VPS_USER,
+# VPS_PORT, VPS_KNOWN_HOSTS, VPS_SSH_PRIVATE_KEY.
+name: Deploy production (VPS)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run = build and verify on the VPS without changing production; live = deploy'
+        type: choice
+        options: [dry-run, live]
+        default: dry-run
+
+permissions:
+  contents: read
+
+# One run at a time, tests included, in the order of the pushes: a newer push waits (and replaces one
+# already waiting) and never cancels a running deployment. On the whole workflow, not just the deploy
+# job: otherwise an older push with slower tests could reach the server after a newer one.
+concurrency:
+  group: production-vps-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: ${{ vars.VPS_PYTHON_VERSION || '3.12' }}
+  NODE_VERSION: '24'
+  PYTHONUTF8: '1'
+  OPENBLAS_NUM_THREADS: '1'
+
+jobs:
+  test:
+    name: Test and build release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: greensol_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      CI_DATABASE_URL: postgres://ci:ci-only-password@127.0.0.1:5432/greensol_ci?sslmode=disable
+    steps:
+      - name: Decide deploy mode
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          VAR_MODE: ${{ vars.PRODUCTION_DEPLOY_MODE }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then mode=$INPUT_MODE; else mode=${VAR_MODE:-off}; fi
+          case "$mode" in off|dry-run|live) ;; *) echo "::error::PRODUCTION_DEPLOY_MODE must be off, dry-run or live"; exit 1 ;; esac
+          if [ "$mode" != off ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::$mode is only allowed from main (this run is on $GITHUB_REF)"; exit 1
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Deploy mode for ${GITHUB_SHA}: **$mode**" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Lint deploy scripts (shellcheck, bash -n)
+        run: |
+          bash -n deploy/vps/deploy-production.sh
+          bash -n deploy/vps/greensol-deployctl
+          bash -n deploy/vps/inspect-vps.sh
+          bash -n deploy/vps/greensol-backup-check
+          shellcheck --severity=error deploy/vps/deploy-production.sh deploy/vps/greensol-deployctl deploy/vps/inspect-vps.sh deploy/vps/greensol-backup-check
+
+      - name: Backend dependencies
+        run: python -m pip install --disable-pip-version-check -r backend/requirements.txt
+
+      - name: Django checks with production settings
+        working-directory: backend
+        run: |
+          export DEPLOYMENT_ENVIRONMENT=production DEBUG=False AUTO_MIGRATE=False BACKUP_SCHEDULER=False
+          export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+          export DATABASE_URL="$CI_DATABASE_URL" EXPECTED_DATABASE_NAME=greensol_ci
+          export ALLOWED_HOSTS=greensolerp.com,www.greensolerp.com,localhost,127.0.0.1
+          export FRONTEND_ORIGINS=https://greensolerp.com,https://www.greensolerp.com
+          export MEDIA_ROOT="$RUNNER_TEMP/media" BACKUP_DIR="$RUNNER_TEMP/backups" LOG_DIR="$RUNNER_TEMP/logs"
+          mkdir -p "$MEDIA_ROOT" "$BACKUP_DIR" "$LOG_DIR"
+          python manage.py check --fail-level ERROR
+          python manage.py check --deploy --fail-level ERROR
+          python manage.py makemigrations --check --dry-run
+          # Every migration applies from scratch on PostgreSQL 18, then the gate sees nothing pending.
+          python manage.py migrate --noinput -v 1
+          python ../deploy/vps/migration_gate.py --policy manual
+
+      - name: Backend tests
+        working-directory: backend
+        env:
+          LABELS: ${{ vars.DEPLOY_BACKEND_TEST_LABELS || 'apps.common.tests_deploy_pipeline apps.common.tests_production_reliability apps.common.tests_p1_policy_decisions' }}
+        run: |
+          export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+          export DATABASE_URL="$CI_DATABASE_URL"
+          # shellcheck disable=SC2086
+          python manage.py test --noinput -v 1 $LABELS
+
+      - name: Frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Frontend tests (every test:* script except the Chrome print regression)
+        working-directory: frontend
+        run: |
+          failed=""
+          for n in $(node -e 'for (const k of Object.keys(require("./package.json").scripts)) if (k.startsWith("test:") && k !== "test:print-regression") console.log(k)'); do
+            if npm run --silent "$n" > "$RUNNER_TEMP/$n.log" 2>&1; then echo "ok   $n"; else echo "FAIL $n"; tail -n 40 "$RUNNER_TEMP/$n.log"; failed="$failed $n"; fi
+          done
+          [ -z "$failed" ] || { echo "::error::failing frontend test scripts:$failed"; exit 1; }
+
+      - name: Frontend production build (same-origin API)
+        working-directory: frontend
+        env:
+          VITE_SAME_ORIGIN_API: 'true'
+        run: |
+          npm run build
+          test -s dist/index.html
+          grep -q '<div id="root"' dist/index.html
+          if grep -q 'onrender.com' dist/index.html; then echo "::error::index.html still preconnects to Render"; exit 1; fi
+
+      - name: Release bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle"
+          tar_out="$RUNNER_TEMP/bundle/release.tar"
+          git archive --format=tar --prefix=release/ HEAD backend deploy > "$tar_out"
+          tar --append --file="$tar_out" --transform='s,^,release/,' --owner=0 --group=0 frontend/dist
+          gzip -9n "$tar_out"
+          cd "$RUNNER_TEMP/bundle"
+          sha256sum release.tar.gz | cut -c1-64 > release.tar.gz.sha256
+          echo "bundle: $(du -h release.tar.gz | cut -f1), sha256 $(cat release.tar.gz.sha256)"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/bundle/release.tar.gz
+            ${{ runner.temp }}/bundle/release.tar.gz.sha256
+          retention-days: 3
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to VPS (${{ needs.test.outputs.mode }})
+    needs: test
+    if: github.ref == 'refs/heads/main' && (needs.test.outputs.mode == 'dry-run' || needs.test.outputs.mode == 'live')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # In the repository settings, limit this environment to the branch main and keep the VPS_* secrets
+    # in it: that also holds if a branch edits this file. Required reviewers are an optional extra gate.
+    environment:
+      name: production
+      url: https://greensolerp.com
+    env:
+      MODE: ${{ needs.test.outputs.mode }}
+      SHA: ${{ github.sha }}
+      REMOTE: /opt/greensol/deploy/deploy-production.sh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy/vps
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-${{ github.sha }}
+          path: bundle
+
+      - name: SSH setup (strict host key checking)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+        run: |
+          for v in VPS_HOST VPS_USER VPS_KNOWN_HOSTS VPS_SSH_PRIVATE_KEY; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts_vps
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            Port ${VPS_PORT:-22}
+            User $VPS_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.ssh/known_hosts_vps
+            StrictHostKeyChecking yes
+            UpdateHostKeys no
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 30
+            ServerAliveCountMax 10
+          EOF
+          # The key must be tied to deploy-production.sh (README, 'Restrict the key'): anything else is refused.
+          if ssh vps true 2>/dev/null; then
+            echo "::error::The deploy key can run any command on the VPS. Restrict it first (deploy/vps/README.md, 'Restrict the key')."; exit 1
+          fi
+          ssh vps "$REMOTE status" > status.txt
+          sed -n 's/^\(script_version\|wrapper_version\|current\|previous\)=/  \1=/p' status.txt
+          # The scripts on the server are installed by hand. They must be exactly the ones of this commit.
+          differs=""
+          for pair in script:deploy-production.sh wrapper:greensol-deployctl gate:migration_gate.py; do
+            installed=$(sed -n "s/^${pair%%:*}_sha256=//p" status.txt)
+            wanted=$(sha256sum "deploy/vps/${pair#*:}" | cut -c1-64)
+            [ "$installed" = "$wanted" ] || differs="$differs ${pair#*:}"
+          done
+          if [ -n "$differs" ]; then
+            echo "::error::Different on the VPS than in this commit:$differs. Update there first (deploy/vps/README.md, 'Updating the deploy scripts')."; exit 1
+          fi
+
+      - name: Upload release bundle
+        run: |
+          sum=$(cat bundle/release.tar.gz.sha256)
+          ssh vps "$REMOTE receive $SHA $sum" < bundle/release.tar.gz
+
+      # Catches a re-run of an old workflow run, and a push that arrived while the tests ran.
+      - name: Only the newest commit of main
+        run: |
+          newest=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          [ -n "$newest" ] || { echo "::error::cannot read main's newest commit; nothing was deployed"; exit 1; }
+          if [ "$newest" != "$SHA" ]; then
+            echo "::error::$SHA is no longer the newest commit of main ($newest is); nothing was deployed. To go back to an older release use 'rollback' on the server."; exit 1
+          fi
+
+      - name: Deploy (${{ env.MODE }})
+        run: |
+          rc=0; ssh vps "$REMOTE deploy $SHA $MODE" || rc=$?
+          if [ "$rc" = 255 ]; then
+            echo "::error::The connection to the VPS was lost. The deploy goes on there by itself: check 'deploy-production.sh status' and its log before running anything again."
+          fi
+          exit "$rc"
+
+      - name: Verify from outside
+        if: env.MODE == 'live'
+        run: |
+          for i in $(seq 1 10); do
+            body=$(curl -fsS --max-time 15 https://greensolerp.com/api/health/live/ || true)
+            if echo "$body" | grep -q "\"${SHA:0:7}\""; then echo "public health: $body"; exit 0; fi
+            sleep 6
+          done
+          echo "::error::https://greensolerp.com/api/health/live/ does not report ${SHA:0:7} (last: ${body:-no answer})"
+          exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Production deploy: ${{ job.status }}"
+            echo "- commit: \`${SHA}\`"
+            echo "- mode: **${MODE}**"
+            echo "- site: https://greensolerp.com"
+            [ "$MODE" = dry-run ] && echo "- dry run: release built and verified on the VPS; production unchanged"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/config ~/.ssh/known_hosts_vps status.txt
