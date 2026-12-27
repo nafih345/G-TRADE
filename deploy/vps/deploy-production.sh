@@ -6,7 +6,7 @@
 # `sudo -n /usr/local/sbin/greensol-deployctl`, nothing else.
 #
 #   deploy-production.sh receive  <sha> <sha256>      bundle on stdin -> tmp/<sha>.tar.gz
-#   deploy-production.sh deploy   <sha> dry-run|live   build release, gate, [backup, migrate, activate]
+#   deploy-production.sh deploy   <sha> dry-run|live   build release, gate, backup, rehearse, [migrate, activate]
 #   deploy-production.sh rollback [<sha>|legacy]       re-activate the previous (or a named) release
 #   deploy-production.sh status
 #   deploy-production.sh --ssh                         dispatcher for an authorized_keys command=
@@ -28,8 +28,8 @@ export LC_ALL=C.UTF-8
 
 # Raise SCRIPT_VERSION with every change here, and EXPECTED_WRAPPER_VERSION together with
 # WRAPPER_VERSION in greensol-deployctl, so that scripts of different age never work together.
-readonly SCRIPT_VERSION=2
-readonly EXPECTED_WRAPPER_VERSION=2
+readonly SCRIPT_VERSION=3
+readonly EXPECTED_WRAPPER_VERSION=3
 readonly ROOT=/opt/greensol/deploy
 readonly RELEASES=$ROOT/releases
 readonly SHARED=$ROOT/shared
@@ -338,12 +338,21 @@ cmd_deploy() {
   case $gate in
     0) say "no pending migrations" ;;
     10) say "pending migrations are permitted by policy/approval" ;;
+    20) [ "$mode" = dry-run ] || die "migration gate BLOCKED the deploy. Nothing was changed. Review the plan above; approve with the README procedure, then re-run."
+        say "migrations are NOT approved yet; the dry run goes on, to rehearse them on a copy for the review" ;;
     *) die "migration gate BLOCKED the deploy (exit $gate). Nothing was changed. Review the plan above; approve with the README procedure, then re-run." ;;
   esac
 
   step "Database backup (pg_dump -Fc, validated with pg_restore -l)"
   $CTL backup "$sha"
+  if [ "$gate" != 0 ]; then
+    step "Migration rehearsal on a restored copy of that backup"
+    $CTL rehearse "$sha" || die "the rehearsal failed. The live database was not touched."
+  fi
 
+  if [ "$mode" = dry-run ] && [ "$gate" = 20 ]; then
+    die "dry run finished: release $sha is built and its migrations passed the rehearsal, but they need approval (see the plan above and the README). Production was not changed."
+  fi
   if [ "$mode" = dry-run ]; then
     step "DRY RUN complete: release $sha is built and verified; production was not changed"
     [ "$gate" = 10 ] && say "a live deploy WOULD apply the pending migrations listed above"

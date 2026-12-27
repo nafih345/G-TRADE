@@ -1,7 +1,7 @@
 # GreenSol ERP: production deploy to the VPS
 
 Push to `main` → GitHub Actions tests and builds → SSH to the VPS as `greensol-deploy` → `deploy-production.sh`
-builds an immutable release, checks it, backs up the database, applies only approved migrations,
+builds an immutable release, checks it, backs up the database, rehearses and applies only approved migrations,
 switches one symlink, restarts gunicorn, verifies health, and rolls back the code by itself if the new release is unhealthy.
 
 ## Layout on the server
@@ -54,16 +54,22 @@ push to `main` can reach the data through the code they deploy; the gate stops a
 
 Every deploy prints the migration plan. `MIGRATION_POLICY=manual` (start here): any pending migration blocks the
 deploy until approved. `safe`: purely additive, reversible ones (new tables, nullable/defaulted columns, indexes,
-metadata-only changes) apply unattended. Removes, renames, type changes, RunPython/RunSQL, irreversible and non-atomic migrations
+metadata-only changes) apply unattended (after the same rehearsal). Removes, renames, type changes, RunPython/RunSQL, irreversible and non-atomic migrations
 always need approval. Migrations run only after a validated backup of the same release taken within 90 minutes,
 and only once gunicorn runs from `current/` (after the cut-over).
 A code rollback never undoes migrations, and **no backup is ever restored automatically**.
 
-Approve after reviewing the printed plan:
+**Rehearsal**: while a migration is pending, every dry run and every live deploy first restores its own backup into the
+throwaway database `precheck_rehearsal`, runs the opening stock precheck (when the release has it), applies the migrations, undoes
+them, compares every table with the backup, and applies them again. Then the copy is dropped. `migrate` refuses to run without a
+rehearsal of the same release that passed in the last 90 minutes. The deploy log is public, so it only shows the verdict and counts. The details are in
+`/var/lib/greensol-deploy/rehearsal-*.txt`, and each live run in `migrated-*.log` there (root only).
+
+To approve: read the plan in the dry run's log and the rehearsal report on the server, then add the lines the plan printed, as root:
 ```
-echo 'sales.0049_payment_corrections' | sudo tee -a /etc/greensol/deploy-approved-migrations
+echo 'sales.0049_payment_corrections sha256:<64 characters from the log>' >> /etc/greensol/deploy-approved-migrations
 ```
-then re-run the workflow.
+and run the workflow with `live`. The hash is that of the migration file, so if a later commit changes it, it is blocked again. A name without a hash approves nothing.
 
 ## Backups
 
@@ -82,6 +88,30 @@ Both are on the server's own disk: keep a copy elsewhere too.
   the wrong size. See `systemctl --failed` and `journalctl -u greensol-backup-check`. It does not send messages.
 * Turn the schedule on in the ERP (Settings > System Security & Backup), never with SQL: saving there also computes the next run.
 * `/opt/greensol/app/backend/backups` is a link to the backup folder, so the pre-pipeline app writes there as well.
+
+## Health check
+
+`greensol-health-check.timer` looks every five minutes at the services, the API and its database connection, the start page, the
+certificate, the disks and the memory. It only reports: `systemctl --failed`, `journalctl -u greensol-health-check`. Install as root:
+```
+install -m 0755 greensol-health-check /usr/local/bin/
+install -m 0644 greensol-health-check.service greensol-health-check.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now greensol-health-check.timer
+```
+
+## Nginx compression, caching and headers
+
+`nginx-greensol-tuning.conf` is one file beside the site, which stays as it is. Install as root; if `nginx -t` complains, delete it again:
+```
+install -m 0644 nginx-greensol-tuning.conf /etc/nginx/conf.d/greensol-tuning.conf && nginx -t && systemctl reload nginx
+```
+
+## Checks on every pull request
+
+`.github/workflows/checks.yml` runs for pull requests and for `ci/`, `fix/` and `feature/` branches, and again before each deploy: the whole
+backend suite, every migration on PostgreSQL 17 and 18 with undo and redo of the newest ones, the frontend, a secret scan, and
+`deploy/ci/rehearse_vps.sh`. That last one installs these very server files on a throwaway Ubuntu machine and tests refused approvals, a live
+deploy, broken releases with automatic rollback, and rollback by hand. Make `All checks passed` a required check for `main`.
 
 ## Running by hand (as greensol-deploy)
 

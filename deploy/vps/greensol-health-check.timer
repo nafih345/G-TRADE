@@ -1,0 +1,10 @@
+# /etc/systemd/system/greensol-health-check.timer   (root:root 0644)
+[Unit]
+Description=GreenSol ERP: health check every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

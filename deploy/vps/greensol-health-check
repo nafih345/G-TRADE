@@ -1,0 +1,42 @@
+#!/bin/bash
+# greensol-health-check - are the services, the site, the certificate and the disk all right?
+#
+# Installed root:root 0755 at /usr/local/bin/greensol-health-check; greensol-health-check.timer runs it
+# every five minutes as greensol. It only reads and never restarts anything.
+#   exit 0  OK      exit 1  one or more problems: `systemctl --failed`, `journalctl -u greensol-health-check`
+# The automatic backups have their own check (greensol-backup-check).
+set -uo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C.UTF-8
+SITE=${HEALTH_SITE:-greensolerp.com}
+CERT_DAYS=14
+DISK_PERCENT=85
+MEM_MIN_MB=150
+bad=0
+fail() { echo "<3>health-check: FAIL: $*"; bad=1; }   # <3> = journal priority "error"
+
+for s in greensol-gunicorn nginx postgresql redis-server; do
+  [ "$(systemctl show -p LoadState --value "$s")" = loaded ] || continue
+  systemctl is-active --quiet "$s" || fail "service $s is $(systemctl is-active "$s")"
+done
+
+# --resolve: through this server's nginx and certificate, whatever DNS says.
+get() { curl -fsS --max-time 15 --resolve "$SITE:443:127.0.0.1" "https://$SITE$1" 2>&1; }
+answer=$(get /api/health/) || fail "the API does not answer: $(head -c 200 <<<"$answer")"
+if [ -n "$answer" ] && [[ $answer != *'"database": "connected"'* ]]; then fail "the API has no database connection"; fi
+page=$(get /) && [[ $page == *'<div id="root"'* ]] || fail "the website's start page is not served"
+
+expires=$(echo | timeout 15 openssl s_client -connect 127.0.0.1:443 -servername "$SITE" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+if [ -z "$expires" ]; then fail "cannot read the TLS certificate"
+else
+  days=$(( ($(date -d "$expires" +%s) - $(date +%s)) / 86400 ))
+  (( days >= CERT_DAYS )) || fail "the TLS certificate expires in $days days (is certbot renewing?)"
+fi
+
+while read -r used mount; do
+  (( ${used%\%} < DISK_PERCENT )) || fail "disk $mount is $used full"
+done < <(df -P --output=pcent,target / /var /opt 2>/dev/null | tail -n +2 | sort -u)
+free_mb=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+(( free_mb >= MEM_MIN_MB )) || fail "only $free_mb MB of memory available"
+
+(( bad == 0 )) && echo "health-check: OK: services, API, website, certificate ($days days), disk, memory ($free_mb MB available)"
+exit "$bad"

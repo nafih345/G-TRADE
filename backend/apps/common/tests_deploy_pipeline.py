@@ -23,7 +23,7 @@ os.environ['DJANGO_SETTINGS_MODULE'] = 'config.settings'
 from django.conf import settings as s
 keys = ('DEBUG', 'ALLOWED_HOSTS', 'IS_CLOUD', 'IS_SELF_HOSTED_PRODUCTION', 'SECURE_PROXY_SSL_HEADER',
         'SECURE_SSL_REDIRECT', 'SECURE_HSTS_SECONDS', 'SESSION_COOKIE_SECURE', 'CSRF_COOKIE_SECURE',
-        'CORS_ALLOW_ALL_ORIGINS', 'CORS_ALLOWED_ORIGINS', 'MEDIA_ROOT', 'LOGS_DIR', 'BACKUP_STORAGE',
+        'CORS_ALLOW_ALL_ORIGINS', 'CORS_ALLOWED_ORIGINS', 'CORS_ALLOWED_ORIGIN_REGEXES', 'CSRF_TRUSTED_ORIGINS', 'MEDIA_ROOT', 'LOGS_DIR', 'BACKUP_STORAGE',
         'BACKUP_DIR', 'STATIC_ROOT')
 print(json.dumps({k: getattr(s, k, None) for k in keys}, default=str))
 """
@@ -72,6 +72,16 @@ class SelfHostedProductionSettingsTests(SimpleTestCase):
         # Persistent disk: filesystem backups, as before the pipeline.
         self.assertEqual(s['BACKUP_STORAGE'], 'filesystem')
 
+    def test_vps_trusts_only_its_own_origins(self):
+        s = self._load(**self.VPS)
+        own = ['https://greensolerp.com', 'https://www.greensolerp.com']
+        self.assertEqual((s['CORS_ALLOWED_ORIGINS'], s['CSRF_TRUSTED_ORIGINS']), (own, own))
+        self.assertEqual(s['CORS_ALLOWED_ORIGIN_REGEXES'], [])  # no *.vercel.app here
+        # Forgetting FRONTEND_ORIGINS must close CORS, not open it to every website.
+        s = self._load(**{**self.VPS, 'FRONTEND_ORIGINS': ''})
+        self.assertFalse(s['CORS_ALLOW_ALL_ORIGINS'])
+        self.assertEqual((s['CORS_ALLOWED_ORIGINS'], s['CSRF_TRUSTED_ORIGINS']), ([], []))
+
     def test_vps_values_are_overridable(self):
         s = self._load(**self.VPS, SECURE_SSL_REDIRECT='False', SECURE_HSTS_SECONDS='0')
         self.assertFalse(s['SECURE_SSL_REDIRECT'])
@@ -99,6 +109,7 @@ class SelfHostedProductionSettingsTests(SimpleTestCase):
         self.assertFalse(s['IS_SELF_HOSTED_PRODUCTION'])
         self.assertFalse(s['SECURE_SSL_REDIRECT'])  # Render redirects at its edge
         self.assertEqual(s['ALLOWED_HOSTS'], ['*'])
+        self.assertIn('https://*.vercel.app', s['CSRF_TRUSTED_ORIGINS'])
         self.assertEqual(s['BACKUP_STORAGE'], 'database')
 
 
@@ -162,16 +173,27 @@ class DeployFilesTests(SimpleTestCase):
 
 class WorkflowTests(SimpleTestCase):
     def setUp(self):
-        path = BACKEND.parent / '.github' / 'workflows' / 'deploy-production.yml'
-        if not path.exists():
+        folder = BACKEND.parent / '.github' / 'workflows'
+        if not (folder / 'deploy-production.yml').exists():
             self.skipTest('workflow not in this checkout')
-        self.text = path.read_text(encoding='utf-8')
+        self.text = (folder / 'deploy-production.yml').read_text(encoding='utf-8')
+        self.checks = (folder / 'checks.yml').read_text(encoding='utf-8')
 
     def test_actions_are_pinned_to_commits(self):
-        uses = re.findall(r'uses:\s*(\S+)', self.text)
-        self.assertTrue(uses)
-        for ref in uses:
-            self.assertRegex(ref, r'^actions/[a-z-]+@[0-9a-f]{40}$')
+        for text in (self.text, self.checks):
+            uses = [u for u in re.findall(r'uses:\s*(\S+)', text) if u != './.github/workflows/checks.yml']
+            self.assertTrue(uses)
+            for ref in uses:
+                self.assertRegex(ref, r'^actions/[a-z-]+@[0-9a-f]{40}$')
+
+    def test_checks_come_before_every_deploy_and_know_no_secret(self):
+        deploy = self.text[self.text.index('\n  deploy:\n'):]
+        self.assertIn('needs: [checks, test]', deploy)
+        self.assertNotRegex(self.checks, r'\$\{\{\s*secrets\b')
+        self.assertNotIn('pull_request_target', self.checks)
+        jobs = set(re.findall(r'^  (\w+):$', self.checks[self.checks.index('\njobs:\n'):], re.M))
+        needed = re.search(r'\n  required:.*?needs: \[([^\]]+)\]', self.checks, re.S).group(1)
+        self.assertEqual(jobs - {'required'}, {j.strip() for j in needed.split(',')})
 
     def test_vps_is_contacted_only_from_main_and_only_for_its_newest_commit(self):
         deploy = self.text[self.text.index('\n  deploy:\n'):]
@@ -296,16 +318,47 @@ class MigrationGateClassificationTests(SimpleTestCase):
         self.assertTrue(irreversible)
 
     def test_policy_decisions(self):
-        safe = {'migration': 'shop.0002_add', 'level': 'safe', 'irreversible': False, 'atomic': True}
-        risky = {'migration': 'shop.0003_drop', 'level': 'destructive', 'irreversible': False, 'atomic': True}
+        safe = {'migration': 'shop.0002_add', 'sha256': 'a' * 64, 'level': 'safe', 'irreversible': False, 'atomic': True}
+        risky = {'migration': 'shop.0003_drop', 'sha256': 'b' * 64, 'level': 'destructive', 'irreversible': False, 'atomic': True}
         g = self.gate
         self.assertEqual(g.decide([], 'manual', set()), (g.EXIT_NONE, []))
         self.assertEqual(g.decide([dict(safe)], 'manual', set()), (g.EXIT_BLOCKED, ['shop.0002_add']))
         self.assertEqual(g.decide([dict(safe)], 'safe', set()), (g.EXIT_PERMITTED, []))
         self.assertEqual(g.decide([dict(safe), dict(risky)], 'safe', set()), (g.EXIT_BLOCKED, ['shop.0003_drop']))
-        self.assertEqual(g.decide([dict(safe), dict(risky)], 'safe', {'shop.0003_drop'}), (g.EXIT_PERMITTED, []))
+        self.assertEqual(g.decide([dict(safe), dict(risky)], 'safe', {('shop.0003_drop', 'b' * 64)}), (g.EXIT_PERMITTED, []))
+        # The file changed after it was approved, or cannot be read: blocked again.
+        for current in ('c' * 64, ''):
+            item = dict(risky, sha256=current)
+            self.assertEqual(g.decide([item], 'safe', {('shop.0003_drop', 'b' * 64)})[0], g.EXIT_BLOCKED)
+            self.assertIn('not the one that was approved', item['decision'])
         self.assertEqual(g.decide([dict(safe, irreversible=True)], 'safe', set())[0], g.EXIT_BLOCKED)
         self.assertEqual(g.decide([dict(safe, atomic=False)], 'safe', set())[0], g.EXIT_BLOCKED)
+
+
+class MigrationGateApprovalFileTests(SimpleTestCase):
+    def setUp(self):
+        if not GATE_PATH.exists():
+            self.skipTest('deploy/vps not in this checkout')
+        self.gate = _load_gate()
+
+    def test_only_lines_with_a_hash_approve(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch('builtins.print') as said:
+            path = Path(tmp, 'approved')
+            path.write_text('# reviewed\n'
+                            f'inventory.0009_x   sha256:{"a" * 64}   # by owner\n'
+                            'inventory.0008_y\n'
+                            f'inventory.0007_z sha256:{"a" * 10}\n', encoding='utf-8')
+            self.assertEqual(self.gate.load_approvals(str(path)), {('inventory.0009_x', 'a' * 64)})
+            self.assertEqual(said.call_count, 2)
+        self.assertEqual(self.gate.load_approvals('/does/not/exist'), set())
+
+    def test_hash_is_of_the_file_with_linux_line_endings(self):
+        import hashlib
+        import importlib
+        module = importlib.import_module('apps.inventory.migrations.0008_backfill_opening_stock_lines')
+        source = Path(module.__file__).read_bytes().replace(b'\r\n', b'\n')
+        migration = module.Migration('0008_backfill_opening_stock_lines', 'inventory')
+        self.assertEqual(self.gate.file_hash(migration), hashlib.sha256(source).hexdigest())
 
 
 class MigrationGateLiveDatabaseTests(TestCase):

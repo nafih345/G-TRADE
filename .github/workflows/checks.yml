@@ -1,0 +1,182 @@
+# Quality checks for every pull request and development branch, and again before a production deploy
+# (deploy-production.yml calls this file). Nothing here has access to a secret or to a server.
+name: Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['ci/**', 'fix/**', 'feature/**']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  PYTHON_VERSION: '3.12'
+  NODE_VERSION: '24'
+  PYTHONUTF8: '1'
+  OPENBLAS_NUM_THREADS: '1'
+
+jobs:
+  backend:
+    name: Backend tests ${{ matrix.shard }}/8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      postgres:
+        image: postgres:18
+        env: {POSTGRES_USER: ci, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: greensol_ci}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install --disable-pip-version-check -r backend/requirements.txt
+      - name: Test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://ci:ci-only-password@127.0.0.1:5432/greensol_ci?sslmode=disable
+          SHARD: ${{ matrix.shard }}
+        run: |
+          export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+          mapfile -t labels < <(python ../deploy/ci/test_shard.py "$SHARD" 8)
+          echo "${#labels[@]} modules: ${labels[*]}"
+          python manage.py test --noinput -v 1 "${labels[@]}"
+
+  migrations:
+    name: Migrations on PostgreSQL ${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['17', '18']   # 17 = Windows Local installations, 18 = the VPS
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env: {POSTGRES_USER: ci, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: greensol_ci}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://ci:ci-only-password@127.0.0.1:5432/greensol_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install --disable-pip-version-check -r backend/requirements.txt
+      - run: python -m pip check
+      - name: Every migration from an empty database, none missing
+        working-directory: backend
+        run: |
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput -v 1
+      - name: The newest migrations can be undone and applied again
+        working-directory: backend
+        run: python ../deploy/ci/rollback_check.py
+      - name: What this branch changes in migrations
+        env:
+          BASE: ${{ github.base_ref || 'main' }}
+        run: |
+          git diff --name-status "origin/$BASE...HEAD" -- 'backend/apps/*/migrations/*.py' | tee changed.txt
+          { echo "### Migrations changed (PostgreSQL ${{ matrix.pg }})"; echo '```'; cat changed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # A migration that already exists on main may have run somewhere: editing it does not re-run it there.
+          if grep -q '^[MDR]' changed.txt; then echo "::warning::This branch changes or removes a migration that is already on $BASE. Installations that ran it will not run it again."; fi
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults: {run: {working-directory: frontend}}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Every test:* script except the Chrome print regression
+        run: |
+          failed=""
+          for n in $(node -e 'for (const k of Object.keys(require("./package.json").scripts)) if (k.startsWith("test:") && k !== "test:print-regression") console.log(k)'); do
+            if npm run --silent "$n" > "$RUNNER_TEMP/$n.log" 2>&1; then echo "ok   $n"; else echo "FAIL $n"; tail -n 40 "$RUNNER_TEMP/$n.log"; failed="$failed $n"; fi
+          done
+          [ -z "$failed" ] || { echo "::error::failing frontend test scripts:$failed"; exit 1; }
+      - name: Production build
+        env: {VITE_SAME_ORIGIN_API: 'true'}
+        run: npm run build && test -s dist/index.html && du -sh dist
+
+  security:
+    name: Secrets and dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with: {persist-credentials: false}
+      - name: No secret in the repository
+        run: bash deploy/ci/secret_scan.sh
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with: {python-version: '3.12'}
+      # Reported, not blocking: a new advisory must not stop an unrelated urgent fix.
+      - name: Known vulnerabilities in dependencies (report)
+        run: |
+          python -m pip install --quiet --disable-pip-version-check pip-audit
+          { echo '### pip-audit'; echo '```'; pip-audit -r backend/requirements.txt --progress-spinner off 2>&1 | tail -n 40; echo '```'
+            echo '### npm audit (production dependencies)'; echo '```'; (cd frontend && npm audit --omit=dev 2>&1 | tail -n 40); echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY" > audit.txt || true
+          cat audit.txt
+          if grep -qE 'Found [0-9]+ known|[0-9]+ vulnerabilit' audit.txt && ! grep -q 'found 0 vulnerabilities' audit.txt; then echo "::warning::Known vulnerabilities in dependencies, see the job summary"; fi
+
+  rehearsal:
+    name: VPS deployment rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Lint server scripts
+        run: |
+          for f in deploy/vps/*.sh deploy/vps/greensol-deployctl deploy/vps/greensol-backup-check deploy/vps/greensol-health-check deploy/ci/*.sh; do bash -n "$f"; shellcheck --severity=error "$f"; done
+      - name: Frontend build
+        working-directory: frontend
+        env: {VITE_SAME_ORIGIN_API: 'true'}
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Real scripts, real PostgreSQL 18, nginx, systemd and sudo on a throwaway machine
+        run: sudo -E bash deploy/ci/rehearse_vps.sh
+
+  required:
+    name: All checks passed
+    if: always()
+    needs: [backend, migrations, frontend, security, rehearsal]
+    runs-on: ubuntu-24.04
+    steps:
+      - env: {RESULTS: '${{ toJSON(needs.*.result) }}'}
+        run: |
+          echo "$RESULTS"
+          ! grep -qE 'failure|cancelled|skipped' <<<"$RESULTS"
