@@ -38,7 +38,7 @@ import tempfile
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Lower
 from django.http import HttpResponse
 from django.utils import timezone
@@ -132,6 +132,10 @@ class RowsInvalid(Exception):
         super().__init__('rows invalid')
         self.results = results
         self.extra_errors = extra_errors or []
+
+
+class ReviewRequired(Exception):
+    """The entry's rows cannot be trusted (see entries_needing_review): it must not be saved."""
 
 
 def _chunks(items, size):
@@ -607,6 +611,32 @@ def _columns(value):
     return value[:200] if isinstance(value, list) else []
 
 
+def entries_needing_review(batches):
+    """{batch id: message} for the posted entries that must not be edited. Saving an edit rewrites
+    the entry's totals, and so its journal, from its rows. That is only safe when the rows are the
+    complete entry: every save leaves them equal to the entry's totals, so a difference means an
+    entry from before rows were kept that migration inventory 0008 could not rebuild, or rebuilt
+    wrongly in its first version. 0009 flags the rows it found wrong (`_backfill_review`)."""
+    batches = [b for b in batches if b.status == 'POSTED']
+    lines = OpeningStockLine.objects.filter(batch_id__in=[b.pk for b in batches]).order_by()
+    saved = {r['batch_id']: r for r in lines.values('batch_id').annotate(
+        items=Count('id'), units=Sum('quantity'),
+        value=Sum(F('quantity') * F('unit_cost'), output_field=DecimalField(max_digits=20, decimal_places=2)))}
+    flagged = set(lines.filter(data__has_key='_backfill_review').values_list('batch_id', flat=True))
+    out = {}
+    for b in batches:
+        r = saved.get(b.pk) or {'items': 0, 'units': 0, 'value': 0}
+        matches = (r['items'] == b.product_count and r['units'] == b.total_quantity
+                   and Decimal(r['value'] or 0).quantize(Decimal('0.01')) == Decimal(b.total_value or 0))
+        if b.pk in flagged or not matches:
+            out[b.pk] = (
+                f'{b.batch_number} is locked for review. It was saved by an older version, and its item details could '
+                f'not be matched with the stock and value that were posted. Saving it now could put wrong figures in '
+                f'your accounts, so it can be viewed but not changed. The posted stock and accounts have not been '
+                f'touched. Ask your administrator or support to check this entry.')
+    return out
+
+
 def post_opening_stock(raw_rows, *, method, request, auto_barcode=False, file_name='', token=None, header=None,
                        column_layout=None, source_columns=None, required=(), draft_id=None):
     """Posts the rows as one entry (or posts the draft `draft_id`). Raises RowsInvalid."""
@@ -721,6 +751,9 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
         batch = OpeningStockBatch.objects.select_for_update().filter(pk=batch_id).first()
         if batch is None or batch.status != 'POSTED':
             raise LookupError('Opening stock entry not found.')
+        locked = entries_needing_review([batch]).get(batch.pk)
+        if locked:
+            raise ReviewRequired(locked)
         if revision is not None and str(revision) != str(batch.revision):
             raise PermissionError('Someone else changed this entry since you opened it. Reload it and edit again.')
         clean, results = check_rows(raw_rows, auto_barcode=auto_barcode, required=required, batch=batch)
@@ -909,7 +942,8 @@ def _product_row(p):
 def batch_detail(batch, caps):
     out = batch_json(batch, caps)
     out.update({'column_layout': batch.column_layout or {}, 'source_columns': batch.source_columns or [],
-                'auto_barcode': batch.auto_barcode})
+                'auto_barcode': batch.auto_barcode,
+                'review_required': entries_needing_review([batch]).get(batch.pk, '')})
     if batch.status == 'DRAFT':
         rows = batch.draft_rows or []
         if not caps['view_cost']:
@@ -918,7 +952,7 @@ def batch_detail(batch, caps):
         return out
     rows = []
     for l in batch.lines.filter(is_deleted=False).select_related('product').order_by('position'):
-        row = dict(l.data or {})
+        row = {k: v for k, v in (l.data or {}).items() if not k.startswith('_backfill')}
         p = l.product
         if l.created_product and p is not None:
             row.update(_product_row(p))  # the product as it is now, so an edit starts from the truth
@@ -1052,6 +1086,9 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
         except Exception:  # noqa: BLE001 — not a UUID
             return None
 
+    def _review_required(self, message):
+        return Response({'detail': message, 'code': 'review_required'}, status=status.HTTP_409_CONFLICT)
+
     def _invalid(self, exc):
         bad = [r for r in exc.results if r['status'] == 'error']
         n = len(bad) + len(exc.extra_errors)
@@ -1066,7 +1103,9 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
         wanted = (request.query_params.get('status') or '').upper()
         if wanted in ('DRAFT', 'POSTED'):
             qs = qs.filter(status=wanted)
-        return Response([batch_json(b, caps) for b in qs[:200]])
+        batches = list(qs[:200])
+        review = entries_needing_review(batches)
+        return Response([{**batch_json(b, caps), 'review_required': review.get(b.pk, '')} for b in batches])
 
     def retrieve(self, request, pk=None):
         batch = self._batch(pk)
@@ -1088,6 +1127,9 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
         if batch.status != 'POSTED':
             return Response({'detail': 'A draft is posted with Save Opening Stock, not edited.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        locked = entries_needing_review([batch]).get(batch.pk)
+        if locked:  # before any edit approval is asked for or used up
+            return self._review_required(locked)
         approval = require_clearance(request, 'inventory', batch.pk, batch.batch_number,
                                      batch.created_by_id, batch.created_at)
         data = request.data
@@ -1097,6 +1139,8 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
                 column_layout=data.get('column_layout'), required=self._required(), revision=data.get('revision'))
         except RowsInvalid as exc:
             return self._invalid(exc)
+        except ReviewRequired as exc:
+            return self._review_required(str(exc))
         except LookupError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
         except PermissionError as exc:
