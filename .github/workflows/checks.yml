@@ -57,7 +57,11 @@ jobs:
           export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
           mapfile -t labels < <(python ../deploy/ci/test_shard.py "$SHARD" 8)
           echo "${#labels[@]} modules: ${labels[*]}"
-          python manage.py test --noinput -v 1 "${labels[@]}"
+          rc=0; python manage.py test --noinput -v 1 "${labels[@]}" > "$RUNNER_TEMP/test.log" 2>&1 || rc=$?
+          tail -n 400 "$RUNNER_TEMP/test.log"
+          # Name the failures on the run's summary page, one annotation each (GitHub shows at most ten).
+          python ../deploy/ci/annotate_failures.py "$RUNNER_TEMP/test.log"
+          exit "$rc"
 
   migrations:
     name: Migrations on PostgreSQL ${{ matrix.pg }}

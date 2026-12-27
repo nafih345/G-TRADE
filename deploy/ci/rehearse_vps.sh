@@ -4,13 +4,14 @@
 set -Eeuo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(id -u)" = 0 ] || { echo "only for GitHub-hosted runners"; exit 1; }
 [ ! -e /opt/greensol ] && [ ! -e /etc/greensol ] || { echo "this machine already has a GreenSol installation"; exit 1; }
-trap 'echo "::error::rehearsal stopped at line $LINENO: $BASH_COMMAND"' ERR
+trap 'annotate "rehearsal stopped at line $LINENO: $BASH_COMMAND"' ERR
 REPO=$(git -C "$(dirname "$0")" -c safe.directory='*' rev-parse --show-toplevel)
 V=$REPO/deploy/vps; D=/opt/greensol/deploy; SITE=greensolerp.com
 n=0
 section() { echo "::endgroup::"; echo "::group::$*"; }
 ok() { n=$((n + 1)); echo "PASS $n: $*"; echo "- PASS $*" >> "$GITHUB_STEP_SUMMARY"; }
-bad() { echo "::error::rehearsal: $*"; exit 1; }
+annotate() { echo "::error::$1%0A$(tail -n 25 /tmp/out 2>/dev/null | tail -c 1800 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"; }
+bad() { trap - ERR; annotate "rehearsal: $*"; exit 1; }
 expect() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
 as_deploy() { sudo -u greensol-deploy SSH_ORIGINAL_COMMAND="$D/deploy-production.sh $*" "$D/deploy-production.sh" --ssh; }
 sql() { runuser -u postgres -- psql -XAtq -d greensol_optical -c "$1"; }
