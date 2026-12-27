@@ -35,7 +35,7 @@ END $$;
 SELECT name, applied FROM django_migrations WHERE app = 'inventory' AND name >= '0005' ORDER BY id;
 
 \echo '== 2. One row per posted opening stock entry. REVIEW = a person must look at it; reasons says why.'
-\echo '      rule_0008 = what migration 0008 would do with an entry that has no lines yet (REBUILD / SKIP).'
+\echo '      Migration 0008 applies the same rules: it rebuilds an entry without lines when OK, and skips it when REVIEW.'
 WITH batch AS (
   -- warehouse_id and status only exist from 0007 on, hence to_jsonb
   SELECT b.id, b.tenant_id, b.batch_number, b.created_at, b.is_deleted, b.product_count, b.total_quantity, b.total_value,
@@ -89,16 +89,18 @@ WITH batch AS (
          COUNT(*) FILTER (WHERE cost_changed) AS cost_changed_since
   FROM item GROUP BY batch_id
 ), jr AS (
-  SELECT reference_id AS batch_id, SUM(total_amount) AS journal_total
-  FROM financial_journalentry
-  WHERE source_event = 'opening_stock' AND status = 'POSTED' AND NOT is_reversal AND NOT is_deleted
-  GROUP BY reference_id
+  SELECT j.reference_id AS batch_id, SUM(j.total_amount) AS journal_total,
+         COUNT(*) FILTER (WHERE j.tenant_id IS DISTINCT FROM b.tenant_id) AS cross_client_journals
+  FROM financial_journalentry j JOIN batch b ON b.id = j.reference_id
+  WHERE j.source_module = 'inventory' AND j.source_event = 'opening_stock' AND j.status = 'POSTED'
+    AND NOT j.is_reversal AND NOT j.is_deleted
+  GROUP BY j.reference_id
 ), s AS (
   SELECT b.tenant_id, b.batch_number, b.created_at, b.is_deleted AS entry_deleted,
          b.product_count AS posted_items, COALESCE(i.ledger_items, 0) AS ledger_items,
          b.total_quantity AS posted_units, COALESCE(i.ledger_units, 0) AS ledger_units,
          b.total_value AS posted_value, ROUND(COALESCE(i.ledger_value, 0), 2) AS ledger_value,
-         jr.journal_total,
+         jr.journal_total, COALESCE(jr.cross_client_journals, 0) AS cross_client_journals,
          COALESCE(raw.ledger_rows, 0) AS ledger_rows, COALESCE(r.rows_checked, 0) AS rows_checked,
          COALESCE(r.warehouses, 0) AS warehouses,
          COALESCE(r.rows_other_warehouse, 0) AS rows_other_warehouse,
@@ -138,16 +140,14 @@ WITH batch AS (
            CASE WHEN items_cost_partly_missing > 0 THEN 'items with some unit costs missing' END,
            CASE WHEN items_mixed_cost > 0 THEN 'items with several unit costs' END,
            CASE WHEN deleted_rows > 0 THEN 'has deleted ledger rows' END,
-           CASE WHEN other_source_rows > 0 THEN 'has ledger rows of another source' END
+           CASE WHEN other_source_rows > 0 THEN 'has ledger rows of another source' END,
+           CASE WHEN cross_client_journals > 0 THEN 'journal belongs to another client'
+                WHEN journal_total IS NULL AND posted_value <> 0 THEN 'no journal'
+                WHEN COALESCE(journal_total, 0) <> posted_value THEN 'journal differs' END
          ) AS reasons
   FROM s
 )
 SELECT CASE WHEN reasons = '' THEN 'OK' ELSE 'REVIEW' END AS verdict,
-       CASE WHEN ledger_rows > 0 AND ledger_items = posted_items AND ledger_units = posted_units
-             AND ledger_value = posted_value AND rows_missing_product = 0 AND warehouses = 1
-             AND rows_other_warehouse = 0 AND cross_client_rows = 0 AND smallest_qty > 0 AND items_mixed_cost = 0
-            THEN 'REBUILD' ELSE 'SKIP' END AS rule_0008,
-       CASE WHEN COALESCE(journal_total, 0) = posted_value THEN 'OK' ELSE 'CHECK' END AS journal,
        judged.*
 FROM judged ORDER BY tenant_id, batch_number;
 

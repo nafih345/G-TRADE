@@ -1,12 +1,15 @@
 """inventory 0008 / 0009: opening stock lines rebuilt from the stock ledger. A batch is rebuilt only
-when the ledger reconciles with what was posted, at the ledger's cost; everything else is left alone,
-reported, and locked against editing. Also covers installations where the first version of 0008 ran."""
+when every record behind it is complete and agrees with what was posted; everything else is left
+alone, reported, and locked against editing. DAMAGE lists each reason, and every scenario (0008 never
+ran, its first version ran, and the entry was edited since) goes through all of them."""
 import importlib
+from contextlib import contextmanager
 from decimal import Decimal as D
 
 from django.apps import apps as global_apps
 from django.contrib.auth import get_user_model
-from django.db.models import OuterRef, Subquery
+from django.db import connection, transaction
+from django.db.models import F, OuterRef, Subquery
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -56,6 +59,8 @@ def first_version_of_0008(batch):
     """What the original 0008 wrote: the product's cost of that day, no checks, marker True."""
     rows = list(Ledger.filter(reference_id=batch.pk, source_type='OPENING_STOCK', is_deleted=False)
                 .order_by('created_at', 'id'))
+    if not rows:
+        return
     qty = {}
     for r in rows:
         qty[r.product_id] = qty.get(r.product_id, 0) + r.quantity
@@ -66,6 +71,122 @@ def first_version_of_0008(batch):
               'cost_price': str(p.cost_price), 'sale_price': str(p.retail_price), 'mrp': '', '_backfilled': True})
         for i, p in enumerate((Products.get(pk=pid) for pid in qty), start=1)])
     Batches.filter(pk=batch.pk).update(warehouse_id=rows[0].warehouse_id, entry_date=m8.posting_date(batch))
+
+
+def ledger_row(batch, product, **values):
+    first = Ledger.filter(reference_id=batch.pk).first()
+    Ledger.create(**{**dict(
+        tenant_id=batch.tenant_id, product=product, warehouse_id=first.warehouse_id, branch_id=first.branch_id, quantity=1,
+        unit_cost=product.cost_price, transaction_type='IN', reference_id=batch.pk, source_type='OPENING_STOCK',
+        reference_number=batch.batch_number), **values})
+
+
+def split_row(batch, product, **values):
+    """One unit of the product's row moved to a second row: the totals stay right."""
+    Ledger.filter(reference_id=batch.pk, product=product).update(quantity=F('quantity') - 1)
+    ledger_row(batch, product, **values)
+
+
+def lose(model, **which):
+    """Remove records behind the foreign keys' back, as a damaged or hand-edited database would."""
+    with connection.cursor() as cursor:
+        cursor.execute('SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED')  # settle earlier inserts
+        cursor.execute('SET session_replication_role = replica')
+        try:
+            rows = model._base_manager.filter(**which)
+            rows._raw_delete(rows.db)
+        finally:
+            cursor.execute('SET session_replication_role = DEFAULT')
+
+
+@contextmanager
+def rolled_back():
+    with transaction.atomic():
+        yield
+        transaction.set_rollback(True)
+
+
+def journals(batch):
+    return JournalEntry._base_manager.filter(source_module='inventory', source_event='opening_stock',
+                                             reference_id=batch.pk, status='POSTED', is_reversal=False)
+
+
+def second_warehouse(batch):
+    return Warehouse._base_manager.get_or_create(tenant_id=batch.tenant_id, code='WA2', defaults={
+        'branch_id': batch.branch_id, 'name': 'Back'})[0]
+
+
+def other_client():
+    return Tenant.objects.get_or_create(code='other', defaults={'name': 'Other'})[0].pk
+
+
+def own_warehouse_lost(batch):
+    wh = Warehouse._base_manager.create(tenant_id=batch.tenant_id, code=f'L{batch.batch_number}', name='Lost',
+                                        branch_id=batch.branch_id)
+    Ledger.filter(reference_id=batch.pk).update(warehouse=wh)
+    Batches.filter(pk=batch.pk, warehouse_id__isnull=False).update(warehouse=wh)
+    lose(Warehouse, pk=wh.pk)
+
+
+def foreign_warehouse(batch):
+    tenant = other_client()
+    wh = Warehouse._base_manager.filter(tenant_id=tenant).first() or make_shop(tenant, 'X')
+    Ledger.filter(reference_id=batch.pk).update(warehouse=wh)
+    Batches.filter(pk=batch.pk, warehouse_id__isnull=False).update(warehouse=wh)
+
+
+# name: (damage(batch, products), the exact reasons reported). Batch: Ray 4 x 500, Blue 6 x 150 = 2900.
+DAMAGE = {
+    'reversal pair that still adds up': (lambda b, ps: (
+        ledger_row(b, ps[0]), ledger_row(b, ps[0], quantity=-1, transaction_type='ADJ_SUB')), ['reversal or negative rows']),
+    'zero-quantity row': (lambda b, ps: ledger_row(b, ps[0], quantity=0), ['reversal or negative rows']),
+    'negative row typed IN': (lambda b, ps: (
+        ledger_row(b, ps[0]), ledger_row(b, ps[0], quantity=-1)), ['reversal or negative rows']),
+    'positive row that is not IN': (
+        lambda b, ps: split_row(b, ps[0], transaction_type='ADJ_ADD'), ['reversal or negative rows']),
+    'item reversed below zero': (lambda b, ps: ledger_row(b, ps[0], quantity=-5), [
+        'units differ', 'value differs', 'reversal or negative rows', 'an item nets to zero or less']),
+    'cost missing on every row of an item': (
+        lambda b, ps: Ledger.filter(product=ps[0]).update(unit_cost=None), ['items with no unit cost']),
+    'cost missing on every row': (
+        lambda b, ps: Ledger.filter(reference_id=b.pk).update(unit_cost=None), ['items with no unit cost']),
+    'cost missing on some rows of an item': (
+        lambda b, ps: split_row(b, ps[0], unit_cost=None), ['items with some unit costs missing']),
+    'several costs for one item': (
+        lambda b, ps: split_row(b, ps[0], unit_cost=D('600')), ['items with several unit costs']),
+    'product record missing': (lambda b, ps: lose(Product, pk=ps[0].pk), ['product record missing']),
+    'warehouse record missing': (lambda b, ps: own_warehouse_lost(b), ['warehouse record missing']),
+    'product deleted with its ledger rows': (
+        lambda b, ps: Ledger.filter(product=ps[0]).delete(), ['item count differs', 'units differ', 'value differs']),
+    'all ledger rows gone': (lambda b, ps: Ledger.filter(reference_id=b.pk).delete(), [
+        'no opening stock rows in the ledger', 'item count differs', 'units differ', 'value differs']),
+    'ledger rows of another client': (
+        lambda b, ps: Ledger.filter(product=ps[0]).update(tenant_id=other_client()), ['belongs to another client']),
+    'product of another client': (
+        lambda b, ps: Products.filter(pk=ps[0].pk).update(tenant_id=other_client()), ['belongs to another client']),
+    'warehouse of another client': (lambda b, ps: foreign_warehouse(b), ['belongs to another client']),
+    'two warehouses': (
+        lambda b, ps: Ledger.filter(product=ps[1]).update(warehouse=second_warehouse(b)), ['several warehouses']),
+    'entry names another warehouse': (
+        lambda b, ps: Batches.filter(pk=b.pk).update(warehouse=second_warehouse(b)),
+        ['ledger warehouse is not the entry warehouse']),
+    'item count differs': (lambda b, ps: Batches.filter(pk=b.pk).update(product_count=3), ['item count differs']),
+    'units differ': (lambda b, ps: Batches.filter(pk=b.pk).update(total_quantity=11), ['units differ']),
+    'value differs': (lambda b, ps: (
+        Batches.filter(pk=b.pk).update(total_value=D('3000')), journals(b).update(total_amount=D('3000'))), ['value differs']),
+    'deleted ledger row': (lambda b, ps: ledger_row(b, ps[0], is_deleted=True), ['has deleted ledger rows']),
+    'ledger row of another source': (
+        lambda b, ps: ledger_row(b, ps[0], source_type=''), ['has ledger rows of another source']),
+    'journal missing': (lambda b, ps: journals(b).update(status='CANCELLED'), ['no journal']),
+    'journal differs': (lambda b, ps: journals(b).update(total_amount=D('2899.99')), ['journal differs']),
+    'journal of another client': (
+        lambda b, ps: journals(b).update(tenant_id=other_client()), ['journal belongs to another client']),
+}
+
+
+def damage(name, batch, products):
+    with unscoped():
+        DAMAGE[name][0](batch, products)
 
 
 def snapshot():
@@ -137,12 +258,10 @@ class Base(APITestCase):
         self.assertTrue(listed[str(batch.pk)])
         self.assertTrue(self.client.get(f'{URL}{batch.pk}/').data['review_required'])
 
-    def assertSkipped(self, batch, why):
-        with self.assertLogs(m8.logger, 'WARNING') as log:
-            self.forward()
-        self.assertTrue(any(str(batch.pk) in line and why in line for line in log.output), log.output)
-        self.assertFalse(Lines.filter(batch_id=batch.pk).exists())
-        self.assertEqual(header(batch), (None, None))
+    def assertReported(self, log, batch, reasons):
+        line = next((l for l in log.output if str(batch.pk) in l), None)
+        self.assertIsNotNone(line, log.output)
+        self.assertIn(f"review: {'; '.join(reasons)}.", line.replace('review, together with its journal: ', 'review: '))
 
 
 class BackfillTests(Base):
@@ -197,70 +316,44 @@ class BackfillTests(Base):
             rows = Lines.filter(batch_id=batch.pk).values_list('tenant_id', 'product__tenant_id')
             self.assertEqual(list(rows), [(tenant, tenant)] * 2)
 
-    def test_anything_crossing_clients_is_refused(self):
-        other = Tenant.objects.create(name='Other', code='other')
-        wh2 = make_shop(other.pk, 'B')
-        cases = (
-            ('ledger rows belong', lambda b, ps: Ledger.filter(product=ps[0]).update(tenant_id=other.pk)),
-            ('products belong', lambda b, ps: Products.filter(pk=ps[0].pk).update(tenant_id=other.pk)),
-            ('warehouses belong', lambda b, ps: Ledger.filter(reference_id=b.pk).update(warehouse_id=wh2.pk)),
-        )
-        for n, (why, damage) in enumerate(cases, start=1):
-            with self.subTest(why):
-                batch, products = self.old(f'OS-00000{n}')
-                with unscoped():
-                    damage(batch, products)
-                self.assertSkipped(batch, why)
-                self.assertLocked(batch, why)
-
-    def test_incomplete_history_is_refused(self):
-        wh2 = Warehouse.objects.create(branch=self.wh.branch, name='Back', code='WA2')
-
-        def row(b, p, **kw):
-            values = dict(tenant_id=b.tenant_id, product=p, warehouse=self.wh, quantity=1, transaction_type='IN',
-                          reference_id=b.pk, source_type='OPENING_STOCK', unit_cost=p.cost_price)
-            Ledger.create(**{**values, **kw})
-        cases = (
-            ('no opening stock rows', lambda b, ps: Ledger.filter(reference_id=b.pk).delete()),
-            ('1 products in the ledger, 2 posted', lambda b, ps: ps[0].hard_delete()),
-            ('4 units in the ledger, 10 posted',
-             lambda b, ps: Ledger.filter(product=ps[1]).update(is_deleted=True)),
-            ('several warehouses', lambda b, ps: Ledger.filter(product=ps[1]).update(warehouse=wh2)),
-            ('a different warehouse', lambda b, ps: Batches.filter(pk=b.pk).update(warehouse=wh2)),
-            ('9 units in the ledger', lambda b, ps: row(b, ps[0], quantity=-1, transaction_type='ADJ_SUB')),
-            ('zero or negative', lambda b, ps: row(b, ps[0], quantity=-4, transaction_type='ADJ_SUB')),
-            ('more than one unit cost', lambda b, ps: row(b, ps[0], unit_cost=D('9'))),
-            ('not the value posted', lambda b, ps: Ledger.filter(product=ps[0]).update(unit_cost=D('501'))),
-        )
-        for n, (why, damage) in enumerate(cases, start=1):
-            with self.subTest(why):
-                batch, products = self.old(f'OS-00001{n}')
-                damage(batch, products)
+    def test_every_doubt_skips_the_whole_entry(self):
+        fine, _ = self.old('OS-000900')
+        for n, (name, (_, reasons)) in enumerate(DAMAGE.items(), start=1):
+            with self.subTest(name), rolled_back():
+                batch, products = self.old(f'OS-0001{n:02}')
+                damage(name, batch, products)
+                head = header(batch)
                 with self.assertLogs(m8.logger, 'WARNING') as log:
                     self.forward()
-                self.assertTrue(any(str(batch.pk) in l and why in l for l in log.output), log.output)
+                self.assertReported(log, batch, reasons)
                 self.assertFalse(Lines.filter(batch_id=batch.pk).exists())
-                self.assertIsNone(header(batch)[1])
-                self.assertLocked(batch, why)
-
-    def test_a_reversal_that_reconciles_is_netted(self):
-        batch, (ray, _) = self.old()
-        Ledger.create(tenant_id=batch.tenant_id, product=ray, warehouse=self.wh, quantity=-1, unit_cost=D('500'),
-                      transaction_type='ADJ_SUB', reference_id=batch.pk, source_type='OPENING_STOCK')
-        Batches.filter(pk=batch.pk).update(total_quantity=9, total_value=D('2400'))
+                self.assertEqual(header(batch), head)
+                self.assertLocked(batch, name)
+                self.back()
+                self.assertEqual((header(batch), Lines.count()), (head, 0))
         self.forward()
-        self.assertEqual(Lines.get(product=ray).quantity, 3)
+        self.assertEqual(set(Lines.values_list('batch_id', flat=True)), {fine.pk})
 
-    def test_product_cost_stands_in_only_when_the_posted_value_proves_it(self):
-        proven, (ray, _) = self.old('OS-000001')
-        wrong, (ray2, _) = self.old('OS-000002')
-        Ledger.filter(product__in=[ray, ray2]).update(unit_cost=None)
-        Products.filter(pk=ray2.pk).update(cost_price=D('620'))
+    def test_product_cost_is_never_used_even_when_it_would_add_up(self):
+        batch, products = self.old()
+        damage('cost missing on every row', batch, products)
         with self.assertLogs(m8.logger, 'WARNING'):
             self.forward()
-        line = Lines.get(product=ray)
-        self.assertEqual((line.unit_cost, line.data['_backfilled']['cost_source']), (D('500.00'), 'product_cost_price'))
-        self.assertFalse(Lines.filter(batch_id=wrong.pk).exists())
+        self.assertFalse(Lines.exists())
+
+    def test_entry_without_value_needs_no_journal(self):
+        batch, _ = self.old(items=[('Free', 2, '0', '10')])
+        self.assertEqual(self.journal_total(batch), [])
+        self.forward()
+        self.assertEqual(Lines.get().unit_cost, D('0'))
+        self.assertEqual(self.edit(batch).status_code, 200)
+
+    def test_posted_entry_without_any_row_is_locked_even_when_its_totals_are_zero(self):
+        batch, _ = self.old()
+        Batches.filter(pk=batch.pk).update(product_count=0, total_quantity=0, total_value=0)
+        with self.assertLogs(m8.logger, 'WARNING'):
+            self.forward()
+        self.assertLocked(batch, 'no rows')
 
     def test_unusable_mrp_is_left_blank(self):
         items = [(f'P{i}', 1, '10', '20') for i in range(6)]
@@ -297,7 +390,9 @@ class CorrectionTests(Base):
     def test_costs_are_corrected_and_rollback_puts_them_back(self):
         batch, (ray, blue) = self.damaged()
         wrong = lines_state()
-        self.forward()
+        with self.assertLogs(m8.logger, 'WARNING') as log:
+            self.forward()
+        self.assertIn('1 line(s) corrected', log.output[0])  # never silently
         self.assertEqual(Lines.get(product=ray).unit_cost, D('500.00'))
         self.assertEqual(Lines.get(product=blue).unit_cost, D('150.00'))
         fixed = lines_state()
@@ -317,16 +412,64 @@ class CorrectionTests(Base):
         batch, _ = self.damaged()
         self.assertLocked(batch, 'uncorrected')
 
-    def test_lines_the_ledger_cannot_confirm_are_flagged(self):
-        batch, (ray, blue) = self.old()
-        wh2 = Warehouse.objects.create(branch=self.wh.branch, name='Back', code='WA2')
-        Ledger.filter(product=blue).update(warehouse=wh2)
+    def flagged_for_every_doubt(self, prepare, numbers):
+        for n, (name, (_, reasons)) in enumerate(DAMAGE.items(), start=1):
+            with self.subTest(name), rolled_back():
+                batch, products = self.old(f'OS-{numbers}{n:02}')
+                Products.filter(pk=products[1].pk).update(retail_price=D('401'))
+                prepare(batch)
+                damage(name, batch, products)
+                before, head = lines_state(), header(batch)
+                with self.assertLogs(m8.logger, 'WARNING') as log:
+                    self.forward()
+                mine = [l for l in log.output if str(batch.pk) in l]
+                self.assertEqual(len(mine), 1, log.output)
+                for reason in reasons:
+                    self.assertIn(reason, mine[0])
+                self.assertEqual((lines_state(), header(batch)), (before, head), 'nothing may be corrected')
+                self.assertEqual(Lines.filter(batch_id=batch.pk, data__has_key=m9.REVIEW).count(), 2)
+                self.assertLocked(batch, name)
+                m9.backwards(global_apps, None)
+                self.assertFalse(Lines.filter(data__has_any_keys=[m9.REVIEW, m9.FIX]).exists())
+                self.assertEqual(lines_state(), before)
+
+    def test_every_doubt_flags_the_lines_and_corrects_nothing(self):
+        self.flagged_for_every_doubt(first_version_of_0008, '0002')
+
+    def test_every_doubt_flags_an_entry_edited_since(self):
+        def edited(batch):
+            first_version_of_0008(batch)
+            self.assertEqual(self.edit(batch).status_code, 200)
+        self.flagged_for_every_doubt(edited, '0003')
+
+    def test_entry_the_first_version_passed_over_is_reported_and_locked(self):
+        batch, products = self.old()
+        damage('all ledger rows gone', batch, products)
         first_version_of_0008(batch)
+        with self.assertLogs(m8.logger, 'WARNING') as log:
+            m9.forwards(global_apps, None)
+        self.assertReported(log, batch, DAMAGE['all ledger rows gone'][1])
+        self.assertLocked(batch, 'no lines')
+
+    def test_a_wrong_cost_is_not_corrected_when_anything_else_is_in_doubt(self):
+        batch, products = self.damaged()
+        damage('journal missing', batch, products)
         with self.assertLogs(m8.logger, 'WARNING'):
             self.forward()
-        self.assertLocked(batch, 'several warehouses')  # although the totals match
-        self.back()
-        self.assertEqual(lines_state(), [])
+        self.assertEqual(Lines.get(product=products[0]).unit_cost, D('620.00'))
+        self.assertLocked(batch, 'journal')
+
+    def test_removed_and_reduced_items_of_a_normal_edit_are_not_a_doubt(self):
+        batch, _ = self.old()
+        first_version_of_0008(batch)
+
+        def change(rows):
+            rows[:] = [r for r in rows if r['name'] == 'Ray']
+            rows[0]['quantity'] = 3
+        self.assertEqual(self.edit(batch, change).status_code, 200)
+        with self.assertNoLogs(m8.logger, 'WARNING'):
+            self.forward()
+        self.assertEqual(self.edit(batch).status_code, 200)
 
     def test_entry_edited_on_wrong_costs_is_flagged_not_recalculated(self):
         batch, (ray, blue) = self.damaged()

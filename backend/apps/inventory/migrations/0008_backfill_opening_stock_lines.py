@@ -3,14 +3,16 @@ the batch's own StockLedger rows (reference_id = batch, source_type OPENING_STOC
 can be viewed and edited like new ones. Stock, ledger, products and journals are never written.
 
 A batch is rebuilt completely or not at all. How old batches were saved is a hypothesis, so each one
-has to prove itself against the totals it was posted with (product_count, total_quantity,
-total_value). One that does not reconcile is left exactly as it is and reported; it then has no
-lines, and apps/inventory/opening_stock.py refuses to edit it until it has been reviewed.
+has to prove itself (evaluate): plain incoming rows only, every one with its unit cost, product and
+warehouse, all of one client and one warehouse, adding up to the posted item count, units and value
+and to the journal that was booked. Anything else, however explainable, is left exactly as it is and
+reported; it then has no lines, and apps/inventory/opening_stock.py refuses to edit it until a person
+has reviewed it. scripts/precheck_opening_stock_backfill.sql applies the same rules, in the same
+words, to a restored copy.
 
-Unit cost is the ledger's: the cost at posting. Product.cost_price moves with every later purchase,
-so it is used only where the ledger row has no cost, and then only counts if the batch still adds up
-to its posted value. Sale price and MRP were never kept in the ledger: they are today's product
-values, for display.
+Unit cost is the ledger's: the cost at posting. Product.cost_price moves with every later purchase
+and is never used. Sale price and MRP were never kept in the ledger: they are today's product values,
+for display.
 
 Reversing deletes the lines written here and empties the warehouse / entry date filled here. A batch
 that a user edited since is left alone: its lines are the user's record now.
@@ -46,7 +48,8 @@ def ledger_rows(apps, batch):
     Ledger = apps.get_model('inventory', 'StockLedger')
     return list(Ledger._base_manager.filter(reference_id=batch.pk, source_type='OPENING_STOCK', is_deleted=False)
                 .order_by('created_at', 'id')
-                .values('tenant_id', 'product_id', 'quantity', 'unit_cost', 'warehouse_id'))
+                .values('tenant_id', 'product_id', 'quantity', 'unit_cost', 'warehouse_id', 'transaction_type',
+                        'reference_number'))
 
 
 def posting_date(batch):
@@ -69,59 +72,75 @@ def safe_money(value):
         return None
 
 
+def journal_problem(apps, batch):
+    """The entry's live journal must be there and carry the posted value (none when that is zero)."""
+    Journal = apps.get_model('financial', 'JournalEntry')
+    live = list(Journal._base_manager.filter(
+        source_module='inventory', source_event='opening_stock', reference_id=batch.pk, status='POSTED',
+        is_reversal=False, is_deleted=False).values_list('tenant_id', 'total_amount'))
+    if any(tenant != batch.tenant_id for tenant, _ in live):
+        return 'journal belongs to another client'
+    if not live and batch.total_value:
+        return 'no journal'
+    if sum((amount for _, amount in live), Decimal('0')) != Decimal(batch.total_value or 0):
+        return 'journal differs'
+    return None
+
+
 def evaluate(apps, batch):
     """What the batch's lines should be: {'items', 'warehouse_id', 'problems'}. Any problem means
-    the ledger cannot be trusted to describe the whole batch, and nothing may be written from it."""
+    the records cannot be trusted to describe the whole batch, and nothing may be written from them.
+
+    An edit in the app (0009 looks at those too) appends its own rows, numbered OS-000001/E1: those
+    may reduce stock, and an item it removed nets to zero."""
+    Ledger = apps.get_model('inventory', 'StockLedger')
     Product = apps.get_model('products', 'Product')
     Warehouse = apps.get_model('company', 'Warehouse')
     rows = ledger_rows(apps, batch)
-    if not rows:
-        return {'items': [], 'warehouse_id': None, 'problems': ['no opening stock rows in the stock ledger']}
-
-    problems = []
+    linked = Ledger._base_manager.filter(reference_id=batch.pk)
     products = {p.pk: p for p in Product._base_manager.filter(pk__in={r['product_id'] for r in rows})}
     warehouses = dict(Warehouse._base_manager.filter(pk__in={r['warehouse_id'] for r in rows})
                       .values_list('pk', 'tenant_id'))
-    if any(r['tenant_id'] != batch.tenant_id for r in rows):
-        problems.append('ledger rows belong to another client')
-    if any(p.tenant_id != batch.tenant_id for p in products.values()):
-        problems.append('products belong to another client')
-    if any(t != batch.tenant_id for t in warehouses.values()):
-        problems.append('warehouses belong to another client')
-    if any(r['product_id'] not in products for r in rows):
-        problems.append('products are missing')
-    if len({r['warehouse_id'] for r in rows}) > 1:
-        problems.append('ledger rows are spread over several warehouses')
-    elif batch.warehouse_id and batch.warehouse_id != rows[0]['warehouse_id']:
-        problems.append('the ledger names a different warehouse than the entry')
-
     grouped = {}
     for r in rows:
         grouped.setdefault(r['product_id'], []).append(r)
+    edited = bool(batch.revision)
     items = []
     for pid, group in grouped.items():
-        # Reversals and corrections net off; the totals below decide whether the net is right.
-        quantity = sum(int(r['quantity'] or 0) for r in group)
-        if quantity <= 0:
-            problems.append('a product has a zero or negative opening quantity')
-        costs = {r['unit_cost'] for r in group if r['unit_cost'] is not None}
-        if len(costs) > 1:
-            problems.append('a product has more than one unit cost')
-        source = 'ledger'
-        if not costs and pid in products:
-            costs, source = {products[pid].cost_price or Decimal('0')}, 'product_cost_price'
-        items.append({'product': products.get(pid), 'quantity': quantity, 'cost_source': source,
-                      'unit_cost': min(costs) if costs else Decimal('0')})
+        quantity = sum(r['quantity'] for r in group)
+        if edited and quantity == 0:
+            continue
+        costs = {r['unit_cost'] for r in group}
+        items.append({'product_id': pid, 'product': products.get(pid), 'quantity': quantity, 'costs': costs,
+                      'unit_cost': min(costs - {None}, default=None)})
+    originals = [r for r in rows if not (edited and r['reference_number'].startswith(f'{batch.batch_number}/E'))]
+    used = {r['warehouse_id'] for r in rows}
+    tenants = {r['tenant_id'] for r in rows} | {p.tenant_id for p in products.values()} | set(warehouses.values())
+    cost_missing = any(None in i['costs'] for i in items)
 
-    if len(items) != batch.product_count:
-        problems.append(f'{len(items)} products in the ledger, {batch.product_count} posted')
-    quantity = sum(i['quantity'] for i in items)
-    if quantity != batch.total_quantity:
-        problems.append(f'{quantity} units in the ledger, {batch.total_quantity} posted')
-    value = sum((i['quantity'] * i['unit_cost'] for i in items), Decimal('0'))
-    if value.quantize(CENT) != Decimal(batch.total_value or 0).quantize(CENT):
-        problems.append('the ledger value is not the value posted')
-    return {'items': items, 'warehouse_id': rows[0]['warehouse_id'], 'problems': list(dict.fromkeys(problems))}
+    checks = (
+        (not rows, 'no opening stock rows in the ledger'),
+        (len(items) != batch.product_count, 'item count differs'),
+        (sum(i['quantity'] for i in items) != batch.total_quantity, 'units differ'),
+        (not cost_missing and sum((i['quantity'] * i['unit_cost'] for i in items), Decimal('0')).quantize(CENT)
+         != Decimal(batch.total_value or 0), 'value differs'),
+        (set(grouped) - set(products), 'product record missing'),
+        (used - set(warehouses), 'warehouse record missing'),
+        (len(used) > 1, 'several warehouses'),
+        (batch.warehouse_id and used - {batch.warehouse_id}, 'ledger warehouse is not the entry warehouse'),
+        (tenants - {batch.tenant_id}, 'belongs to another client'),
+        (any(r['quantity'] <= 0 or r['transaction_type'] != 'IN' for r in originals), 'reversal or negative rows'),
+        (any(i['quantity'] <= 0 for i in items), 'an item nets to zero or less'),
+        (any(i['costs'] == {None} for i in items), 'items with no unit cost'),
+        (any(None in i['costs'] and len(i['costs']) > 1 for i in items), 'items with some unit costs missing'),
+        (any(len(i['costs'] - {None}) > 1 for i in items), 'items with several unit costs'),
+        (linked.filter(source_type='OPENING_STOCK', is_deleted=True).exists(), 'has deleted ledger rows'),
+        (linked.exclude(source_type='OPENING_STOCK').exists(), 'has ledger rows of another source'),
+    )
+    problems = [text for failed, text in checks if failed]
+    journal = journal_problem(apps, batch)
+    return {'items': items, 'warehouse_id': rows[0]['warehouse_id'] if rows else None,
+            'problems': problems + ([journal] if journal else [])}
 
 
 def forwards(apps, schema_editor):
@@ -132,9 +151,7 @@ def forwards(apps, schema_editor):
             continue  # already has lines (saved with them, or backfilled by an earlier run)
         found = evaluate(apps, batch)
         if found['problems']:
-            if batch.product_count or batch.total_quantity or batch.total_value or found['items']:
-                report(schema_editor, f"{describe(batch)} NOT backfilled, needs review: "
-                                      f"{'; '.join(found['problems'])}.")
+            report(schema_editor, f"{describe(batch)} NOT backfilled, needs review: {'; '.join(found['problems'])}.")
             continue
 
         fill = {}
@@ -158,7 +175,7 @@ def forwards(apps, schema_editor):
                     'category': p.category_name or '', 'brand': p.brand_name or '', 'quantity': str(item['quantity']),
                     'cost_price': str(item['unit_cost']), 'sale_price': str(p.retail_price or ''),
                     'mrp': '' if mrp is None else str(mrp), 'sku': p.sku or '',
-                    MARK: {**mark, 'cost_source': item['cost_source']},
+                    MARK: mark,
                 },
             ))
         Line._base_manager.bulk_create(lines, batch_size=500)
@@ -206,6 +223,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('inventory', '0007_opening_stock_lines'),
+        ('financial', '0011_remove_journalsequence_uniq_journal_sequence_and_more'),  # journals per client
     ]
 
     operations = [

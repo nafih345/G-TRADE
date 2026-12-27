@@ -616,22 +616,25 @@ def entries_needing_review(batches):
     the entry's totals, and so its journal, from its rows. That is only safe when the rows are the
     complete entry: every save leaves them equal to the entry's totals, so a difference means an
     entry from before rows were kept that migration inventory 0008 could not rebuild, or rebuilt
-    wrongly in its first version. 0009 flags the rows it found wrong (`_backfill_review`)."""
+    wrongly in its first version. So does an entry without a single row, not even a removed one.
+    0009 flags the rows of entries it could not confirm (`_backfill_review`)."""
     batches = [b for b in batches if b.status == 'POSTED']
     lines = OpeningStockLine.objects.filter(batch_id__in=[b.pk for b in batches]).order_by()
     saved = {r['batch_id']: r for r in lines.values('batch_id').annotate(
         items=Count('id'), units=Sum('quantity'),
         value=Sum(F('quantity') * F('unit_cost'), output_field=DecimalField(max_digits=20, decimal_places=2)))}
+    with_rows = set(OpeningStockLine.all_objects.filter(batch_id__in=[b.pk for b in batches])
+                    .values_list('batch_id', flat=True))
     flagged = set(lines.filter(data__has_key='_backfill_review').values_list('batch_id', flat=True))
     out = {}
     for b in batches:
         r = saved.get(b.pk) or {'items': 0, 'units': 0, 'value': 0}
         matches = (r['items'] == b.product_count and r['units'] == b.total_quantity
                    and Decimal(r['value'] or 0).quantize(Decimal('0.01')) == Decimal(b.total_value or 0))
-        if b.pk in flagged or not matches:
+        if b.pk in flagged or b.pk not in with_rows or not matches:
             out[b.pk] = (
                 f'{b.batch_number} is locked for review. It was saved by an older version, and its item details could '
-                f'not be matched with the stock and value that were posted. Saving it now could put wrong figures in '
+                f'not be fully confirmed from the stock and accounts records. Saving it now could put wrong figures in '
                 f'your accounts, so it can be viewed but not changed. The posted stock and accounts have not been '
                 f'touched. Ask your administrator or support to check this entry.')
     return out
