@@ -177,6 +177,11 @@ class RetailDocumentPolicy(Policy):
         from apps.sales.models import EyeExamination, SalesReturn
         deps = []
         if state == VOIDED:
+            from apps.sales.models import InvoiceOrderReversal
+            rev = InvoiceOrderReversal.objects.filter(invoice_id=obj.pk).first()
+            if rev is not None:
+                deps.append(dep('Converted Back to Order', rev.restored_order_number, True,
+                                'This invoice was reversed into that order and is kept as its audit history.'))
             return deps
         for r in SalesReturn.objects.filter(original_invoice_id=obj.pk).exclude(status='CANCELLED')[:20]:
             deps.append(dep('Sales Return', f'{r.return_number} ({money(r.total_amount)})', True,

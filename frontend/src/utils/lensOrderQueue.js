@@ -6,11 +6,11 @@ export const LENS_QUEUE_API = '/api/purchase/lens-orders/sales-queue/';
 export const RESERVED_LENS_API = '/api/purchase/lens-orders/reserved-stock/';
 
 export const QUEUE_STATUSES = {
-  PENDING_PURCHASE: { label: 'Pending Supplier Purchase', color: 'warning' },
-  PURCHASE_PLACED: { label: 'Purchase Placed', color: 'info' },
+  PENDING_PURCHASE: { label: 'Awaiting Purchase', color: 'warning' },
+  PURCHASE_PLACED: { label: 'Purchase Ordered', color: 'info' },
   PARTIALLY_RECEIVED: { label: 'Partially Received', color: 'secondary' },
   RECEIVED_NOT_STOCKED: { label: 'Received — Purchase Entry Pending', color: 'secondary' },
-  READY: { label: 'Received / Ready for Delivery', color: 'success' },
+  READY: { label: 'Received — Reserved for Customer', color: 'success' },
   IN_STOCK: { label: 'In Stock — Ready', color: 'success' },
   DELIVERED: { label: 'Delivered', color: 'default' },
 };

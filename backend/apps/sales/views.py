@@ -5,7 +5,7 @@ import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
-from django.db.models import DecimalField as ModelDecimalField, Prefetch, Q, prefetch_related_objects
+from django.db.models import DecimalField as ModelDecimalField, Prefetch, Q, Sum, prefetch_related_objects
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from apps.authentication.edit_permissions import EditApprovalMixin
@@ -16,7 +16,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.serializers import ModelSerializer, SerializerMethodField
 from .models import (
-    Customer, Invoice, InvoiceItem, Payment, EyeExamination, Appointment, Service,
+    Customer, Invoice, InvoiceItem, InvoiceOrderReversal, Payment, EyeExamination, Appointment, Service,
     Dealer, WholesalePriceList, WholesaleQuotation, WholesaleOrder,
     WholesaleDeliveryChallan, WholesaleInvoice, WholesalePaymentCollection, WholesaleReturn,
     derive_payment_status, settle_payment_status, is_real_customer_name,
@@ -374,17 +374,39 @@ class InvoiceSerializer(ModelSerializer):
     # Order lifecycle (order_status.py): set only through the order-status endpoint and the
     # automatic moves, never by a bill save.
     order_status_label = SerializerMethodField()
+    # An invoice converted back to an order (kept for the record) / the order that replaced one.
+    reversal = SerializerMethodField()
+    restored_from = SerializerMethodField()
 
     _prescriptions = None
 
     class Meta:
         model = Invoice
         fields = '__all__'
-        read_only_fields = ['order_status']
+        read_only_fields = ['order_status', 'source_order_number']
         list_serializer_class = InvoiceListSerializer
 
     def get_order_status_label(self, obj):
         return order_lifecycle.label(obj.order_status)
+
+    @staticmethod
+    def _linked(obj, name, worth_a_query):
+        # Joined in by get_queryset; a freshly saved bill only looks it up when it can have one.
+        field = Invoice._meta.get_field(name)
+        if not field.is_cached(obj) and not worth_a_query:
+            return None
+        return getattr(obj, name, None)
+
+    def get_reversal(self, obj):
+        rev = self._linked(obj, 'order_reversal', obj.status == 'CANCELLED')
+        return rev and {'label': 'Converted Back to Order', 'restored_order': str(rev.restored_order_id),
+                        'restored_order_number': rev.restored_order_number, 'reason': rev.reason,
+                        'converted_by': rev.converted_by_name, 'converted_at': rev.created_at.isoformat()}
+
+    def get_restored_from(self, obj):
+        rev = self._linked(obj, 'restored_from', False)
+        return rev and {'invoice': str(rev.invoice_id), 'invoice_number': rev.invoice_number, 'reason': rev.reason,
+                        'converted_by': rev.converted_by_name, 'converted_at': rev.created_at.isoformat()}
 
     def validate_prescription(self, value):
         # New Sale's Rx grid snapshot — an object or nothing; never a stray string / list.
@@ -510,7 +532,7 @@ class InvoiceSerializer(ModelSerializer):
 # reads the full detail endpoint.
 INVOICE_ITEM_SUMMARY_FIELDS = (
     'id', 'product', 'item_type', 'description', 'quantity', 'unit_price', 'tax_rate', 'tax_amount',
-    'discount_amount', 'subtotal', 'selling_unit', 'service_details',
+    'discount_amount', 'bulk_discount_share', 'subtotal', 'selling_unit', 'service_details',
     'product_name', 'color', 'brand', 'category_name', 'display_name',
 )
 INVOICE_SUMMARY_FIELDS = (
@@ -519,6 +541,7 @@ INVOICE_SUMMARY_FIELDS = (
     'discount_amount', 'net_amount', 'paid_amount', 'balance_due', 'payment_method',
     'fulfillment_status', 'fulfillment_notes', 'delivered_at', 'order_status', 'order_status_label',
     'frame_name', 'lens_name', 'test_no', 'prescription', 'branch', 'items',
+    'source_order_number', 'reversal', 'restored_from',
 )
 
 
@@ -1007,7 +1030,8 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         # Customer + items + their products/categories are fetched in a few joined queries up
         # front, so the list's customer_name / frame_name / lens_name don't cost a query per row.
         # Newest first — and a stable order, so paging through the list can't skip or repeat bills.
-        qs = super().get_queryset().select_related('customer').prefetch_related(*self._READ_PREFETCH)             .order_by('-invoice_date', '-created_at')
+        qs = super().get_queryset().select_related('customer', 'order_reversal', 'restored_from') \
+            .prefetch_related(*self._READ_PREFETCH)             .order_by('-invoice_date', '-created_at')
         doc_type = self.request.query_params.get('document_type')
         if doc_type and doc_type.lower() != 'all':
             qs = qs.filter(document_type=doc_type.upper())
@@ -1037,6 +1061,7 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
 
     @transaction.atomic
     def perform_create(self, serializer):
+        self._validate_line_discounts()
         splits = self._payment_splits(serializer)
         banks, refs = self._payment_banks(splits)
         data = serializer.validated_data
@@ -1085,10 +1110,38 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
     def _lifecycle_snapshot(invoice):
         return (invoice.document_type, invoice.status, invoice.fulfillment_status, invoice.delivered_at)
 
+    def _lock_for_change(self, instance, target=''):
+        """Lock the bill, refuse a change made on an out-of-date copy, and refuse turning a posted
+        invoice into an order / quotation by relabelling it: that goes through convert-to-order,
+        which reverses its stock, books and payments and keeps the invoice on record."""
+        from .invoice_reversal import refuse_if_reversed
+        from .payment_corrections import Conflict
+        now = Invoice.all_objects.select_for_update().filter(pk=instance.pk) \
+            .values_list('document_type', 'status').first()
+        if now and (now[0] != instance.document_type or (now[1] == 'CANCELLED') != (instance.status == 'CANCELLED')):
+            raise Conflict({'detail': 'This document was changed by someone else. Reload it and try again.', 'code': 'stale'})
+        if instance.status == 'CANCELLED':
+            refuse_if_reversed(instance)
+        if target and target != 'INVOICE' and self._commits_stock(instance):
+            raise Conflict({
+                'detail': f'Invoice {instance.invoice_number} is posted, so it cannot simply be relabelled. '
+                          'Use Sales → Orders → Invoices → Update → "Convert Invoice to Order".',
+                'code': 'use_convert_to_order'})
+
+    @staticmethod
+    def _remember_order_number(invoice, previous_type, previous_number):
+        if (previous_type or '').upper() == 'ORDER' and invoice.document_type == 'INVOICE' \
+                and previous_number and invoice.source_order_number != previous_number:
+            invoice.source_order_number = previous_number
+            Invoice.all_objects.filter(pk=invoice.pk).update(source_order_number=previous_number)
+
     @transaction.atomic
     def perform_update(self, serializer):
         instance = serializer.instance
+        self._lock_for_change(instance, serializer.validated_data.get('document_type') or '')
         previous = self._lifecycle_snapshot(instance)
+        previous_number = instance.invoice_number
+        self._validate_line_discounts()
         splits = self._payment_splits(serializer)
         banks, refs = self._payment_banks(splits)
         # Snapshot what this document had already taken out of stock BEFORE the save changes
@@ -1159,6 +1212,7 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         # release the deferred eye test fees it carries.
         if had_eye_fees or fee_exam_ids(self.request.data.get('items') or []):
             sync_invoice_eye_test_fees(invoice)
+        self._remember_order_number(invoice, previous[0], previous_number)
         self._after_save(invoice, previous=previous)
         self._prefetch_for_response(invoice)
 
@@ -1203,7 +1257,24 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         return deliver_whatsapp_pdf(request, raw_phone, f'Receipt_{invoice.invoice_number or invoice.pk}.pdf',
                                     'This bill has no customer phone number on file.')
 
+    @action(detail=True, methods=['get', 'post'], url_path='convert-to-order',
+            permission_classes=[permissions.IsAuthenticated])
+    def convert_to_order(self, request, pk=None):
+        """Convert an accidentally generated invoice back into a customer order. GET: what will
+        happen to stock, payments and accounts, or why it can't be done. POST {reason,
+        goods_in_shop}: do it (see invoice_reversal.py)."""
+        from . import invoice_reversal
+        invoice = self.get_object()  # tenant + branch scope
+        if request.method == 'GET':
+            return Response(invoice_reversal.preview(invoice, request.user))
+        _, order, reversal = invoice_reversal.convert_to_order(
+            request, invoice.pk, request.data if isinstance(request.data, dict) else {},
+            free_number=lambda wanted: self._free_invoice_number(wanted, 'ORDER'))
+        order = self.get_queryset().get(pk=order.pk)
+        return Response({'order': self.get_serializer(order).data, 'reversal': invoice_reversal.reversal_row(reversal)})
+
     @action(detail=True, methods=['post'], url_path='convert')
+    @transaction.atomic
     def convert(self, request, pk=None):
         """Convert this document in place: Quotation -> Order -> Invoice (or back).
 
@@ -1223,7 +1294,10 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
             if missing:
                 return Response({'detail': 'Complete the lens prescription in New Sale first. ' + ' '.join(missing)},
                                 status=400)
+        self._lock_for_change(invoice, target)
+        was_committed = self._commits_stock(invoice)
         previous = self._lifecycle_snapshot(invoice)
+        previous_number = invoice.invoice_number
         invoice.document_type = target
         if request.data.get('renumber'):
             invoice.invoice_number = self._mint_invoice_number(target)
@@ -1239,8 +1313,11 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
             # A quotation never holds a deferred eye test fee; converting it claims (or, back to
             # a quotation, releases) the fees its lines carry.
             sync_invoice_eye_test_fees(invoice)
+            self._remember_order_number(invoice, previous[0], previous_number)
             self._after_save(invoice, previous=previous)
-        if self._commits_stock(invoice):
+        # Same transaction as the relabelling: a refused stock movement (short, or a lens reserved
+        # for another customer) leaves the document exactly as it was.
+        if self._commits_stock(invoice) and not was_committed:
             self._update_inventory(invoice)
         return Response(self.get_serializer(invoice).data)
 
@@ -1270,12 +1347,16 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
     def order_history(self, request, pk=None):
         """View Order History: every lifecycle change, oldest first."""
         invoice = self.get_object()
+        from .invoice_reversal import reversal_row
         events = invoice.order_status_events.all().order_by('created_at')
         return Response({
             'id': str(invoice.pk), 'invoice_number': invoice.invoice_number,
             'document_type': invoice.document_type,
             'order_status': invoice.order_status, 'order_status_label': order_lifecycle.label(invoice.order_status),
             'fulfillment_status': invoice.fulfillment_status or '',
+            # Converted back to an order: the full correction record, on the invoice and its order.
+            'reversals': [reversal_row(r) for r in InvoiceOrderReversal.objects.filter(
+                Q(invoice=invoice) | Q(restored_order=invoice)).order_by('created_at')],
             'statuses': [{'value': k, 'label': v} for k, v in order_lifecycle.ORDER_STATUSES],
             'events': [{
                 'id': str(e.pk), 'from_status': e.from_status, 'from_label': order_lifecycle.label(e.from_status),
@@ -1283,6 +1364,89 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
                 'source': e.source, 'note': e.note, 'actor': e.actor, 'at': e.created_at.isoformat(),
             } for e in events],
         })
+
+    @action(detail=True, methods=['get'], url_path='payment-history')
+    def payment_history(self, request, pk=None):
+        """Update Invoice → Payment History: every receipt on the bill (date, mode, amount, bank,
+        reference), the per-mode summary, the caller's payment permissions and the corrections log.
+        ?include_cancelled=1 also lists voided receipts."""
+        from .payment_corrections import payment_history, correction_rows
+        invoice = self.get_object()
+        data = payment_history(invoice, user=request.user,
+                               include_cancelled=request.query_params.get('include_cancelled') in ('1', 'true'))
+        data['corrections'] = correction_rows([p['id'] for p in data['payments']]) if data['payments'] else []
+        return Response(data)
+
+    @action(detail=True, methods=['post'], url_path='add-payments')
+    def add_payments(self, request, pk=None):
+        """Record money collected now against this bill, one receipt per pay mode (a split
+        payment). Body: {payments: [{method, amount, bank_account, reference_no, payment_date}], total}."""
+        from .payment_corrections import add_payments, payment_history
+        invoice = self.get_object()  # branch scope
+        created = add_payments(request, invoice.pk, request.data)
+        invoice.refresh_from_db()
+        data = payment_history(invoice, user=request.user)
+        data['created'] = [str(p.pk) for p in created]
+        return Response(data, status=201)
+
+    def _validate_line_discounts(self):
+        """Refuse (400, nothing saved) a line whose discount is not a number, is negative, or is
+        more than the line's gross (qty x price) — and a `bulk_discount` (New Sale's "Apply
+        Discount to All Products" part) that is negative or more than the line's discount it is
+        part of. Only lines that send `discount` are checked (POS Billing sends a header discount)."""
+        from .bill_math import ZERO, dec, money
+        data = self.request.data if isinstance(self.request.data, dict) else {}
+        raw_items = data.get('items')
+        if not isinstance(raw_items, list):
+            return
+        tolerance = Decimal('0.005')
+        errors = {}
+        for idx, raw in enumerate(raw_items):
+            if not isinstance(raw, dict) or 'discount' not in raw:
+                continue
+            name = raw.get('description') or raw.get('name') or f'Line {idx + 1}'
+            bad = object()
+            disc = dec(raw.get('discount'), default=bad) if raw.get('discount') not in (None, '') else ZERO
+            if disc is bad:
+                errors[idx] = f'{name}: discount is not a number.'
+                continue
+            gross = money(dec(raw.get('quantity') or raw.get('qty') or 1) * dec(raw.get('unit_price') or raw.get('price')))
+            if disc < 0:
+                errors[idx] = f'{name}: discount cannot be negative.'
+            elif disc > gross + tolerance:
+                errors[idx] = f'{name}: discount {money(disc)} is more than the line amount {gross}.'
+            elif raw.get('bulk_discount') not in (None, ''):
+                bulk = dec(raw.get('bulk_discount'), default=bad)
+                if bulk is bad or bulk < 0:
+                    errors[idx] = f'{name}: bulk discount must be a number of zero or more.'
+                elif bulk > disc + tolerance:
+                    errors[idx] = f'{name}: bulk discount {money(bulk)} is more than the line discount {money(disc)}.'
+        if errors:
+            raise serializers.ValidationError({
+                'items': ' '.join(errors.values()),
+                'line_discount_errors': {str(k): v for k, v in errors.items()},
+            })
+        # The invoice-level Discount (New Sale payment summary, + coupon) is `bill_discount`: it
+        # must be a number, not negative, and no more than the lines leave after their own
+        # discounts. Refused here rather than trimmed by compute_bill, so the bill never silently
+        # differs from what the cashier typed.
+        if 'bill_discount' in data and data.get('bill_discount') not in (None, ''):
+            bad = object()
+            bill_disc = dec(data.get('bill_discount'), default=bad)
+            if bill_disc is bad:
+                raise serializers.ValidationError({'bill_discount': 'Discount is not a number.'})
+            if bill_disc < 0:
+                raise serializers.ValidationError({'bill_discount': 'Discount cannot be negative.'})
+            room = ZERO
+            for raw in raw_items:
+                if not isinstance(raw, dict):
+                    continue
+                gross = money(dec(raw.get('quantity') or raw.get('qty') or 1) * dec(raw.get('unit_price') or raw.get('price')))
+                own = min(max(money(dec(raw.get('discount'))), ZERO), max(gross, ZERO))
+                room += max(gross - own, ZERO)
+            if money(bill_disc) > room:   # both in paise already
+                raise serializers.ValidationError({
+                    'bill_discount': f'Discount {money(bill_disc)} is more than the amount left to discount ({money(room)}).'})
 
     def _payment_splits(self, serializer):
         """Validated {mode: Decimal} from the request's `payment_splits` (New Sale's Cash / Card /
@@ -1492,6 +1656,16 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         for key, label, code in BILLING_PAY_MODES:
             amount = splits.get(key, Decimal('0'))
             rows = existing.get(key, [])
+            # Several receipts on one mode (a Payment History correction moved one onto a mode the
+            # bill already had) that still add up to the split: leave each as recorded, never
+            # merge them into one (that would void a corrected receipt and re-post its journal).
+            if (amount > 0 and len(rows) > 1 and all(p.method == label for p in rows)
+                    and sum((Decimal(str(p.amount or 0)) for p in rows), Decimal('0')).quantize(_CENT) == amount):
+                for p in rows:
+                    if p.customer_id != (customer.pk if customer else None) or p.customer_name != customer_name:
+                        p.customer, p.customer_name = customer, customer_name
+                        p.save()
+                continue
             # Only a row already carrying the exact label is updated in place; anything else is
             # voided and re-issued, so a changed label can't leave its journal entry on the
             # wrong (Cash vs Bank) account.
@@ -1612,7 +1786,9 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
             lines.append({'qty': raw.get('quantity') or raw.get('qty') or 1,
                           'price': raw.get('unit_price') or raw.get('price') or 0,
                           'discount': dec(raw.get('discount')), 'rate': rate, 'inclusive': inclusive,
-                          'has_disc': 'discount' in raw})
+                          'has_disc': 'discount' in raw,
+                          # New Sale: the part of `discount` from "Apply Discount to All Products".
+                          'bulk': dec(raw.get('bulk_discount')), 'has_bulk': 'bulk_discount' in raw})
         return lines
 
     def _server_net(self, instance=None):
@@ -1652,11 +1828,14 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
 
         if 'bill_discount' in data:
             priced, totals = compute_bill(lines, dec(data.get('bill_discount')))
-            for it, res in zip(items, priced):
+            for it, res, line in zip(items, priced, lines):
                 it.tax_rate = res['rate']
                 it.tax_inclusive = res['inclusive']
                 it.discount_amount = res['discount']
                 it.bill_discount_share = res['bill_share']
+                # Inside discount_amount, never on top of it (capped at it).
+                it.bulk_discount_share = min(max(money(line['bulk']), ZERO), res['discount']) \
+                    if line['has_bulk'] else None
                 it.tax_amount = res['tax']
                 it.subtotal = res['total']
             header = {'total_amount': totals['gross'], 'discount_amount': totals['discount'],
@@ -1666,6 +1845,8 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
             for it, line in zip(items, lines):
                 if line['has_disc']:
                     it.discount_amount = money(line['discount'])
+                    if line['has_bulk']:
+                        it.bulk_discount_share = min(max(money(line['bulk']), ZERO), it.discount_amount)
             header = {}
             if lines and all(l['has_disc'] for l in lines):
                 line_disc = sum((money(l['discount']) for l in lines), ZERO)
@@ -1710,12 +1891,15 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         # _stock_quantities later reconciles an edit against.
         totals = self._stock_quantities(invoice, force=True)
         already = set(StockLedger.objects.filter(reference_id=invoice.id, product_id__in=totals)
+                      .values('product_id').annotate(net=Sum('quantity')).filter(net__lt=0)
                       .values_list('product_id', flat=True)) if totals else set()
         products = Product.objects.in_bulk([pk for pk in totals if pk not in already])
         adjust_branch_stock_many(
             {product: -totals[pk] for pk, product in products.items()},
             branch,
             enforce_stock=self._enforce_stock(),
+            guard=self._lens_guard(invoice),
+            append=True,
             ledger={
                 'transaction_type': 'OUT',
                 'reference_id': invoice.id,
@@ -1723,6 +1907,12 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
                 'reference_number': invoice.invoice_number,
             },
         )
+
+    def _lens_guard(self, invoice, before=None):
+        """Lenses reserved for another customer's order never leave on this bill, whatever the
+        negative-stock setting says (purchasing/lens_allocation.py)."""
+        from apps.purchasing.lens_allocation import guard_for_invoice
+        return guard_for_invoice(invoice, before=before, override=not self._enforce_stock())
 
     def _enforce_stock(self):
         """Refuse a sale that would take stock below zero (when Settings disallows negative
@@ -1763,6 +1953,8 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
                 {product: -deltas[pk] for pk, product in products.items() if keep(deltas[pk])},
                 branch,
                 enforce_stock=direction == 'OUT' and self._enforce_stock(),
+                guard=self._lens_guard(invoice, before) if direction == 'OUT' else None,
+                append=True,   # every correcting movement is on the stock ledger, not just the first
                 ledger={
                     'transaction_type': direction,
                     'reference_id': invoice.id,
@@ -1848,8 +2040,25 @@ class PaymentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.Mode
         # Money collected against a bill raises that bill's Total Paid.
         _shift_invoice_paid(*_later_receipt_share(payment))
 
+    # A live receipt on a bill is corrected only through POST payments/<id>/correct/ (permission,
+    # reason, PaymentCorrection audit row, journal reversed + re-posted). A plain PUT / PATCH of
+    # these fields would overwrite the original silently, so it is refused.
+    AUDITED_FIELDS = ('method', 'amount', 'payment_date', 'bank_account', 'reference_no')
+
     @transaction.atomic
     def perform_update(self, serializer):
+        from .payment_corrections import Conflict, is_live
+        inst = serializer.instance
+        if inst.invoice_id and is_live(inst):
+            changed = [f for f in self.AUDITED_FIELDS
+                       if f in serializer.validated_data and serializer.validated_data[f] != getattr(inst, f)]
+            if changed:
+                raise Conflict({
+                    'detail': 'A payment on a bill is corrected from Update Invoice → Payment History '
+                              '(it keeps the original in the audit history and re-posts the accounts).',
+                    'code': 'use_payment_correction', 'fields': changed,
+                    'endpoint': f'/api/sales/payments/{inst.pk}/correct/',
+                })
         old_invoice, old_amount = _later_receipt_share(serializer.instance)
         payment = serializer.save()
         new_invoice, new_amount = _later_receipt_share(payment)
@@ -1864,6 +2073,30 @@ class PaymentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.Mode
         invoice_id, amount = _later_receipt_share(instance)
         instance.delete()
         _shift_invoice_paid(invoice_id, -amount)
+
+    @action(detail=True, methods=['post'], url_path='correct')
+    def correct(self, request, pk=None):
+        """Correct this saved receipt in place — pay mode, bank, reference, date (amount: finance
+        roles only). Body: {method, bank_account, reference_no, payment_date, amount, reason,
+        expected_updated_at}. The journal is reversed and re-posted in the same transaction; the
+        bill's Total Paid moves only when the amount changes. Returns the bill's payment history."""
+        from .payment_corrections import correct_payment, payment_history, correction_rows
+        payment = self.get_object()  # branch scope
+        payment, correction = correct_payment(request, payment.pk, request.data)
+        invoice = Invoice.all_objects.get(pk=payment.invoice_id)
+        data = payment_history(invoice, user=request.user)
+        data['corrections'] = correction_rows([p['id'] for p in data['payments']]) if data['payments'] else []
+        data['changed'] = correction is not None
+        data['correction'] = str(correction.pk) if correction else None
+        return Response(data)
+
+    @action(detail=True, methods=['get'], url_path='corrections')
+    def corrections(self, request, pk=None):
+        """View History: this receipt's corrections, newest first."""
+        from .payment_corrections import correction_rows
+        payment = self.get_object()
+        return Response({'payment': str(payment.pk), 'receipt_no': payment.receipt_no or '',
+                         'corrections': correction_rows([payment.pk])})
 
 def _next_service_code():
     """Next 'SRVnnn' code, derived from the highest existing one (checks all_objects so a

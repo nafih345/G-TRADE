@@ -22,6 +22,8 @@ import { AutoAwesome as GenerateIcon, Visibility, VisibilityOff, Upload as Uploa
 import ModuleAccessEditor from './ModuleAccessEditor';
 import { API, fetchInvitationLink, generatePassword, isReauth, splitErrors, todayIso } from './clientApi';
 import { IS_LOCAL_EDITION } from '../../utils/edition';
+import { useAuth } from '../../context/AuthContext';
+import { MAIN_PC_NOTICE, clientAccess } from '../../utils/clientAccess';
 import { LIC_API } from './licensing/licenceApi';
 import PlanLicenceStep from './licensing/PlanLicenceStep';
 import HostedSubscriptionFields, { emptySubscription } from './licensing/HostedSubscriptionFields';
@@ -80,10 +82,16 @@ export default function OnboardClientWizard({ catalog, onClose, onCreated, onSwi
   // Vendor console: the licence plan (or the legacy "custom terms" without a licence key).
   const [licCatalog, setLicCatalog] = useState(null);
   const [licence, setLicence] = useState({ cycle: '', plan_id: '', starts_on: todayIso() });
+  // Windows edition: subscriptions are set only by the subscription owner on the Main Owner PC. Anyone
+  // else creates the client without one (the server refuses those fields); it is added there later.
+  const { user } = useAuth() || {};
+  const noSubscription = LOCAL && !clientAccess(user).manageSubscription;
+  const noLicenceConsole = noSubscription || (LOCAL && !clientAccess(user).licenceConsole);
   const planned = VENDOR && licence.plan_id && licence.plan_id !== 'CUSTOM';
   useEffect(() => {
+    if (noLicenceConsole) { setLicCatalog({ plans: [] }); return; }
     axios.get(`${LIC_API}catalog/`).then(({ data }) => setLicCatalog(data)).catch(() => setLicCatalog({ plans: [] }));
-  }, []);
+  }, [noLicenceConsole]);
   // Windows Local Super Admin: step 5 creates the workspace's subscription (Subscription ID + signed
   // licence) with the client. Without a vendor signing key (any other installation) the plain
   // workspace subscription fields stay.
@@ -167,7 +175,7 @@ export default function OnboardClientWizard({ catalog, onClose, onCreated, onSwi
       if (form.max_branches !== '' && (!Number.isInteger(Number(form.max_branches)) || Number(form.max_branches) < 1)) {
         out.max_branches = 'At least 1, or leave blank for no limit.';
       }
-      if (!localSubs && form.subscription_plan !== 'PERPETUAL' && !form.subscription_expires_on) {
+      if (!localSubs && !noSubscription && form.subscription_plan !== 'PERPETUAL' && !form.subscription_expires_on) {
         out.subscription_expires_on = 'Enter the end date.';
       }
     }
@@ -207,6 +215,9 @@ export default function OnboardClientWizard({ catalog, onClose, onCreated, onSwi
       ...(localSubs ? { licence_plan_id: hostedSub.plan_id, licence_starts_on: hostedSub.starts_on || null,
         installation: hostedSub.installation || '' } : {}),
     };
+    if (noSubscription) {
+      delete body.subscription_plan; delete body.subscription_starts_on; delete body.subscription_expires_on;
+    }
     try {
       const { data } = await axios.post(API, body);
       let invitation = null;
@@ -431,7 +442,13 @@ export default function OnboardClientWizard({ catalog, onClose, onCreated, onSwi
 
         {step === 4 && !planned && !localSubs && (
           <Box>
+            {noSubscription && (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                {MAIN_PC_NOTICE} The client starts on a 14-day trial; the owner sets its subscription on the main PC.
+              </Alert>
+            )}
             <Grid container columnSpacing={2}>
+              {!noSubscription && (<>
               <Grid item xs={12} sm={4}>
                 <TextField select fullWidth size="small" label="Subscription Plan" value={form.subscription_plan}
                   disabled={saving} onChange={(e) => pickPlan(e.target.value)}
@@ -448,6 +465,7 @@ export default function OnboardClientWizard({ catalog, onClose, onCreated, onSwi
                   helperText: form.subscription_plan === 'PERPETUAL' ? 'No expiry' : 'Last working day',
                 })}
               </Grid>
+              </>)}
               <Grid item xs={6} sm={4}>
                 {tf('max_users', 'Maximum Users', { type: 'number', inputProps: { min: 1, max: 10000 }, helperText: 'Active accounts, admin included' })}
               </Grid>

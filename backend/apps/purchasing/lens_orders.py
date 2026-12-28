@@ -886,7 +886,8 @@ def sync_sales_order(order, po):
         return
     # .update(): a stage label is not a sale edit — no save signals, no journal re-queue.
     Invoice.all_objects.filter(pk=order.pk).update(fulfillment_status=target, updated_at=timezone.now())
-    _log(po, 'SALES_ORDER_STATUS', f"{order.invoice_number}: {current or '—'} → {target}")
+    if po is not None:
+        _log(po, 'SALES_ORDER_STATUS', f"{order.invoice_number}: {current or '—'} → {target}")
 
 
 def _sync_orders(po, order_ids=None):
@@ -936,9 +937,19 @@ def _order_delivered(order):
     return bool(order.delivered_at) or (order.fulfillment_status or '').strip().lower().startswith('delivered')
 
 
-def order_queue_row(order, pieces, frame_holds=None):
+def order_queue_row(order, pieces, frame_holds=None, lens_free=None):
     """One customer order for the Lenses queue: each lens requirement with what has been
-    ordered / received / stocked for it, and the order's overall queue status."""
+    ordered / received / stocked for it, and the order's overall queue status.
+    `lens_free` (lens_allocation.free_for_orders): shelf stock left for this order once lenses
+    reserved for other customers are taken out - never the raw stock figure."""
+    per_order, new_sale = lens_free or ({}, {})
+
+    def shelf(product):
+        if product is None:
+            return None
+        free = per_order.get((order.pk, product.pk), new_sale.get(product.pk, product.stock))
+        return float(max(free or 0, 0))
+
     lenses, pos = [], {}
     totals = Counter()
     for (pid, eye), req in order_requirements(order).items():
@@ -954,7 +965,8 @@ def order_queue_row(order, pieces, frame_holds=None):
             'lens_index': req['lens_index'], 'eye': eye, 'eye_label': EYE_LABEL[eye],
             'rx': req['rx'], 'rx_summary': rx_summary(req['rx']), 'required': need,
             'ordered': min(need, len(mine)), 'received': min(need, len(got)), 'stocked': min(need, len(in_stock)),
-            'stock_available': float(item.product.stock or 0) if item.product else None,
+            'stock_available': shelf(item.product if item.product_id else None),
+            'stock_on_hand': float(item.product.stock or 0) if item.product else None,
             'pos': sorted({p.item.order.po_number for p in mine}),
         }
         for key in ('required', 'ordered', 'received', 'stocked'):
@@ -996,6 +1008,8 @@ def order_queue_row(order, pieces, frame_holds=None):
         'queue_status': code, 'queue_status_label': QUEUE_STATUSES[code],
         'order_status': order.order_status or '', 'order_status_label': order_lifecycle.label(order.order_status),
         'billed': (order.document_type or '').upper() == 'INVOICE',
+        # The invoice this order was restored from (Convert Invoice to Order), if any.
+        'restored_from_invoice': getattr(getattr(order, 'restored_from', None), 'invoice_number', ''),
         'lenses': lenses, 'purchase_orders': list(pos.values()), 'totals': dict(totals),
         **frame_summary(order, frame_holds),
     }
@@ -1095,30 +1109,12 @@ def reserved_frames(exclude_order=None):
 
 def reserved_stock(exclude_order=None):
     """Lenses in stock (received and brought in by a Purchase Entry) for customer orders not yet
-    billed: those units belong to that customer, not the shelf. Billing the order (Order ->
-    Invoice) deducts them as usual, which ends the reservation."""
-    pieces = live_pieces().filter(
-        receiving_status='RECEIVED', sales_order__document_type__iexact='ORDER',
-        sales_order__is_deleted=False, sales_order__delivered_at__isnull=True,
-    ).exclude(sales_order__status__iexact='CANCELLED').exclude(
-        sales_order__fulfillment_status__istartswith='delivered',
-    ).select_related('item__product', 'item__order__purchase_invoice', 'sales_order')
-    if exclude_order:
-        pieces = pieces.exclude(sales_order_id=exclude_order)
-    groups = {}
-    for p in pieces:
-        if not po_stocked(p.item.order):
-            continue
-        g = groups.setdefault((p.item.product_id, p.sales_order_id),
-                              {'product': p.item.product, 'order': p.sales_order, 'pieces': 0})
-        g['pieces'] += 1
-    return [{
-        'kind': 'LENS', 'product': str(g['product'].pk), 'product_name': g['product'].name, 'pieces': g['pieces'],
-        'units': stock_units(g['product'], g['pieces']), 'sales_order': str(g['order'].pk),
-        'sales_order_number': g['order'].invoice_number,
-        'customer': str(g['order'].customer_id) if g['order'].customer_id else None,
-        'customer_name': g['order'].customer_name or '',
-    } for g in groups.values()]
+    billed: those units belong to that customer, not the shelf, and no other sale may take them
+    (lens_allocation.StockGuard). Billing the order (Order -> Invoice) deducts them as usual,
+    which ends the reservation."""
+    from .lens_allocation import RESERVED, claim_row, reserved_claims
+    return [claim_row(c, RESERVED) for claims in reserved_claims().values() for oid, c in claims.items()
+            if str(oid) != str(exclude_order or '')]
 
 
 def invoice_draft_lines(po):
@@ -1385,14 +1381,16 @@ class LensPurchaseOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, vie
                                    | Q(customer__phone__icontains=s)
                                    | Q(pk__in=live_pieces().filter(item__order__po_number__icontains=s)
                                        .values('sales_order_id')))
-        orders = list(orders.distinct().select_related('customer').prefetch_related('items__product')
+        orders = list(orders.distinct().select_related('customer', 'restored_from').prefetch_related('items__product')
                       .order_by('-invoice_date', '-created_at')[:300])
         by_order = {}
         for piece in live_pieces().filter(sales_order_id__in=[o.pk for o in orders]).select_related(
                 'item__product', 'item__order__purchase_invoice', 'item__order__supplier'):
             by_order.setdefault(piece.sales_order_id, []).append(piece)
         holds = frame_holds_ahead()
-        rows = [order_queue_row(o, by_order.get(o.pk, []), holds) for o in orders]
+        from .lens_allocation import free_for_orders
+        lens_free = free_for_orders({it.product_id for o in orders for it in o.items.all() if is_lens_line(it)})
+        rows = [order_queue_row(o, by_order.get(o.pk, []), holds, lens_free) for o in orders]
         wanted = {c.strip().upper() for c in (p.get('status') or '').split(',') if c.strip()}
         if wanted:
             rows = [r for r in rows if r['queue_status'] in wanted]
@@ -1400,10 +1398,13 @@ class LensPurchaseOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, vie
 
     @action(detail=False, methods=['get'], url_path='reserved-stock')
     def reserved_stock_view(self, request):
-        """Lenses received for, and frames sitting on, not-yet-billed customer Orders (`kind` LENS /
-        FRAME). ?exclude_order= leaves out the order being billed (its own stock isn't held from it)."""
+        """Lenses held for, and frames sitting on, not-yet-billed customer Orders (`kind` LENS /
+        FRAME). A LENS row's `basis` is RESERVED (received for that order: nobody else may take it)
+        or SHELF (an order for a lens the shelf already had). ?exclude_order= leaves out the order being billed (its own stock isn't held from it)."""
         exclude = request.query_params.get('exclude_order') or None
-        return Response(reserved_stock(exclude_order=exclude) + reserved_frames(exclude_order=exclude))
+        from .lens_allocation import shelf_rows
+        return Response(reserved_stock(exclude_order=exclude) + shelf_rows(exclude_order=exclude)
+                        + reserved_frames(exclude_order=exclude))
 
     @action(detail=False, methods=['get'], url_path='order-draft')
     def order_draft(self, request):

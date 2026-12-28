@@ -31,7 +31,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from tests.stack import STAGE, Stack
+from tests.stack import STAGE, STAGE_VERSION, Stack
 from tests.test_licence_activation_e2e import _http
 
 WIN = Path(__file__).resolve().parents[1]
@@ -67,7 +67,7 @@ def _install(stack, ports, company, admin, password, tmp):
     env['GTRADE_CLIENT_DIR'] = str(tmp / f'client-{ports["https_port"]}')
     proc = subprocess.run([str(stack.python), '-m', 'gtrade_ctl', '--install-root', str(STAGE),
                            '--data-root', str(stack.data_root), 'install', '--mode', 'standalone',
-                           '--version', '1.0.0', '--https-port', str(ports['https_port']),
+                           '--version', STAGE_VERSION, '--https-port', str(ports['https_port']),
                            '--app-port', str(ports['app_port']), '--db-port', str(ports['db_port']),
                            '--answers', str(answers), '--no-services', '--no-firewall', '--no-acl'],
                           env=env, capture_output=True, text=True, timeout=2400, encoding='utf-8', errors='replace')
@@ -98,8 +98,8 @@ class LocalVendorLicensingE2E(unittest.TestCase):
         cls.ev = {'started': time.strftime('%Y-%m-%dT%H:%M:%S'), 'steps': {}}
         cls.vendor = cls.customer = None
         try:
-            cls.app = cls.tmp / 'app' / '1.0.0'
-            shutil.copytree(STAGE / 'app' / '1.0.0', cls.app)
+            cls.app = cls.tmp / 'app' / STAGE_VERSION
+            shutil.copytree(STAGE / 'app' / STAGE_VERSION, cls.app)
             if not (cls.app / 'RELEASE').is_file():
                 raise RuntimeError('the staged app must be a release build')
             cls.customer = CustomerStack(cls.tmp / 'customer-data', **CUSTOMER_PORTS)

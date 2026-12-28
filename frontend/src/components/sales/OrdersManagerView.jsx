@@ -40,6 +40,8 @@ import UpdateDocumentDialog from './UpdateDocumentDialog';
 import axios from 'axios';
 import LensOrdersQueue from './LensOrdersQueue';
 import { LENS_QUEUE_API } from '../../utils/lensOrderQueue';
+import { customerOrderStage, isReversedInvoice } from '../../utils/customerOrderStage';
+import ConvertInvoiceToOrder from './ConvertInvoiceToOrder';
 import { savedOrderIndicator } from '../../utils/spectacleOrder';
 import { printSavedOrder } from '../../utils/printOrderRx';
 import OrderPrintActions from './OrderPrintActions';
@@ -112,6 +114,8 @@ export default function OrdersManagerView({
   onPrintInvoice,
   onConvertDocument,
   onUpdateDocument,
+  // Payment History (Update dialog) corrected / added a payment: (row, history) => void.
+  onPaymentsChanged,
   onBulkUpdate,
   onFetchDocument,
   // Opens the document in Sales > New Sale with every field (customer, items, payment) editable.
@@ -126,7 +130,9 @@ export default function OrdersManagerView({
   // Confirm / Update Order Status from a row's Order / Rx menu: (updatedApiInvoice) => void.
   onOrderStatusChanged,
   // Delete Management: [{ id, removed, new_status, serverChanged }] after a delete / void.
-  onDocumentsDeleted
+  onDocumentsDeleted,
+  // Convert Invoice to Order (Update dialog) done: (invoiceRow, { order, reversal }) => void.
+  onConvertedToOrder
 }) {
   const [docView, setDocView] = useState('ORDER'); // 'ORDER' | 'INVOICE' | 'QUOTATION'
   // Inside Orders: 'FRAME' = the spectacle / lab job list, 'LENS' = the lens special-order queue.
@@ -744,8 +750,22 @@ export default function OrdersManagerView({
                       </TableCell>
                       <TableCell sx={{ fontWeight: 800, color: 'primary.main' }}>
                         {ord.invoiceNumber || ord.id}
-                        {ord.docStatus === 'CANCELLED' && (
-                          <Chip size="small" color="error" variant="outlined" label="Cancelled" sx={{ ml: 1, fontWeight: 700 }} />
+                        {(() => {
+                          const stage = customerOrderStage(ord, queueById[String(ord.id)]);
+                          return stage && (
+                            <Chip size="small" color={stage.color} variant="outlined" label={stage.label} data-order-stage={stage.code}
+                              title={ord.reversal?.reason || ''} sx={{ ml: 1, fontWeight: 700 }} />
+                          );
+                        })()}
+                        {ord.reversal && (
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            Invoice Reversed → order {ord.reversal.restored_order_number}
+                          </Typography>
+                        )}
+                        {ord.restoredFrom && (
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            Restored from invoice {ord.restoredFrom.invoice_number}
+                          </Typography>
                         )}
                       </TableCell>
                       <TableCell sx={{ fontSize: '0.85rem' }}>{ord.date}</TableCell>
@@ -878,7 +898,7 @@ export default function OrdersManagerView({
                             </Tooltip>
                           )}
 
-                          {onEditInNewSale && (
+                          {onEditInNewSale && !isReversedInvoice(ord) && (
                             <Tooltip title={`Edit this ${cfg.label.replace(/s$/, '')} in New Sale`}>
                               <IconButton size="small" color="secondary" onClick={() => onEditInNewSale(ord)}>
                                 <EditIcon fontSize="small" />
@@ -918,9 +938,12 @@ export default function OrdersManagerView({
                             </Tooltip>
                           ) : (
                             <Tooltip title={docView === 'QUOTATION' ? 'Print Quotation' : 'Print Invoice'}>
-                              <IconButton size="small" color="inherit" onClick={() => {
+                              <IconButton size="small" color="inherit" data-print-invoice={ord.id} aria-label={docView === 'QUOTATION' ? 'Print Quotation' : 'Print Invoice'} onClick={() => {
+                                // The print dialog (preview, Show Prescription ON/OFF on a Tax
+                                // Invoice, Print / Save PDF) — the print starts from there, so a
+                                // choice made in it applies. Without a dialog, print straight away.
                                 if (onPrintInvoice) onPrintInvoice(ord);
-                                printSalesInvoiceReceipt(ord, undefined, billDocType);
+                                else printSalesInvoiceReceipt(ord, undefined, billDocType);
                               }}>
                                 <PrintIcon fontSize="small" />
                               </IconButton>
@@ -1134,11 +1157,12 @@ export default function OrdersManagerView({
               </Box>
             )}
 
-            {docView !== 'QUOTATION' && renderPaymentBlock(selectedOrder, onOpenRecordPayment)}
+            {isReversedInvoice(selectedOrder) && <ConvertInvoiceToOrder invoiceId={selectedOrder.id} />}
+            {docView !== 'QUOTATION' && !isReversedInvoice(selectedOrder) && renderPaymentBlock(selectedOrder, onOpenRecordPayment)}
           </DialogContent>
 
           <DialogActions sx={{ p: 2.5 }}>
-            {onEditInNewSale && (
+            {onEditInNewSale && !isReversedInvoice(selectedOrder) && (
               <Button
                 variant="outlined" color="secondary" startIcon={<EditIcon />}
                 onClick={() => { setDetailModalOpen(false); onEditInNewSale(selectedOrder); }}
@@ -1174,6 +1198,11 @@ export default function OrdersManagerView({
           docView={docTypeOf(editTarget)}
           doc={editTarget}
           fullDoc={editFullDoc}
+          onPaymentsChanged={(history) => onPaymentsChanged?.(editTarget, history)}
+          onConvertedToOrder={(result) => {
+            onConvertedToOrder?.(editTarget, result);
+            setEditOpen(false); setEditTarget(null); setEditFullDoc(null);
+          }}
           onClose={() => { setEditOpen(false); setEditTarget(null); setEditFullDoc(null); }}
           onSave={(patch) => {
             onUpdateDocument?.(editTarget, patch);

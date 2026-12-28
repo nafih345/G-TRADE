@@ -41,7 +41,7 @@ export const NEW_SALE_SHORTCUTS = [
   { id: 'searchKeys', keys: ['↑', '↓', 'Enter'], group: 'Items', global: false, label: 'In the search box: walk the matches and add the highlighted one (Enter with nothing highlighted highlights the first)' },
   // Payment & completion
   { id: 'coupon', keys: ['Ctrl+U'], group: 'Payment', label: 'Go to Coupon Code' },
-  { id: 'advance', keys: ['Alt+A'], group: 'Payment', label: 'Go to Advance Paid' },
+  { id: 'advance', keys: ['Alt+A'], group: 'Payment', label: 'Go to Total Paid (advance)' },
   { id: 'payment', keys: ['Ctrl+M'], group: 'Payment', label: 'Go to the pay-mode table (Cash)' },
   { id: 'preview', keys: ['Ctrl+P'], group: 'Payment', label: 'Show Bill' },
   { id: 'complete', keys: ['F10', 'Ctrl+Enter'], group: 'Payment', label: 'Complete the Invoice / Order / Quotation' },

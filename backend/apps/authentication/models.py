@@ -62,6 +62,11 @@ class User(AbstractUser):
     # it (module_access.USER_FEATURE_FLAGS). Platform admins always may.
     can_use_wholesale_order_status = models.BooleanField(default=True, db_default=True)
 
+    # Client Management operations an owner gave THIS user (apps/common/client_access.py). Windows Local
+    # edition, users of the installation's own company only. NULL / [] = no access, the default;
+    # owners need no entry.
+    client_management = models.JSONField(null=True, blank=True, default=None)
+
     objects = UserManager()
 
     def __str__(self):

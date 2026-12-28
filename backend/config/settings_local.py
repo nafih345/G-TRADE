@@ -38,7 +38,7 @@ if _windows_dir.is_dir() and str(_windows_dir) not in sys.path:
     sys.path.append(str(_windows_dir))
 GTRADE_MODE = os.environ.get('GTRADE_MODE', 'standalone')
 GTRADE_INSTALL_ID = os.environ.get('GTRADE_INSTALL_ID', '')
-GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.5')
+GTRADE_VERSION = os.environ.get('GTRADE_VERSION', '1.0.6')
 # Oldest desktop client this server accepts (Electron compares on connect).
 GTRADE_MIN_CLIENT_VERSION = os.environ.get('GTRADE_MIN_CLIENT_VERSION', '1.0.0')
 

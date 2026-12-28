@@ -59,7 +59,7 @@ def _refuse_shortfalls(shortfalls):
 
 
 @transaction.atomic
-def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=False, append=False):
+def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=False, append=False, guard=None):
     """Apply `delta` (may be negative) to BranchStock for (product, branch).
 
     ledger: optional dict of StockLedger kwargs (transaction_type, reference_id, notes,
@@ -71,6 +71,10 @@ def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=Fa
     zero while negative stock is switched off. Callers set it for real outflows (sales, stock
     adjustments) — not for the reverse-then-reapply steps of an edit, whose intermediate dip
     below zero is not a real shortfall.
+
+    guard: optional callable({product: (on_hand, units out)}, branch), run while the stock row is
+    locked, that raises to refuse the movement (purchasing.lens_allocation.StockGuard: lenses
+    reserved for another customer's order).
     """
     from apps.company.models import BranchStock
     from apps.inventory.models import StockLedger
@@ -88,6 +92,10 @@ def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=Fa
         # BranchStock to move, so keep the scalar Product.stock correct directly.
         # Without this the whole call used to no-op and a sale/purchase never changed
         # inventory at all.
+        if guard is not None and delta < 0:
+            type(product).all_objects.select_for_update().filter(pk=product.pk).values_list('pk').first()
+            _refresh_stock(product)
+            guard({product: (int(product.stock or 0), -delta)}, None)
         if enforce_stock and delta < 0 and (product.stock or 0) + delta < 0 and negative_stock_blocked():
             _refuse_shortfalls([(product, int(product.stock or 0), -delta)])
         _apply_scalar_stock(product, delta)
@@ -117,6 +125,8 @@ def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=Fa
     if only_row and (row.quantity or 0) != int(product.stock or 0):
         row.quantity = int(product.stock or 0)
 
+    if guard is not None and delta < 0:
+        guard({product: (row.quantity or 0, -delta)}, branch)
     if enforce_stock and delta < 0 and (row.quantity or 0) + delta < 0 and negative_stock_blocked():
         _refuse_shortfalls([(product, row.quantity or 0, -delta)])
     row.quantity = (row.quantity or 0) + delta
@@ -129,7 +139,7 @@ def adjust_branch_stock(product, branch, delta, *, ledger=None, enforce_stock=Fa
 
 
 @transaction.atomic
-def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False, append=False):
+def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False, append=False, guard=None):
     """Batched adjust_branch_stock for one document touching many products.
 
     deltas: {Product instance: delta}. Same rules as adjust_branch_stock — revive soft-deleted
@@ -153,7 +163,7 @@ def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False
     if branch is None:
         for product, delta in deltas.items():
             adjust_branch_stock(product, None, delta, ledger=dict(ledger) if ledger else None,
-                                enforce_stock=enforce_stock, append=append)
+                                enforce_stock=enforce_stock, append=append, guard=guard)
         return
 
     products = {p.pk: p for p in deltas}
@@ -178,10 +188,14 @@ def adjust_branch_stock_many(deltas, branch, *, ledger=None, enforce_stock=False
     check = enforce_stock and any(d < 0 for d in deltas.values()) and negative_stock_blocked()
     shortfalls = []
     for row in rows:
+        if row.product_id not in with_other_rows and (row.quantity or 0) != int(products[row.product_id].stock or 0):
+            row.quantity = int(products[row.product_id].stock or 0)
+    if guard is not None:
+        guard({products[r.product_id]: (r.quantity or 0, -deltas[products[r.product_id]])
+               for r in rows if deltas[products[r.product_id]] < 0}, branch)
+    for row in rows:
         product = products[row.product_id]
         row.is_deleted = False
-        if row.product_id not in with_other_rows and (row.quantity or 0) != int(product.stock or 0):
-            row.quantity = int(product.stock or 0)
         if check and deltas[product] < 0 and (row.quantity or 0) + deltas[product] < 0:
             shortfalls.append((product, row.quantity or 0, -deltas[product]))
         row.quantity = (row.quantity or 0) + deltas[product]

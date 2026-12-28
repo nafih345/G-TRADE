@@ -4,7 +4,7 @@ from .views import (CustomTokenObtainPairView, SessionTokenRefreshView, TwoFacto
 from apps.common.invitations import InvitationAcceptView, InvitationCheckView
 from . import edit_permissions as ep
 from .company_views import CompaniesView, SwitchCompanyView
-from .user_admin import StaffUserDetailView, StaffUserPasswordView, StaffUsersView
+from .user_admin import StaffUserDetailView, StaffUserPasswordView, StaffUserSessionsView, StaffUsersView
 
 urlpatterns = [
     path('login/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
@@ -23,6 +23,7 @@ urlpatterns = [
     path('users/', StaffUsersView.as_view(), name='staff_users'),
     path('users/<uuid:user_id>/', StaffUserDetailView.as_view(), name='staff_user_detail'),
     path('users/<uuid:user_id>/reset-password/', StaffUserPasswordView.as_view(), name='staff_user_password'),
+    path('users/<uuid:user_id>/sessions/', StaffUserSessionsView.as_view(), name='staff_user_sessions'),
     # Direct Edit switches + admin-approved edit requests (apps/authentication/edit_permissions.py)
     path('edit-permissions/', ep.EditPermissionsView.as_view(), name='edit_permissions'),
     path('edit-permissions/<uuid:user_id>/', ep.EditPermissionsDetailView.as_view(), name='edit_permissions_detail'),

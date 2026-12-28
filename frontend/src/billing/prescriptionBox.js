@@ -41,6 +41,77 @@ export function wantsPrescriptionBox(documentType, doc = {}) {
   return salesDocKind(doc) !== 'QUOTATION';
 }
 
+// ── Print-only "Show Prescription" switch ────────────────────────────────────────────────────
+// The invoice print dialog (PrintInvoiceModal) can leave the box off one print. It is a flag on
+// the copy of the document handed to the print engine (like `__title`); it never touches the
+// saved bill, the customer's Rx or any total. toBillModel reads it and sets model.prescription to
+// null, which both engines already treat as "no box" (no heading, no reserved height).
+export const HIDE_PRESCRIPTION_FLAG = '__hidePrescription';
+
+/** The document as the print engine should see it for the chosen Show Prescription state. */
+export function withPrescriptionVisibility(doc, show) {
+  if (!doc) return doc;
+  if (show) {
+    if (!doc[HIDE_PRESCRIPTION_FLAG]) return doc;
+    const { [HIDE_PRESCRIPTION_FLAG]: _drop, ...rest } = doc;
+    return rest;
+  }
+  return { ...doc, [HIDE_PRESCRIPTION_FLAG]: true };
+}
+
+const SUNGLASS_RE = /sun\s*-?\s*glass|\bshades?\b|\bgoggles?\b/i;
+
+/** True for a product line that is sunglasses (category / group / product name says so). */
+export function isSunglassLine(row = {}) {
+  return [row.category, row.category_name, row.categoryName, row.group, row.product_group,
+    row.productGroup, row.type, row.product_type, row.display_name, row.name, row.item,
+    row.product_name, row.productName]
+    .some((v) => typeof v === 'string' && SUNGLASS_RE.test(v));
+}
+
+const isServiceRow = (row = {}) => {
+  const t = String(row.itemType || row.item_type || '').toUpperCase();
+  return t === 'SERVICE' || t === 'EYE_TEST_FEE' || String(row.category || '').toUpperCase() === 'SERVICE';
+};
+const isLensRow = (row = {}) => {
+  if (row.lens || row.lens_details?.rx || row.lensDetails) return true;
+  const unit = String(row.sellingUnit || row.selling_unit || '').toUpperCase();
+  if (unit === 'PAIR' || unit === 'PIECE') return true;
+  const t = String(row.itemType || row.item_type || '').toUpperCase();
+  return t === 'LENS' || /\blens(es)?\b|ophthalmic/i.test(String(row.category || row.category_name || ''));
+};
+
+const FRAME_RE = /\b(spectacle\s*|optical\s*)?frames?\b/i;
+
+/** True for a spectacle-frame product line — by its CATEGORY (never the product name, which may
+ *  say "frame" for anything). */
+export function isFrameLine(row = {}) {
+  return [row.category, row.category_name, row.categoryName, row.group, row.product_group,
+    row.productGroup, row.type, row.product_type]
+    .some((v) => typeof v === 'string' && FRAME_RE.test(v) && !/\blens/i.test(v));
+}
+
+/**
+ * The Show Prescription default for one Tax Invoice print:
+ * - OFF when every product line is sunglasses or a frame (services / fees ignored) and no line
+ *   is a lens or carries a per-line power — the prescription isn't part of what was sold;
+ * - ON when any line is a lens or has a power (prescription-lens sale, or a mixed frame + lens
+ *   sale), and whenever a line can't be identified (accessories, custom lines): the existing
+ *   behaviour. The user can always switch it before printing.
+ */
+export function defaultShowPrescription(doc = {}) {
+  const items = (Array.isArray(doc.items) ? doc.items : []).filter((r) => r && !isServiceRow(r));
+  if (!items.length) return true;
+  const hasPower = (r) => [r.power, r.powerText, r.rxPower].some((v) => typeof v === 'string' && clean(v));
+  if (items.some((r) => isLensRow(r) || hasPower(r))) return true;
+  return !items.every((r) => isSunglassLine(r) || isFrameLine(r));
+}
+
+/** The switch is offered on the (Complete) Tax Invoice only — never on an Order / Quotation print. */
+export function offersPrescriptionToggle(documentType, doc = {}) {
+  return !!doc && salesDocKind(doc) === 'INVOICE' && wantsPrescriptionBox(documentType, doc);
+}
+
 export function emptyPrescription() {
   return {
     re: { ...emptyEye(), prism: '', base: '' }, le: { ...emptyEye(), prism: '', base: '' },

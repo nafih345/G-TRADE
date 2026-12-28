@@ -11,6 +11,7 @@ import NotificationHost from './components/NotificationHost';
 import DesktopStatus from './components/DesktopStatus';
 import LicenseBanner from './components/LicenseBanner';
 import { IS_LOCAL_EDITION } from './utils/edition';
+import { canOpenClientManagement } from './utils/clientAccess';
 import EditPermissionHost from './components/EditPermissionHost';
 import DeleteManagerHost from './components/DeleteManagerHost';
 import ReauthDialogHost from './components/security/ReauthDialogHost';
@@ -432,7 +433,7 @@ function MainLayout() {
                 <Route path="/admin/delete-management" element={<Administration />} />
                 <Route
                   path="/superadmin/tenants"
-                  element={user.is_platform_admin ? <TenantManagement /> : <Navigate to="/" replace />}
+                  element={canOpenClientManagement(user) ? <TenantManagement /> : <Navigate to="/" replace />}
                 />
                 <Route
                   path="/software-updates"

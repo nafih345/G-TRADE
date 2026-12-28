@@ -38,15 +38,16 @@ export function isLensLine(row) {
 
 /**
  * Units of `productId` held by OTHER open orders, from GET reserved-stock rows
- * ({product, units, sales_order, customer}). The order being edited / billed and the same
- * patient's own orders don't count against this sale.
+ * ({kind, product, units, sales_order, customer}). The order being edited / billed doesn't count, nor
+ * does a frame on the same patient's own order. A lens does: it was bought for that order, and is
+ * billed from it, not on a second bill.
  */
 export function heldForOthers(reserved, productId, { orderId = '', customerId = '' } = {}) {
   if (!productId || !Array.isArray(reserved)) return 0;
   return reserved
     .filter((r) => String(r.product) === String(productId)
       && String(r.sales_order) !== String(orderId || '')
-      && !(customerId && String(r.customer || '') === String(customerId)))
+      && !(r.kind !== 'LENS' && customerId && String(r.customer || '') === String(customerId)))
     .reduce((a, r) => a + (num(r.units) || 0), 0);
 }
 

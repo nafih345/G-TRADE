@@ -17,7 +17,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from tests.stack import STAGE, Stack
+from tests.stack import STAGE, STAGE_VERSION, Stack
 
 from gtrade_ctl import backup, install_config, nginx, update
 from gtrade_ctl.paths import layout
@@ -76,7 +76,7 @@ class StackController(update.Controller):
         self.s.start_web()
 
 
-@unittest.skipUnless(os.environ.get('GTRADE_E2E') == '1' and (STAGE / 'app' / '1.0.0').exists(), 'GTRADE_E2E=1 + staged build')
+@unittest.skipUnless(os.environ.get('GTRADE_E2E') == '1' and (STAGE / 'app' / STAGE_VERSION).exists(), 'GTRADE_E2E=1 + staged build')
 class BackupUpdateE2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -94,8 +94,12 @@ class BackupUpdateE2E(unittest.TestCase):
         (cls.install_root / 'app').mkdir(parents=True)
         subprocess.run(['cmd', '/c', 'mklink', '/J', str(cls.install_root / 'runtime'), str(STAGE / 'runtime')],
                        check=True, capture_output=True)
-        shutil.copytree(STAGE / 'app' / '1.0.0', cls.install_root / 'app' / '1.0.0')
-        cls.stack = Stack(cls.tmp / 'data', install_root=cls.install_root, https_port=18463, app_port=18021, db_port=15564)
+        # The real staged application, installed under the label 1.0.0 so the probe releases 1.0.1-1.0.4
+        # built from it below are upgrades (the stage itself is 1.0.5 from 1.0.1 on).
+        shutil.copytree(STAGE / 'app' / STAGE_VERSION, cls.install_root / 'app' / '1.0.0')
+        (cls.install_root / 'app' / '1.0.0' / 'VERSION').write_text('1.0.0')
+        cls.stack = Stack(cls.tmp / 'data', install_root=cls.install_root, version='1.0.0',
+                          https_port=18463, app_port=18021, db_port=15564)
         cls.lay = layout(cls.install_root, cls.stack.data_root)
         os.environ['GTRADE_CLIENT_DIR'] = str(cls.tmp / 'client')
         os.environ['GTRADE_SKIP_ACL'] = '1'
@@ -388,13 +392,18 @@ class BackupUpdateE2E(unittest.TestCase):
         self.evidence['retention'] = {'fake_scheduled': 40, 'deleted': len(deleted), 'kept_scheduled': len(left)}
 
     def test_09_scheduler_due_logic(self):
-        from gtrade_server import _db_backup_due
+        # The old in-server scheduler (_db_backup_due) was replaced in b55974f8 by gtrade_ctl.daily_backup;
+        # the same four cases against its pure decide() (this test never ran from 1.0.1 to 2026-12-23,
+        # because the E2E class looked for app/1.0.0 in the stage).
+        from gtrade_ctl import daily_backup as d
         tz = dt.datetime.now().astimezone().tzinfo
-        at = lambda h, m=0, d=12: dt.datetime(2026, 11, d, h, m, tzinfo=tz)  # noqa: E731
-        self.assertFalse(_db_backup_due(at(20), at(21, 31, 11).isoformat(), '21:30'))
-        self.assertTrue(_db_backup_due(at(21, 31), at(21, 31, 11).isoformat(), '21:30'))
-        self.assertTrue(_db_backup_due(at(9), at(10, 0, 10).isoformat(), '21:30'))  # catch-up after downtime
-        self.assertTrue(_db_backup_due(at(9), None, '21:30'))
+        at = lambda h, m=0, day=12: dt.datetime(2026, 11, day, h, m, tzinfo=tz)  # noqa: E731
+        cfg = dict(d.DEFAULTS, time='21:30', enabled_at=at(8, 0, 1).isoformat())
+        due = lambda now, done: d.decide(cfg, {'slot_done': done}, now, today_file_exists=False)[0]  # noqa: E731
+        self.assertIsNone(due(at(20), '2026-11-11'))                       # before today's slot, yesterday's done
+        self.assertEqual(due(at(21, 31), '2026-11-11'), 'scheduled')       # slot passed today, not done
+        self.assertEqual(due(at(9), '2026-11-10'), 'missed')               # catch-up after downtime
+        self.assertEqual(due(at(23), None), 'missed')                      # never done, well after the slot
 
     def test_99_uninstall_keeps_data_unless_confirmed(self):
         self.stack.stop_web()

@@ -182,6 +182,10 @@ const apiInvoiceToRow = (inv) => {
     // and the automatic moves on the server.
     orderStatus: inv.order_status || '',
     orderStatusLabel: inv.order_status_label || '',
+    // Convert Invoice to Order: on the invoice, what it became; on the order, what it came from.
+    reversal: inv.reversal || null,
+    restoredFrom: inv.restored_from || null,
+    sourceOrderNumber: inv.source_order_number || '',
     deliveredAt: inv.delivered_at || null,
     fulfillmentNotes: inv.fulfillment_notes || '',
     paymentMethod: inv.payment_method || 'Cash',
@@ -1048,6 +1052,16 @@ export default function SalesInvoice() {
     }
   };
 
+  // An invoice became an order again: keep the invoice row (now locked) and add the order, then
+  // refetch — stock, receipts and accounts changed on the server.
+  const handleConvertedToOrder = (invoice, { order, reversal }) => {
+    const restored = apiInvoiceToRow(order);
+    const patch = { docStatus: 'CANCELLED', paidAmount: 0, reversal };
+    setOrders(prev => [restored, ...prev.filter(o => o.id !== restored.id)
+      .map(o => (o.id === invoice.id ? normalizeSalesRow({ ...o, ...patch }) : o))]);
+    patchLocalStorageRow(invoice, patch);
+  };
+
   // Delete Management results for Orders / Invoices / Quotations rows: removed rows leave the
   // list AND every local cache bucket (or the next refetch would merge the offline copy back in);
   // voided rows stay, marked Cancelled. Stock / receipts changed on the server, so refetch.
@@ -1064,6 +1078,29 @@ export default function SalesInvoice() {
       } catch (e) { /* ignore malformed bucket */ }
     });
     if (changes.some(c => c.serverChanged !== false)) window.dispatchEvent(new Event('optical_stock_updated'));
+  };
+
+  // Update dialog → Payment History corrected or added receipts (already saved on the server):
+  // show the bill's new Total Paid / pay modes and the receipts' new methods without a reload.
+  const applyPaymentHistory = (order, history) => {
+    if (!order || !history?.summary) return;
+    const live = (history.payments || []).filter(p => p.is_live);
+    const label = [...new Set(live.map(p => p.method))].join(' + ');
+    const patch = { paidAmount: parseFloat(history.summary.total_paid) || 0, ...(label ? { paymentMethod: label } : {}) };
+    setOrders(prev => prev.map(o => (rowMatches(o, order) ? normalizeSalesRow(mergePatchOntoRow(o, patch)) : o)));
+    patchLocalStorageRow(order, patch);
+    const byId = new Map(live.map(p => [p.id, p]));
+    setPayments(prev => {
+      const known = new Set(prev.map(p => p.id));
+      const updated = prev.map(p => (byId.has(p.id)
+        ? { ...p, method: byId.get(p.id).method, amount: parseFloat(byId.get(p.id).amount) || 0, date: byId.get(p.id).payment_date }
+        : p));
+      const added = live.filter(p => !known.has(p.id)).map(p => ({
+        id: p.id, customer: history.invoice?.customer_name || 'Walk-in Patient', date: p.payment_date,
+        amount: parseFloat(p.amount) || 0, method: p.method, status: p.status, receiptNo: p.receipt_no,
+      }));
+      return [...added, ...updated];
+    });
   };
 
   const bulkUpdateDocuments = async (ids, patch) => {
@@ -1257,8 +1294,10 @@ export default function SalesInvoice() {
               ? { ...o, orderStatus: inv.order_status || '', orderStatusLabel: inv.order_status_label || '' } : o)));
           }}
           onUpdateDocument={applyDocumentUpdate}
+          onPaymentsChanged={applyPaymentHistory}
           onBulkUpdate={bulkUpdateDocuments}
           onDocumentsDeleted={handleDocumentsDeleted}
+          onConvertedToOrder={handleConvertedToOrder}
           onConvertDocument={async (order, targetType) => {
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(order.id);
             const nextStatus = targetType === 'ORDER'

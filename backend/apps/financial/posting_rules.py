@@ -131,6 +131,20 @@ def build_sales_invoice(inv, previous=None):
     }
 
 
+def _previous_payment_method(previous):
+    """The pay mode the receipt's journal being replaced was booked under ('' if unknown)."""
+    if previous is None:
+        return ''
+    meta = getattr(previous, 'metadata', None) or {}
+    if meta.get('method'):
+        return str(meta['method'])
+    for ln in previous.lines.all():   # journals booked before metadata carried the method
+        memo = ln.memo or ''
+        if ln.debit > 0 and memo and not memo.startswith(('Settles', 'Advance', 'Refund')):
+            return memo
+    return ''
+
+
 def build_sales_payment(pay, previous=None):
     status = (pay.status or '').upper()
     amount = money(pay.amount)
@@ -158,10 +172,16 @@ def build_sales_payment(pay, previous=None):
         lines = [_line(counter_role, debit=amount, memo=f"Refund — {counter_memo}"),
                  _line(credit=amount, memo=pay.method or 'Cash', **money_side)]
         narration = f"Refund {pay.receipt_no or ''} to {who}"
+    # Re-posted under another pay mode (Payment History correction): say so in the narration, so
+    # the Customer Ledger / Cash Book / Bank Book show why the receipt moved accounts.
+    old_method = _previous_payment_method(previous)
+    if old_method and old_method != (pay.method or 'Cash'):
+        narration += f" — Payment Method Corrected: {old_method} → {pay.method or 'Cash'}"
     return {
         'date': _date(pay.payment_date), 'branch': pay.branch, 'voucher_type_code': 'RV' if is_receipt else 'PV',
         'source_number': pay.receipt_no or '', 'reference_type': 'PAYMENT_RECEIPT',
         'narration': ' '.join(narration.split()), 'lines': lines,
+        'metadata': {'method': pay.method or 'Cash'},
     }
 
 

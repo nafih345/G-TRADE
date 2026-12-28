@@ -182,6 +182,11 @@ export default function LensOrdersQueue({ onCreateLensPurchase, onReceiveLensPO,
                       <TableCell>
                         <Typography variant="body2" fontWeight={900}>{row.invoice_number}</Typography>
                         <Typography variant="caption" color="text.secondary" display="block">{fmtDate(row.invoice_date)}</Typography>
+                        {row.restored_from_invoice && (
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            Restored from invoice {row.restored_from_invoice}
+                          </Typography>
+                        )}
                         {row.billed && <Chip size="small" label="Invoiced" color="success" variant="outlined" sx={{ mt: 0.5, height: 20, fontWeight: 800 }} />}
                       </TableCell>
                       <TableCell>

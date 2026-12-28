@@ -80,7 +80,10 @@ test('real prints shrink overflowing text instead of clipping it; the designer s
 
 test('Save PDF follows the paper chosen in the print preview', () => {
   const modal = fs.readFileSync(path.join(SRC, 'components/sales/PrintInvoiceModal.jsx'), 'utf8');
-  assert.equal((modal.match(/downloadPdfInvoice\(invoice, documentType, paperSize\)/g) || []).length, 2);
+  // printDoc = the invoice as the print engine should see it (Show Prescription ON/OFF applied).
+  assert.equal((modal.match(/downloadPdfInvoice\(printDoc, documentType, paperSize\)/g) || []).length, 2);
+  assert.match(modal, /printSalesInvoiceReceipt\(printDoc, paperSize, documentType\)/);
+  assert.match(modal, /<BillPreview doc=\{printDoc\}/);
   assert.match(fs.readFileSync(path.join(SRC, 'utils/printInvoice.js'), 'utf8'), /paperOverride: paperSize/);
 });
 

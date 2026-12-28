@@ -25,8 +25,8 @@ def ssl_context(ca_file: Path | None = None, ca_pem: str | None = None) -> ssl.S
     return ctx
 
 
-def get_json(url: str, ctx: ssl.SSLContext | None = None, timeout=10) -> tuple[int, dict]:
-    req = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': 'gtrade-ctl'})
+def get_json(url: str, ctx: ssl.SSLContext | None = None, timeout=10, headers=None) -> tuple[int, dict]:
+    req = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': 'gtrade-ctl', **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             return resp.status, json.loads(resp.read().decode('utf-8') or '{}')

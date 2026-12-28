@@ -17,7 +17,8 @@
     …/data/…, …/backups/…, …/backup-schedule/           client data inspection and per-client
                                                         backups (superadmin_data_views)
 
-Platform owner only (IsPlatformAdmin); every write also needs a recent password confirmation
+Platform owner; on the Windows Local edition also the installation owner and users they delegated
+single operations to (client_access.ClientManagementPermission, client_operations below). Every write also needs a recent password confirmation
 when the security policy asks for one (security.policy.SENSITIVE_WRITES). Tenant itself is not
 tenant-owned; per-tenant rows (branches, settings, branch access) are read and written under
 tenancy.use_tenant(<that tenant>) so the ORM stamps and checks them as that client's.
@@ -26,6 +27,8 @@ A deactivation dated in the future is "scheduled": the tenant keeps working unti
 (Tenant.active_q / is_effectively_active), and the first list / detail call on or after it
 flips is_active and ends the client's sessions (_apply_due_deactivations).
 """
+import datetime
+
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -37,7 +40,8 @@ from rest_framework.response import Response
 
 from apps.common import edition, module_access, tenancy
 from apps.common.models import Tenant
-from apps.common.permissions import IsPlatformAdmin
+from apps.common import client_access
+from apps.common.client_access import CLIENTS, DATA, PLATFORM_ONLY, USERS, VIEW, ClientManagementPermission
 from apps.common.superadmin_data_views import TenantDataBackupMixin
 from apps.common.superadmin_serializers import (
     DEACTIVATION_CATEGORIES, ClientBranchSerializer, ClientUserCreateSerializer, ClientUserUpdateSerializer,
@@ -257,21 +261,37 @@ def _save_branch_access(tenant, username, data):
 
 
 class TenantAdminViewSet(TenantDataBackupMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
-    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
+    permission_classes = [permissions.IsAuthenticated, ClientManagementPermission]
+    client_operations = {
+        'list': VIEW, 'retrieve': VIEW, 'summary': VIEW, 'catalog': VIEW, 'audit': VIEW,
+        'create': CLIENTS, 'partial_update': CLIENTS, 'deactivate': CLIENTS, 'reactivate': CLIENTS,
+        'add_branch': CLIENTS, 'update_branch': CLIENTS,
+        'add_user': USERS, 'update_user': USERS, 'reset_password': USERS, 'invitation': USERS,
+        'data_overview': DATA, 'data_rows': DATA, 'data_record': DATA, 'client_backups': DATA,
+        'client_backup': DATA, 'client_backup_link': DATA, 'client_backup_schedule': DATA,
+        'workspace': PLATFORM_ONLY,  # the session it issues is valid for the platform owner only
+    }
     serializer_class = TenantSerializer
     pagination_class = None  # a handful of clients; the page shows them all
 
     def get_queryset(self):
-        return Tenant.objects.select_related('organization').annotate(
+        qs = Tenant.objects.select_related('organization').annotate(
             user_count=Count('users', distinct=True),
             active_user_count=Count('users', filter=Q(users__is_active=True), distinct=True),
         ).order_by('id')
+        # Delegated users work on clients only, never on the installation's own company.
+        return qs if client_access.is_owner(self.request.user) else qs.exclude(pk=tenancy.DEFAULT_TENANT_ID)
 
     def _context_for(self, tenants):
         ids = [t.pk for t in tenants]
+        subscriptions = _subscriptions(ids)
+        if not client_access.is_owner(self.request.user):
+            # Delegated users see plan, dates and status; the licence / installation ids are the owner's.
+            hidden = ('subscription_id', 'client_code', 'install_id')
+            subscriptions = {pk: s and {k: v for k, v in s.items() if k not in hidden} for pk, s in subscriptions.items()}
         return {**self.get_serializer_context(), 'admins': _admin_usernames(ids),
                 'branch_counts': _branch_counts(ids), 'active_branch_counts': _branch_counts(ids, active=True),
-                'company_names': _company_names(ids), 'subscriptions': _subscriptions(ids),
+                'company_names': _company_names(ids), 'subscriptions': subscriptions,
                 'countries': _inferred_countries(tenants)}
 
     def _row(self, tenant_id):
@@ -296,7 +316,7 @@ class TenantAdminViewSet(TenantDataBackupMixin, mixins.ListModelMixin, mixins.Re
         data['multi_branch_enabled'] = bool(settings_row and settings_row.multi_branch_enabled)
         data['role_permissions'] = tenant.role_permissions
         data['role_levels'] = module_access.all_role_levels(tenant.role_permissions)
-        lic = _tenant_licence(tenant)
+        lic = _tenant_licence(tenant) if client_access.is_owner(self.request.user) else None
         data['licence'] = None if lic is None else {
             'id': str(lic.pk), 'lic_id': lic.lic_id, 'plan': (lic.plan_snapshot or {}).get('name', ''),
             'status': lic.effective_status(), 'expires_on': lic.expires_on, 'lifetime': lic.is_lifetime,
@@ -419,6 +439,16 @@ class TenantAdminViewSet(TenantDataBackupMixin, mixins.ListModelMixin, mixins.Re
 
     def create(self, request, *args, **kwargs):
         data, licence_plan, licence_start, install = request.data, None, None, None
+        if edition.is_local() and any(request.data.get(f) not in (None, '') for f in (
+                'licence_plan_id', *client_access.SUBSCRIPTION_FIELDS)):
+            # A client may be created on any permitted PC; its subscription only on the Main Owner PC.
+            client_access.require_subscription_manager(request)
+        elif client_access.subscription_refusal(request):
+            # Without this the client would get the default Perpetual plan, i.e. a free lifetime
+            # subscription from a PC or user that may not set one.
+            today = timezone.localdate()
+            data = {**{k: request.data[k] for k in request.data}, 'subscription_plan': 'TRIAL', 'subscription_starts_on': today,
+                    'subscription_expires_on': today + datetime.timedelta(days=client_access.STARTER_TRIAL_DAYS - 1)}
         if request.data.get('licence_plan_id') and edition.is_local():
             # Windows Local Super Admin: Hosted Workspaces → New client → step 5 Subscription. The
             # workspace and its subscription (Subscription ID = signed licence record) are created in
@@ -498,6 +528,8 @@ class TenantAdminViewSet(TenantDataBackupMixin, mixins.ListModelMixin, mixins.Re
         serializer = TenantUpdateSerializer(data=request.data, instance=tenant, partial=True)
         serializer.is_valid(raise_exception=True)
         v = dict(serializer.validated_data)
+        if edition.is_local() and any(f in v and _differs(tenant, f, v[f]) for f in client_access.SUBSCRIPTION_FIELDS):
+            client_access.require_subscription_manager(request)
         lic = _tenant_licence(tenant)
         if lic is not None:
             # One source of truth: a licensed client's terms change only through its licence

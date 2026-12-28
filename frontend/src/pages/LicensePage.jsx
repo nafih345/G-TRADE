@@ -121,8 +121,9 @@ export default function LicensePage() {
         {lapsed && (
           <Alert severity={lic.status === 'EXPIRED' ? 'error' : 'warning'} sx={{ mb: 1 }}>
             Your subscription {lic.status === 'EXPIRED' ? 'expired' : 'ends'} on {day(lic.expires_on)}. All your data, transactions and
-            records are kept safe{lic.read_only ? ' and can still be viewed, printed and backed up' : ''}. Ask your vendor for a
-            renewal licence key and paste it below to continue.
+            records are kept safe{lic.read_only ? ' and can still be viewed, printed and backed up' : ''}. {lic.can_manage === false
+              ? 'Ask the subscription owner to renew it on the Main Owner PC; every PC then continues automatically.'
+              : 'Ask your vendor for a renewal licence key and paste it below to continue. It applies to every connected PC.'}
           </Alert>
         )}
         {(lic.warnings || []).map((w) => <Typography key={w} color="warning.main">{w}</Typography>)}
@@ -163,7 +164,7 @@ export default function LicensePage() {
       {/* The vendor installation receives its permanent owner licence automatically (server:
           apps/licensing/owner.py). This card is only the fallback if that could not run yet. Customer
           installations never have the vendor key, so they never see it. */}
-      {owner?.available && !po && (
+      {owner?.available && !po && lic.can_manage !== false && (
         <Card sx={{ mb: 2 }}><CardContent>
           <Typography variant="subtitle1" gutterBottom>Platform owner licence (your own installation)</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
@@ -194,7 +195,7 @@ export default function LicensePage() {
       )}
 
       {lic.can_manage === false ? (
-        <Alert severity="info">The licence is managed by the Local Super Admin or the installation owner&apos;s administrator.</Alert>
+        <Alert severity="info">{lic.manage_blocked?.message || 'Only the subscription owner can manage subscriptions.'}</Alert>
       ) : (
         <Card><CardContent>
           <Typography variant="subtitle1" gutterBottom>Activate a licence</Typography>

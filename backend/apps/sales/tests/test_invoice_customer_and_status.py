@@ -248,7 +248,16 @@ class TotalPaidAndStatusTests(InvoiceTestMixin, APITestCase):
     def test_cancelling_or_changing_a_receipt_moves_total_paid(self):
         inv = self._create(payment_splits={'cash': 100})
         receipt = self._receipt(inv['id'], 400)
-        self.client.patch(f"{self.payments_url}{receipt['id']}/", {'amount': 250}, format='json')
+        # A raw PATCH of the amount would overwrite the receipt without an audit row: refused, and
+        # the amount goes through the audited correction instead.
+        res = self.client.patch(f"{self.payments_url}{receipt['id']}/", {'amount': 250}, format='json')
+        self.assertEqual(res.status_code, 409, res.content)
+        self.assertEqual(res.data['code'], 'use_payment_correction')
+        self.assertEqual(self._get(inv['id'])['paid_amount'], '500.00')
+        from apps.sales.tests.test_payment_corrections import finance_user
+        self.client.force_authenticate(finance_user())
+        res = self.client.post(f"{self.payments_url}{receipt['id']}/correct/", {'amount': 250, 'reason': 'Typo'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(self._get(inv['id'])['paid_amount'], '350.00')
         self.client.patch(f"{self.payments_url}{receipt['id']}/", {'status': 'CANCELLED'}, format='json')
         self.assertEqual(self._get(inv['id'])['paid_amount'], '100.00')

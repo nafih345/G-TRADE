@@ -92,6 +92,20 @@ Setup installs its **own private** PostgreSQL 17 database on port 5544, listenin
 10. In **Administration → Users**, create a user for each person who will work on a workstation.
 11. Do the checks in section 7, then install the workstations (section 6).
 
+### Already installed as Standalone?
+
+You do not need to reinstall. From version 1.0.6 the same installation can be shared with other PCs:
+
+1. On the main PC, set the network to **Private** and make sure everyone has saved their work (the app restarts briefly).
+2. Open **Command Prompt** with **Run as administrator** in the G OPTICALS server folder and run `gtrade-ctl.cmd share-lan`.
+3. Note the addresses and the pairing code it prints, then continue with section 6 on each other PC.
+
+Data, users, licence and Installation ID stay as they are. Run the command again if the main PC gets a new name or address.
+If the server is not healthy afterwards, the previous configuration is put back. If the command reports an antivirus
+replacing the certificate, add the printed addresses to that antivirus program's exceptions.
+
+Subscriptions and licence keys are managed only on this main PC; the other PCs use the same licence.
+
 ## 6. LAN Workstation (every other PC)
 
 A workstation installs only the desktop app. It **never** creates a company, database or administrator, and it holds no business data.

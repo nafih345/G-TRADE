@@ -55,10 +55,13 @@ class InvoiceEditStockTests(APITestCase):
         self.assertEqual(self._stock(self.frame), 10)
         self.assertEqual(self._stock(self.lens), 4)
 
-    def test_invoice_saved_as_order_returns_its_stock(self):
+    def test_invoice_cannot_be_relabelled_as_an_order(self):
+        # Convert Invoice to Order reverses it properly (test_invoice_reversal).
         inv = self._create()
-        self._edit(inv, document_type='ORDER', items=[self._line(self.frame, 2)])
-        self.assertEqual(self._stock(self.frame), 10)
+        res = self.client.patch(f'/api/sales/invoices/{inv}/',
+                                {'document_type': 'ORDER', 'items': [self._line(self.frame, 2)]}, format='json')
+        self.assertEqual((res.status_code, res.data['code']), (409, 'use_convert_to_order'))
+        self.assertEqual(self._stock(self.frame), 8)
 
     def test_order_saved_as_invoice_takes_stock(self):
         order = self._create(doc_type='ORDER')

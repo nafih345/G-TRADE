@@ -5,6 +5,7 @@ import { barcodeMatchesProduct } from '../../utils/barcodeMatch';
 import { notify } from '../../utils/notify';
 import { isRealCustomerName, summarizeLines } from '../../utils/salesDocStatus';
 import { apiErrorMessage } from '../../utils/apiError';
+import { isLensHoldError } from '../../utils/customerOrderStage';
 import { CASH_PAID, CASH_UNPAID } from '../../utils/paymentModes';
 import { offerForBarcode, offerForProduct, offerBadgeText } from '../../utils/pricingRules';
 import useLiveOffers from '../../hooks/useLiveOffers';
@@ -933,7 +934,8 @@ export default function PosBillingView({
                   // Not saved — keep the cart so it can be retried, rather than printing a receipt
                   // for a sale that would only exist in this browser.
                   console.warn('POS sale did not save to the database:', e);
-                  notify(`Sale NOT saved — ${apiErrorMessage(e)}`);
+                  notify(`Sale NOT saved — ${apiErrorMessage(e)}${isLensHoldError(e?.response?.data?.code)
+                    ? ' Make it in Sales → New Sale as a Customer Order.' : ''}`);
                   // Out-of-date product in the cart: reload the list so it can be re-picked.
                   if (e?.response?.data?.code === 'unknown_product') window.dispatchEvent(new Event('optical_stock_updated'));
                   return;
