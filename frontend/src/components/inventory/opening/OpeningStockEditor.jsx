@@ -82,6 +82,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   const [remapOpen, setRemapOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const tokenRef = useRef(null);
+  const autoEdited = useRef(false);
   const gridRef = useRef(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -155,7 +156,11 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   }, [entryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (entryId && startEditing && entry?.id === entryId && entry.status === 'POSTED' && !editing) startEdit();
+    // Once only: the address keeps mode=edit, and the reload after a save must stay a read-only view.
+    if (entryId && startEditing && !autoEdited.current && entry?.id === entryId && entry.status === 'POSTED' && !editing) {
+      autoEdited.current = true;
+      startEdit();
+    }
   }, [entry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

@@ -172,6 +172,8 @@ try {
   await shot('3-editing');
   await page(`$press($t('os-save'));`);
   await editorShows(GOOD, 'Posted');
+  await sleep(1500);
+  check('after saving, the entry stays closed for editing', await page(`return [$chip(), Boolean($t('os-save'))];`), ['Posted', false]);
   check('the question before saving names the right value', /11 units, .*3,400/.test(await page(`return $asked.at(-1) || '';`)));
   const edited = await page(`const e = (await $api('GET', '${LIST}${entries[GOOD]}/')).data; return [e.revision, e.total_quantity, Number(e.total_value)];`);
   check('saved once: 11 units, 3400', edited, [1, 11, 3400]);
@@ -216,7 +218,7 @@ try {
   step = 'end';
   check('no script errors and no server errors', problems, []);
 } catch (err) {
-  const seen = await page(`return document.body.innerText.replace(/\\s+/g, ' ').slice(0, 300);`).catch(() => '');
+  const seen = await page(`return [$chip(), $t('os-issues')?.textContent, $asked.at(-1), ($t('os-editor') || document.body).innerText.replace(/\\s+/g, ' ').slice(0, 300)].join(' / ');`).catch(() => '');
   check(`step "${step}"`, `${err.message} | page: ${seen} | ${problems.join('; ')}`, 'no error');
   await shot('error').catch(() => {});
 }
