@@ -174,10 +174,48 @@ jobs:
       - name: Real scripts, real PostgreSQL 18, nginx, systemd and sudo on a throwaway machine
         run: sudo -E bash deploy/ci/rehearse_vps.sh
 
+  browser:
+    name: Opening Stock in the browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env: {POSTGRES_USER: ci, POSTGRES_PASSWORD: ci-only-password, POSTGRES_DB: greensol_ci}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: python -m pip install --disable-pip-version-check -r backend/requirements.txt
+      - name: Frontend build
+        working-directory: frontend
+        env: {VITE_SAME_ORIGIN_API: 'true'}
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Old entries through migrations 0008 / 0009, then the real screens in Chrome
+        env:
+          DATABASE_URL: postgres://ci:ci-only-password@127.0.0.1:5432/greensol_ci?sslmode=disable
+          SHOTS_DIR: ${{ runner.temp }}/shots
+        run: bash deploy/ci/opening_stock_browser.sh
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        with: {name: opening-stock-screens, path: '${{ runner.temp }}/shots', if-no-files-found: ignore, retention-days: 14}
+
   required:
     name: All checks passed
     if: always()
-    needs: [backend, migrations, frontend, security, rehearsal]
+    needs: [backend, migrations, frontend, security, rehearsal, browser]
     runs-on: ubuntu-24.04
     steps:
       - env: {RESULTS: '${{ toJSON(needs.*.result) }}'}
