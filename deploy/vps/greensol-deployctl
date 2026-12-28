@@ -17,7 +17,10 @@
 #   greensol-deployctl check          <release-sha>     Django system checks + database identity
 #   greensol-deployctl migration-plan <release-sha>     the gate's verdict; changes nothing
 #   greensol-deployctl backup         <release-sha>     pg_dump -Fc + pg_restore -l validation
-#   greensol-deployctl migrate        <release-sha>     only if the gate permits AND a fresh backup exists
+#   greensol-deployctl rehearse       <release-sha>     restore the backup into a throwaway database; migrate it
+#                                                      forward, back and forward again; drop it
+#   greensol-deployctl migrate        <release-sha>     only if the gate permits AND a fresh backup exists AND
+#                                                      the rehearsal of this release passed
 #   greensol-deployctl backup-window                   exit 30 while an ERP backup/restore runs or is about to
 #   greensol-deployctl restart                         restart greensol-gunicorn
 #   greensol-deployctl status
@@ -28,7 +31,7 @@ export LC_ALL=C.UTF-8
 trap '' HUP   # a closed terminal must not stop a migration or restart halfway
 
 # Raise with every change here, together with EXPECTED_WRAPPER_VERSION in deploy-production.sh.
-readonly WRAPPER_VERSION=2
+readonly WRAPPER_VERSION=3
 readonly APP_USER=greensol
 readonly DEPLOY_USER=greensol-deploy
 readonly WEB_USER=www-data
@@ -42,6 +45,8 @@ readonly GATE=/usr/local/lib/greensol-deploy/migration_gate.py
 readonly SERVICE=greensol-gunicorn
 readonly STATE_DIR=/var/lib/greensol-deploy
 readonly BACKUP_FRESH_MINUTES=90
+readonly REHEARSAL_FRESH_MINUTES=90
+readonly COPY_DB=precheck_rehearsal   # the only database 'rehearse' creates, changes or drops
 
 # Defaults; /etc/greensol/deploy.conf (root-owned) may override only these keys.
 MIGRATION_POLICY=manual
@@ -50,6 +55,7 @@ DB_BACKUP_KEEP=14
 MIN_FREE_MB=2048
 MIN_TOC_ENTRIES=100
 BACKUP_GUARD_MINUTES=30
+REHEARSAL_ROLLBACK=required
 
 die() { echo "deployctl: ERROR: $*" >&2; exit 1; }
 say() { echo "deployctl: $*"; }
@@ -81,6 +87,7 @@ load_conf() {
       MIN_FREE_MB) [[ $value =~ ^[0-9]{2,7}$ ]] || die "bad MIN_FREE_MB"; MIN_FREE_MB=$value ;;
       MIN_TOC_ENTRIES) [[ $value =~ ^[0-9]{1,6}$ ]] || die "bad MIN_TOC_ENTRIES"; MIN_TOC_ENTRIES=$value ;;
       BACKUP_GUARD_MINUTES) [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value >= 5 )) || die "bad BACKUP_GUARD_MINUTES (>=5)"; BACKUP_GUARD_MINUTES=$((10#$value)) ;;
+      REHEARSAL_ROLLBACK) [[ $value =~ ^(required|report)$ ]] || die "bad REHEARSAL_ROLLBACK"; REHEARSAL_ROLLBACK=$value ;;
       *) die "unknown key in $CONF_FILE: $key" ;;
     esac
   done < "$CONF_FILE"
@@ -316,9 +323,145 @@ cmd_backup_window() {
   return 30
 }
 
+# ---- rehearsal on a restored copy ---------------------------------------------------------------
+# Proves three things before the live database is touched: the backup really restores, the pending
+# migrations work on the real data, and they can be undone. Release code only ever sees the copy:
+# it runs as the app user with DB_NAME and EXPECTED_DATABASE_NAME pointing there.
+# The deploy log is public (public repository), so business data goes to a root-only report.
+fresh_marker() {  # fresh_marker <file> <max-age-minutes>
+  [ -f "$1" ] && (( $(date -u +%s) - $(awk 'NR==1 {print $1}' "$1") <= $2 * 60 ))
+}
+one_at_a_time() {
+  mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
+  exec 8>"$STATE_DIR/.migrate.lock"
+  flock -n 8 || die "another migration or rehearsal is running"
+}
+pg_admin() {  # pg_admin <program> <args...>   as postgres over the local socket; never with release files
+  local tool=$1 dir=""; shift
+  [ -x "/usr/lib/postgresql/18/bin/$tool" ] && dir=/usr/lib/postgresql/18/bin/
+  (cd / && exec runuser -u postgres -- "$dir$tool" -p "$(env_val DB_PORT)" "$@")
+}
+drop_copy() { pg_admin dropdb --if-exists --force "$COPY_DB" >/dev/null 2>&1 || true; }
+copy_query() { pg_admin psql -XAtq -v ON_ERROR_STOP=1 -d "$COPY_DB" -c "$1"; }
+# One line per table: name, rows, checksum of the content (independent of row order). Django's own
+# bookkeeping tables are left out: a rollback does not clean them.
+copy_state() {
+  copy_query "SELECT c.relname || ' ' || (xpath('/row/s/text()', query_to_xml(format(
+                'SELECT count(*) || '' '' || coalesce(sum(hashtextextended(t::text, 0)), 0) AS s FROM %I.%I t', n.nspname, c.relname),
+                false, true, '')))[1]::text
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind = 'r' AND n.nspname = 'public'
+                AND c.relname NOT IN ('django_migrations', 'django_content_type', 'auth_permission') ORDER BY 1"
+}
+applied_migrations() { copy_query "SELECT id || ' ' || app || ' ' || name FROM django_migrations ORDER BY id"; }
+
+cmd_rehearse() {
+  load_env_file; validate_release "$1"
+  local sha=$1 rc=0 live dump report work free_mb size_mb data_dir
+  one_at_a_time
+  live=$(env_val DB_NAME)
+  [ -n "$live" ] && [[ $live != precheck_* ]] || die "DB_NAME must name the live database"
+  [ -z "$(env_val DATABASE_URL)$(env_val POSTGRES_URL)$(env_val POSTGRES_URL_NON_POOLING)" ] || \
+    die "a database URL in $ENV_FILE would win over DB_NAME: cannot point the release at a copy"
+  [[ $(env_val DB_HOST) =~ ^(127\.0\.0\.1|localhost|::1)$ ]] || die "the rehearsal needs the database server on this machine"
+  [ -n "$(env_val DB_PORT)" ] || ENVV[DB_PORT]=5432
+
+  gate >/dev/null || rc=$?
+  case $rc in
+    0) say "nothing pending: no rehearsal needed"; return 0 ;;
+    10|20) ;;
+    *) die "migration plan could not be read (exit $rc)" ;;
+  esac
+  fresh_marker "$STATE_DIR/backup-$sha.ok" "$BACKUP_FRESH_MINUTES" || die "no fresh backup of this release; run 'backup' first"
+  dump=$(awk '{print $2}' "$STATE_DIR/backup-$sha.ok")
+  [ -f "$dump" ] || die "backup file is gone: $dump"
+
+  size_mb=$(pg_admin psql -XAtq -d postgres -v db="$live" <<<"SELECT pg_database_size(:'db') / 1048576;")
+  data_dir=$(pg_admin psql -XAtq -d postgres -c 'SHOW data_directory')
+  free_mb=$(df -Pm "$data_dir" | awk 'NR==2 {print $4}')
+  (( free_mb >= size_mb * 2 + MIN_FREE_MB )) || die "not enough disk for a copy: ${free_mb} MB free, database is ${size_mb} MB"
+
+  rm -f "$STATE_DIR/rehearsal-$sha.ok"
+  report="$STATE_DIR/rehearsal-$(date -u +%Y%m%d-%H%M%S)-${sha:0:12}.txt"
+  work=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "drop_copy; rm -rf -- '$work'" EXIT
+  trap 'exit 130' INT TERM
+
+  say "restoring $(basename "$dump") into $COPY_DB"
+  drop_copy
+  pg_admin createdb -O "$(env_val DB_USER)" "$COPY_DB"
+  pg_admin pg_restore --exit-on-error -d "$COPY_DB" < "$dump" 2>"$work/restore" || {
+    head -5 "$work/restore" >> "$report"; die "the backup does NOT restore cleanly; see $report"; }
+  copy_state > "$work/before"; applied_migrations > "$work/applied-before"
+  say "restored: $(wc -l < "$work/before") tables, $(awk '{n+=$2} END {print n+0}' "$work/before") rows"
+
+  # From here on the release's code sees the copy, and only the copy.
+  ENVV[DB_NAME]=$COPY_DB; ENVV[EXPECTED_DATABASE_NAME]=$COPY_DB
+  gate --db-check-only > "$work/ident" && grep -q "^database: $COPY_DB " "$work/ident" || die "the release did not connect to the copy; nothing was run"
+
+  local precheck="$RELEASE/backend/scripts/precheck_opening_stock_backfill.sql"
+  if [ -f "$precheck" ] && ! grep -q ' inventory 0009_' "$work/applied-before"; then
+    # psql files can run shell commands: as the app user, like all release code.
+    if (
+      db_conn_env; cd "$RELEASE/backend"
+      exec setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs -- psql -X -P pager=off -f "$precheck"
+    ) > "$work/precheck" 2>&1; then
+      say "opening stock precheck: $(grep -cE '^ *OK +\|' "$work/precheck" || true) entries OK, $(grep -cE '^ *REVIEW +\|' "$work/precheck" || true) need review"
+    else
+      rc=1; say "opening stock precheck FAILED to run"
+    fi
+    { echo "=== opening stock precheck"; cat "$work/precheck"; } >> "$report"
+    [ "$rc" != 1 ] || die "see $report"
+  fi
+
+  local step
+  for step in forward back again; do
+    rc=0
+    case $step in
+      forward|again) run_app_python manage.py migrate --noinput > "$work/$step" 2>&1 || rc=$? ;;
+      back) rehearse_back "$work" > "$work/back" 2>&1 || rc=$? ;;
+    esac
+    { echo "=== migrate $step (exit $rc)"; cat "$work/$step"; } >> "$report"
+    if [ "$rc" = 0 ] && [ "$step" != back ]; then gate > "$work/gate" 2>&1 || rc=$?; fi
+    copy_state > "$work/$step.state"
+    case $step in
+      forward)
+        [ "$rc" = 0 ] || die "the migrations FAIL on a copy of the live data; see $report"
+        { echo "=== rows per table that differ after the migrations (< before, > after)"
+          diff <(awk '{print $1, $2}' "$work/before") <(awk '{print $1, $2}' "$work/forward.state") || true; } >> "$report"
+        say "forward: OK; tables whose row count changed: $(join -a1 -a2 -o 0,1.2,2.2 "$work/before" "$work/forward.state" | awk '$2 != $3' | wc -l)" ;;
+      back)
+        if [ "$rc" = 0 ] && diff "$work/before" "$work/back.state" > "$work/diff"; then
+          say "back: OK, every table is identical to the backup"
+        else
+          { echo "=== differences after the rollback"; cat "$work/diff" 2>/dev/null; } >> "$report"
+          [ "$REHEARSAL_ROLLBACK" = report ] || die "the migrations can NOT be undone cleanly; see $report (REHEARSAL_ROLLBACK in $CONF_FILE)"
+          say "WARNING: the migrations can not be undone cleanly (allowed by REHEARSAL_ROLLBACK=report)"; break
+        fi ;;
+      again)
+        [ "$rc" = 0 ] || die "the migrations FAIL when applied again; see $report"
+        say "again: OK" ;;
+    esac
+  done
+  printf '%s %s\n' "$(date -u +%s)" "$report" > "$STATE_DIR/rehearsal-$sha.ok"
+  say "rehearsal PASSED on a copy (now dropped); report for root: $report"
+}
+
+rehearse_back() {  # undo exactly what 'forward' applied, newest first
+  local work=$1 app target
+  applied_migrations > "$work/applied-after"
+  while read -r app; do
+    target=$(awk -v a="$app" '$2 == a {t = $3} END {print t}' "$work/applied-before")
+    echo "--- $app back to ${target:-zero}"
+    run_app_python manage.py migrate "$app" "${target:-zero}" --noinput || return 1
+  done < <(tac "$work/applied-after" | awk 'NR == FNR {old[$1]; next} !($1 in old) && !seen[$2]++ {print $2}' "$work/applied-before" -)
+}
+
 cmd_migrate() {
   load_env_file; validate_release "$1"
-  local sha=$1 rc=0 wd
+  local sha=$1 rc=0 wd runlog
+  one_at_a_time
   # Before the cut-over the service still runs the old fixed path: a new release could not go live,
   # so its migrations must not be applied either.
   wd=$(systemctl show -p WorkingDirectory --value "$SERVICE" 2>/dev/null || true)
@@ -330,12 +473,21 @@ cmd_migrate() {
     *) die "migration gate refused (exit $rc); nothing was applied" ;;
   esac
   cmd_backup_window || die "an ERP backup is running or about to; nothing was applied"
+  fresh_marker "$STATE_DIR/rehearsal-$sha.ok" "$REHEARSAL_FRESH_MINUTES" || die "no passed rehearsal of this release in the last $REHEARSAL_FRESH_MINUTES min; run 'rehearse' first"
   local marker="$STATE_DIR/backup-$sha.ok" made
   [ -f "$marker" ] || die "no validated backup for this release; run 'backup' first"
   made=$(awk '{print $1}' "$marker")
   (( $(date -u +%s) - made <= BACKUP_FRESH_MINUTES * 60 )) || die "backup for this release is older than ${BACKUP_FRESH_MINUTES} min; take a new one"
   say "applying migrations (backup: $(awk '{print $2}' "$marker"))"
-  run_app_python manage.py migrate --noinput
+  # The record of this run stays on the server; migrations may print client records, so the (public)
+  # deploy log only gets the migration names.
+  runlog="$STATE_DIR/migrated-$(date -u +%Y%m%d-%H%M%S)-${sha:0:12}.log"
+  { echo "release $sha; backup $(awk '{print $2}' "$marker"); rehearsal $(awk '{print $2}' "$STATE_DIR/rehearsal-$sha.ok")"; gate || true; } > "$runlog" 2>&1
+  rc=0; run_app_python manage.py migrate --noinput >> "$runlog" 2>&1 || rc=$?
+  echo "result: exit $rc at $(date -u +%FT%TZ)" >> "$runlog"
+  { grep -oE 'Applying [a-z_]+\.[A-Za-z0-9_]+' "$runlog" || true; } | while read -r line; do say "$line"; done
+  [ "$rc" = 0 ] || die "a migration FAILED (each one is applied completely or not at all); see $runlog"
+  say "record: $runlog"
   rc=0; gate || rc=$?
   [ "$rc" = 0 ] || die "migrations still pending after migrate (gate exit $rc)"
   say "migrations applied"
@@ -362,11 +514,11 @@ cmd_status() {
 load_conf
 case "${1:-}" in
   version) [ $# -eq 1 ] || die "usage"; echo "$WRAPPER_VERSION" ;;
-  preflight|check|migration-plan|backup|migrate)
+  preflight|check|migration-plan|backup|rehearse|migrate)
     [ $# -eq 2 ] || die "usage: $1 <release-sha>"
     cmd=${1//-/_}; "cmd_$cmd" "$2" ;;
   backup-window) [ $# -eq 1 ] || die "usage"; cmd_backup_window ;;
   restart) [ $# -eq 1 ] || die "usage"; cmd_restart ;;
   status) [ $# -eq 1 ] || die "usage"; cmd_status ;;
-  *) die "usage: version | preflight|check|migration-plan|backup|migrate <sha> | backup-window | restart | status" ;;
+  *) die "usage: version | preflight|check|migration-plan|backup|rehearse|migrate <sha> | backup-window | restart | status" ;;
 esac
