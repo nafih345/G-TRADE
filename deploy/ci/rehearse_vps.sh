@@ -7,6 +7,7 @@ set -Eeuo pipefail
 trap 'annotate "rehearsal stopped at line $LINENO: $BASH_COMMAND"' ERR
 REPO=$(git -C "$(dirname "$0")" -c safe.directory='*' rev-parse --show-toplevel)
 V=$REPO/deploy/vps; D=/opt/greensol/deploy; SITE=greensolerp.com
+HTTP_PORT=18080; HTTPS_PORT=18443  # nginx listens here: GitHub's own outbound-proxy may hold an address on port 443
 n=0
 section() { echo "::endgroup::"; echo "::group::$*"; }
 ok() { n=$((n + 1)); echo "PASS $n: $*"; echo "- PASS $*" >> "$GITHUB_STEP_SUMMARY"; }
@@ -77,10 +78,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj "/CN=$SITE" -addext "su
 update-ca-certificates >/dev/null 2>&1
 install -m 0644 $V/nginx-greensol-tuning.conf /etc/nginx/conf.d/greensol-tuning.conf
 rm -f /etc/nginx/sites-enabled/default
-cat > /etc/nginx/sites-enabled/greensol-erp <<'NGINX'
-server { listen 80; server_name greensolerp.com www.greensolerp.com; return 301 https://$host$request_uri; }
+sed "s/@HTTP@/$HTTP_PORT/; s/@HTTPS@/$HTTPS_PORT/" > /etc/nginx/sites-enabled/greensol-erp <<'NGINX'
+server { listen 127.0.0.1:@HTTP@; server_name greensolerp.com www.greensolerp.com; return 301 https://$host$request_uri; }
 server {
-  listen 443 ssl; server_name greensolerp.com www.greensolerp.com;
+  listen 127.0.0.1:@HTTPS@ ssl; server_name greensolerp.com www.greensolerp.com;
   ssl_certificate /usr/local/share/ca-certificates/site.crt; ssl_certificate_key /etc/ssl/private/site.key;
   root /opt/greensol/deploy/current/frontend/dist; index index.html;
   location /static/ { alias /opt/greensol/deploy/current/backend/static/; }
@@ -88,6 +89,13 @@ server {
   location / { try_files $uri $uri/ /index.html; }
 }
 NGINX
+# The server scripts use https://greensolerp.com and 127.0.0.1:443, and are tested as they are: this machine
+# sends its own connections to exactly 127.0.0.1 on to the test ports. Other addresses are left alone.
+iptables -w -t nat -I OUTPUT -d 127.0.0.1/32 -p tcp --dport 80 -j REDIRECT --to-ports $HTTP_PORT
+iptables -w -t nat -I OUTPUT -d 127.0.0.1/32 -p tcp --dport 443 -j REDIRECT --to-ports $HTTPS_PORT
+# What outbound-proxy does on some runners (127.0.0.2:443), on every run: port 443 is partly taken.
+python3 -m http.server 443 --bind 127.0.0.3 --directory "$(mktemp -d)" >/dev/null 2>&1 & taken=$!
+trap 'kill $taken 2>/dev/null || true' EXIT
 cat > /etc/systemd/system/greensol-gunicorn.service <<'UNIT'
 [Unit]
 After=network.target postgresql.service
@@ -141,12 +149,14 @@ old migrate inventory 0006 -v 0
 ln -sfn $D/releases/legacy $D/current; chown -h greensol-deploy: $D/current
 systemctl enable --now greensol-gunicorn 2>/dev/null
 nginx -t > /tmp/out 2>&1 || bad "the nginx configuration is not valid"
-# Seen once on a GitHub machine: nginx did not restart with a configuration that works. Keep the reason, try once more.
-if ! systemctl restart nginx; then
-  { journalctl -u nginx -n 12 --no-pager -o cat; ss -ltnp '( sport = :80 or sport = :443 )'; } > /tmp/out 2>&1 || true
-  echo "::warning::nginx did not restart the first time%0A$(tail -c 1500 /tmp/out | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
-  sleep 5; systemctl reset-failed nginx; systemctl restart nginx
-fi
+ok "the nginx configuration is valid"
+expect "port 443 is in use by something else" test -n "$(ss -ltnH 'src 127.0.0.3 and sport = :443')"
+systemctl restart nginx || {
+  { journalctl -u nginx -n 12 --no-pager -o cat; ss -ltnp; } > /tmp/out 2>&1 || true
+  bad "nginx did not restart"
+}
+ss -ltnpH | awk '/"nginx"/ {print $4}' | sort -u > /tmp/out
+expect "nginx listens on the test ports only" test "$(paste -sd' ' /tmp/out)" = "127.0.0.1:$HTTP_PORT 127.0.0.1:$HTTPS_PORT"
 sleep 5
 expect "the pre-pipeline app is serving" curl -fsS -o /dev/null "https://$SITE/api/health/live/"
 applied=$(sql "select count(*) from django_migrations"); rows=$(sql "select count(*) from products_product")
