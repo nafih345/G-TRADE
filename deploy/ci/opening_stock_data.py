@@ -25,7 +25,7 @@ from apps.company.models import Warehouse  # noqa: E402
 from apps.financial.models import JournalEntry  # noqa: E402
 from apps.inventory.models import OpeningStockBatch  # noqa: E402
 from apps.inventory.tests.test_opening_stock_backfill_correction import (  # noqa: E402
-    Batches, Ledger, Lines, Products, damage, first_version_of_0008, old_batch)
+    Batches, Ledger, Lines, Products, damage, old_batch)
 
 ITEMS = (('Ray', 4, '500', '1200'), ('Blue', 6, '150', '400'))  # 10 units, 2900.00
 GOOD, NOT_REBUILT, CORRECTED, FLAGGED, OTHER_CLIENT = (f'OS-00090{n}' for n in range(1, 6))
@@ -46,8 +46,6 @@ def seed(password):
     with unscoped():
         for number in (GOOD, CORRECTED):  # a later purchase changes the product's cost
             Products.filter(pk=made[number][1][0].pk).update(cost_price=D('620'))
-        for number in (CORRECTED, FLAGGED):  # the first version of 0008 ran on these
-            first_version_of_0008(made[number][0])
     damage('units differ', *made[NOT_REBUILT])
     damage('journal missing', *made[FLAGGED])
     return {'user': 'browser-a', 'entries': {n: str(b.pk) for n, (b, _) in made.items()},

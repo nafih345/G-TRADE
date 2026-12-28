@@ -615,9 +615,9 @@ def entries_needing_review(batches):
     """{batch id: message} for the posted entries that must not be edited. Saving an edit rewrites
     the entry's totals, and so its journal, from its rows. That is only safe when the rows are the
     complete entry: every save leaves them equal to the entry's totals, so a difference means an
-    entry from before rows were kept that migration inventory 0008 could not rebuild, or rebuilt
-    wrongly in its first version. So does an entry without a single row, not even a removed one.
-    0009 flags the rows of entries it could not confirm (`_backfill_review`)."""
+    entry from before rows were kept that migration inventory 0008 rebuilt wrongly or not at all.
+    So does an entry without a single row, not even a removed one. 0009 corrects and completes the
+    rows it can prove, and flags those of every other entry (`_backfill_review`)."""
     batches = [b for b in batches if b.status == 'POSTED']
     lines = OpeningStockLine.objects.filter(batch_id__in=[b.pk for b in batches]).order_by()
     saved = {r['batch_id']: r for r in lines.values('batch_id').annotate(

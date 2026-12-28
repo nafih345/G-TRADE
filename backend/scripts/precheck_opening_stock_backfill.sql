@@ -35,7 +35,7 @@ END $$;
 SELECT name, applied FROM django_migrations WHERE app = 'inventory' AND name >= '0005' ORDER BY id;
 
 \echo '== 2. One row per posted opening stock entry. REVIEW = a person must look at it; reasons says why.'
-\echo '      Migration 0008 applies the same rules: it rebuilds an entry without lines when OK, and skips it when REVIEW.'
+\echo '      Migration 0009 applies the same rules: it corrects and completes an entry when OK, and locks it when REVIEW.'
 WITH batch AS (
   -- warehouse_id and status only exist from 0007 on, hence to_jsonb
   SELECT b.id, b.tenant_id, b.batch_number, b.created_at, b.is_deleted, b.product_count, b.total_quantity, b.total_value,
@@ -197,12 +197,25 @@ GROUP BY b.id
 HAVING BOOL_OR(line_missing OR ledger_missing OR qty_differs OR cost_differs OR cost_unproven OR cross_client)
 ORDER BY b.tenant_id, b.batch_number;
 
-\echo '== 4. How the existing lines came to be (true = first version of 0008, 2 = corrected version, empty = saved or edited by a user)'
-SELECT COALESCE(data -> '_backfilled' ->> 'v', data ->> '_backfilled') AS written_by, COUNT(DISTINCT batch_id) AS entries,
+\echo '== 4. How the existing lines came to be (0008, 0009, or empty = saved or edited by a user)'
+SELECT CASE WHEN data ? '_backfill_created' THEN '0009' WHEN data ? '_backfilled' THEN '0008' END AS written_by, COUNT(DISTINCT batch_id) AS entries,
        COUNT(*) AS lines FROM inventory_openingstockline GROUP BY 1 ORDER BY 1;
 \else
 \echo '== 3-4. No opening stock lines table on this copy: 0007 / 0008 have not run there.'
 \endif
+
+\echo '== 5. Entries that make migration 0008 STOP (it changes nothing then): a product MRP that is not a plain'
+\echo '      number, or a missing warehouse. Correct those records before migrating (none = good; ignore after 0008).'
+SELECT DISTINCT b.tenant_id, b.batch_number, l.product_id, left(p.extra_data ->> 'mrp', 40) AS mrp,
+       w.id IS NULL AS warehouse_missing
+FROM inventory_openingstockbatch b
+JOIN inventory_stockledger l ON l.reference_id = b.id AND l.source_type = 'OPENING_STOCK' AND NOT l.is_deleted
+JOIN products_product p ON p.id = l.product_id
+LEFT JOIN company_warehouse w ON w.id = l.warehouse_id
+WHERE w.id IS NULL
+   OR jsonb_typeof(p.extra_data) NOT IN ('object', 'null')
+   OR COALESCE(p.extra_data ->> 'mrp', '') !~ '^\s*([+-]?\d{1,10}(\.\d*)?)?\s*$'
+ORDER BY 1, 2, 3;
 
 ROLLBACK;
 \echo '== Finished. Nothing was written.'
