@@ -84,8 +84,10 @@ _render_host = os.environ.get('RENDER_EXTERNAL_HOSTNAME')
 if _render_host:
     CSRF_TRUSTED_ORIGINS.append(f'https://{_render_host}')
 
-# Vercel preview deployments get a new subdomain per build, so they cannot be enumerated.
-CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
+# Vercel preview deployments get a new subdomain per build, so they cannot be enumerated. A
+# self-hosted server has no Vercel frontend, and anyone can publish a page on vercel.app.
+if not IS_SELF_HOSTED_PRODUCTION:
+    CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
 
 if IS_PRODUCTION_HOST and not DEBUG:
     # Render, Vercel and the VPS's nginx all terminate TLS at a proxy and forward the original
@@ -606,8 +608,12 @@ LOGIN_ENABLED_ROLES = [
 CORS_ALLOW_CREDENTIALS = True
 
 # A self-hosted production server serves its frontend from the same origin, so it needs no CORS
-# at all for itself; it is held to FRONTEND_ORIGINS like the managed hosts.
-if IS_PRODUCTION_HOST and FRONTEND_ORIGINS:
+# at all for itself: only what FRONTEND_ORIGINS lists is allowed, and nothing when it is not set.
+if IS_SELF_HOSTED_PRODUCTION:
+    CORS_ALLOW_ALL_ORIGINS = False
+    CORS_ALLOWED_ORIGINS = list(FRONTEND_ORIGINS)
+    CORS_ALLOWED_ORIGIN_REGEXES = []
+elif IS_PRODUCTION_HOST and FRONTEND_ORIGINS:
     CORS_ALLOW_ALL_ORIGINS = False
     CORS_ALLOWED_ORIGINS = list(FRONTEND_ORIGINS)
     if _render_host:

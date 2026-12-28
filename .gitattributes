@@ -1,4 +1,4 @@
 # Files that run on Linux keep LF line endings on every PC. With core.autocrlf=true Git for Windows
 # would check them out with CRLF, and a script copied to the server like that does not start.
 *.sh text eol=lf
-/deploy/vps/** text eol=lf
+/deploy/** text eol=lf

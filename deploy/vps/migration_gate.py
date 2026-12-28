@@ -22,16 +22,20 @@ Policy
           else - RemoveField, DeleteModel, renames, type changes, RunPython, RunSQL, irreversible
           or non-atomic migrations - must be listed in the approval file.
 
-The approval file holds one `app_label.migration_name` per line (# comments allowed). It is
-root-owned, so approving a migration needs someone with root on the server - a pushed commit
-cannot approve its own migrations.
+The approval file holds one `app_label.migration_name sha256:<hash of the migration file>` per line
+(# comments allowed); a blocked run prints the exact lines. The hash ties the approval to the file
+that was reviewed: if a later commit changes the migration, it is blocked again. A name without a
+hash approves nothing. The file is root-owned, so approving needs someone with root on the server -
+a pushed commit cannot approve its own migrations.
 
 This guards against accidents, not against a malicious release: the release's own code is
 imported to build the plan.
 """
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 
 EXIT_NONE, EXIT_PERMITTED, EXIT_BLOCKED, EXIT_ERROR = 0, 10, 20, 2
@@ -138,7 +142,17 @@ def _rank(level):
     return {SAFE: 0, REVIEW: 1, DESTRUCTIVE: 2}[level]
 
 
+def file_hash(migration):
+    """sha256 of the migration's source file (line endings normalised), or '' if it cannot be read."""
+    try:
+        with open(sys.modules[type(migration).__module__].__file__, 'rb') as fh:
+            return hashlib.sha256(fh.read().replace(b'\r\n', b'\n')).hexdigest()
+    except (KeyError, AttributeError, TypeError, OSError):
+        return ''
+
+
 def load_approvals(path):
+    """{(migration, sha256)}. A line in any other form is reported and approves nothing."""
     approved = set()
     if not path:
         return approved
@@ -146,8 +160,13 @@ def load_approvals(path):
         with open(path, encoding='utf-8') as fh:
             for line in fh:
                 line = line.split('#', 1)[0].strip()
-                if line:
-                    approved.add(line)
+                if not line:
+                    continue
+                match = re.fullmatch(r'(\w+\.\w+)\s+sha256:([0-9a-f]{64})', line)
+                if match:
+                    approved.add(match.groups())
+                else:
+                    print(f'WARNING: approval line ignored, it needs "app.name sha256:<hash>": {line[:120]}')
     except FileNotFoundError:
         pass
     return approved
@@ -160,12 +179,14 @@ def decide(migrations_report, policy, approved):
     blocked = []
     for item in migrations_report:
         label = item['migration']
-        if label in approved:
+        if item.get('sha256') and (label, item['sha256']) in approved:
             item['decision'] = 'approved'
         elif policy == 'safe' and item['level'] == SAFE and not item['irreversible'] and item['atomic']:
             item['decision'] = 'auto (additive)'
         else:
-            item['decision'] = 'BLOCKED: needs approval'
+            changed = any(name == label for name, _hash in approved)
+            item['decision'] = ('BLOCKED: the file is not the one that was approved' if changed
+                                else 'BLOCKED: needs approval')
             blocked.append(label)
     return (EXIT_BLOCKED if blocked else EXIT_PERMITTED), blocked
 
@@ -212,7 +233,7 @@ def build_report():
         atomic = getattr(mig, 'atomic', True)
         if not atomic:
             worst = worst if _rank(worst) >= _rank(REVIEW) else REVIEW
-        report.append({'migration': f'{mig.app_label}.{mig.name}', 'level': worst,
+        report.append({'migration': f'{mig.app_label}.{mig.name}', 'sha256': file_hash(mig), 'level': worst,
                        'irreversible': irreversible, 'atomic': atomic, 'operations': ops})
 
     # Models changed without a migration: the release's code would expect columns that the
@@ -317,8 +338,9 @@ def main(argv=None):
         print('GATE: pending migrations are permitted')
     else:
         print('GATE BLOCKED: approve after review by adding these lines to the approval file (as root):')
-        for name in blocked:
-            print(f'    {name}')
+        for item in report:
+            if item['migration'] in blocked:
+                print(f"    {item['migration']} sha256:{item['sha256']}")
     return code
 
 

@@ -15,3 +15,7 @@ MIN_TOC_ENTRIES=500
 # A live deploy is refused while an ERP backup/restore runs, or when a scheduled one is due within this
 # many minutes: the restart would kill it.
 BACKUP_GUARD_MINUTES=30
+# Before a live migration the backup is restored into a throwaway database and the migrations are applied
+# there, undone and applied again. required: a rollback that fails or leaves differences blocks the deploy.
+# report: it is only reported (for a reviewed migration that cannot be undone; set it back afterwards).
+REHEARSAL_ROLLBACK=required
