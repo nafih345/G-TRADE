@@ -155,7 +155,7 @@ export default function OpeningStock() {
                       ) : (
                         <>
                           <Tooltip title="View"><IconButton size="small" onClick={() => openEntry(b.id)}><ViewIcon fontSize="small" /></IconButton></Tooltip>
-                          <Tooltip title="Edit"><span><IconButton size="small" disabled={!canSave} onClick={() => openEntry(b.id, 'edit')} data-testid={`os-edit-${b.batch_number}`}><EditIcon fontSize="small" /></IconButton></span></Tooltip>
+                          <Tooltip title={b.review_required || 'Edit'}><span><IconButton size="small" disabled={!canSave || Boolean(b.review_required)} onClick={() => openEntry(b.id, 'edit')} data-testid={`os-edit-${b.batch_number}`}><EditIcon fontSize="small" /></IconButton></span></Tooltip>
                         </>
                       )}
                     </TableCell>

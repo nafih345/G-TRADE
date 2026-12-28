@@ -82,13 +82,15 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   const [remapOpen, setRemapOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const tokenRef = useRef(null);
+  const autoEdited = useRef(false);
   const gridRef = useRef(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
   const isPosted = entry?.status === 'POSTED';
   const draftId = entry?.status === 'DRAFT' ? entry.id : null;
-  const readOnly = !editing || !canSave;
+  const reviewRequired = entry?.review_required || ''; // locked by the server until its data is checked
+  const readOnly = !editing || !canSave || Boolean(reviewRequired);
 
   // -------------------------------------------------------------------------- columns
   const catalog = useMemo(() => {
@@ -154,7 +156,11 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   }, [entryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (entryId && startEditing && entry?.id === entryId && entry.status === 'POSTED' && !editing) startEdit();
+    // Once only: the address keeps mode=edit, and the reload after a save must stay a read-only view.
+    if (entryId && startEditing && !autoEdited.current && entry?.id === entryId && entry.status === 'POSTED' && !editing) {
+      autoEdited.current = true;
+      startEdit();
+    }
   }, [entry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -460,13 +466,14 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 3 }} onKeyDown={onKeyDown} data-testid="os-editor">
+      {reviewRequired && <Alert severity="warning" sx={{ m: 1.5, mb: 0 }} data-testid="os-review-required">{reviewRequired}</Alert>}
       {/* Header ------------------------------------------------------------------------------------ */}
       <Box sx={{ p: 1.5, display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '220px 170px 240px 1fr' }, alignItems: 'center', borderBottom: '1px solid', borderColor: 'divider' }}>
         <Box>
           <Typography variant="caption" color="text.secondary">Opening Stock Number</Typography>
           <Stack direction="row" spacing={1} alignItems="center">
             <Typography variant="subtitle1" fontWeight={800} sx={{ fontFamily: entry?.batch_number ? 'monospace' : undefined }} data-testid="os-number">{number}</Typography>
-            {entry && <Chip size="small" label={entry.status === 'DRAFT' ? 'Draft' : (editing ? 'Editing' : 'Posted')} color={entry.status === 'DRAFT' ? 'default' : editing ? 'warning' : 'success'} />}
+            {entry && <Chip size="small" label={entry.status === 'DRAFT' ? 'Draft' : reviewRequired ? 'Needs review' : (editing ? 'Editing' : 'Posted')} color={entry.status === 'DRAFT' ? 'default' : (editing || reviewRequired) ? 'warning' : 'success'} />}
           </Stack>
           {isPosted && entry.revision > 0 && <Typography variant="caption" color="text.secondary">Edited {entry.revision}× · last by {entry.edited_by || '—'}</Typography>}
         </Box>
@@ -603,7 +610,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       <Box sx={{ px: 1.5, py: 1.25, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         {onClose && <Button startIcon={<CloseIcon />} onClick={() => { if (!dirty || window.confirm('Leave without saving your changes?')) onClose(); }}>{readOnly ? 'Close' : 'Cancel'}</Button>}
         <Box sx={{ flex: 1 }} />
-        {readOnly && isPosted && canSave && <Button variant="contained" startIcon={<EditIcon />} onClick={startEdit} data-testid="os-edit">Edit Opening Stock</Button>}
+        {readOnly && isPosted && canSave && !reviewRequired && <Button variant="contained" startIcon={<EditIcon />} onClick={startEdit} data-testid="os-edit">Edit Opening Stock</Button>}
         {!readOnly && !isPosted && <Button variant="outlined" startIcon={busy === 'draft' ? <CircularProgress size={16} /> : <DraftIcon />} disabled={Boolean(busy)} onClick={saveDraft} data-testid="os-save-draft">Save Draft</Button>}
         {!readOnly && <Button variant="outlined" startIcon={busy === 'validate' ? <CircularProgress size={16} /> : <CheckIcon />} disabled={Boolean(busy)} onClick={validate} data-testid="os-validate">Validate</Button>}
         {!readOnly && (

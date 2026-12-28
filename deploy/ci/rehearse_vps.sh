@@ -139,7 +139,15 @@ with use_tenant(1):
     for i in range(50): Product.objects.create(name=f'Rehearsal {i}', sku=f'R{i}', cost_price=10, retail_price=20)"
 old migrate inventory 0006 -v 0
 ln -sfn $D/releases/legacy $D/current; chown -h greensol-deploy: $D/current
-systemctl enable --now greensol-gunicorn 2>/dev/null; systemctl restart nginx; sleep 5
+systemctl enable --now greensol-gunicorn 2>/dev/null
+nginx -t > /tmp/out 2>&1 || bad "the nginx configuration is not valid"
+# Seen once on a GitHub machine: nginx did not restart with a configuration that works. Keep the reason, try once more.
+if ! systemctl restart nginx; then
+  { journalctl -u nginx -n 12 --no-pager -o cat; ss -ltnp '( sport = :80 or sport = :443 )'; } > /tmp/out 2>&1 || true
+  echo "::warning::nginx did not restart the first time%0A$(tail -c 1500 /tmp/out | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+  sleep 5; systemctl reset-failed nginx; systemctl restart nginx
+fi
+sleep 5
 expect "the pre-pipeline app is serving" curl -fsS -o /dev/null "https://$SITE/api/health/live/"
 applied=$(sql "select count(*) from django_migrations"); rows=$(sql "select count(*) from products_product")
 
