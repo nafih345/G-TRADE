@@ -296,7 +296,7 @@ jobs:
             echo "- commit: \`${SHA}\`"
             echo "- mode: **${MODE}**"
             echo "- site: https://greensolerp.com"
-            [ "$MODE" = dry-run ] && echo "- dry run: release built and verified on the VPS; production unchanged"
+            if [ "$MODE" = dry-run ]; then echo "- dry run: release built and verified on the VPS; production unchanged"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove SSH key
