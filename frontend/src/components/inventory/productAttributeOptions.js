@@ -29,7 +29,9 @@ export const LS_KEYS = {
   // Built-in category/brand names the user deleted or renamed, so the fallback
   // lists above don't bring them back.
   hiddenCategories: 'optical_attr_hidden_categories',
-  hiddenBrands: 'optical_attr_hidden_brands'
+  hiddenBrands: 'optical_attr_hidden_brands',
+  // Colours taken off the pick list (Add Multiple Items → Color); restorable.
+  hiddenColors: 'optical_attr_hidden_colors'
 };
 export const DEFAULT_MATERIALS = ['Acetate', 'TR90', 'Metal', 'Titanium', 'Stainless Steel', 'Polycarbonate', 'CR39'];
 export const DEFAULT_REFRACTIVE = ['1.50 Standard CR39', '1.56 Mid Index Blue Cut', '1.60 Hi-Index', '1.67 Ultra Thin', '1.74 Super High Index'];

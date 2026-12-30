@@ -47,6 +47,7 @@ function AxisRow({ axis, index, usedKeys, onChange, onRemove, autoFocus }) {
   const meta = attributeMeta(axis.key);
   const options = useMemo(() => attributeOptions(axis.key), [axis.key]);
   const isCustom = axis.key && !ATTRIBUTE_CATALOG.some(a => a.key === axis.key);
+  const isColour = /^colou?r$/i.test((axis.label || '').trim());
   return (
     <Paper variant="outlined" sx={{ p: 1, borderRadius: 2 }}>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'flex-start' }}>
@@ -57,7 +58,7 @@ function AxisRow({ axis, index, usedKeys, onChange, onRemove, autoFocus }) {
           inputProps={{ 'data-gen-first': index === 0 ? 'true' : undefined }}
           autoFocus={autoFocus}
         >
-          {ATTRIBUTE_CATALOG.map(a => (
+          {ATTRIBUTE_CATALOG.filter(a => a.key !== 'color').map(a => (
             <MenuItem key={a.key} value={a.key} disabled={a.key !== axis.key && usedKeys.includes(a.key)}>{a.label}</MenuItem>
           ))}
           <MenuItem value="__custom">Other attribute…</MenuItem>
@@ -67,9 +68,11 @@ function AxisRow({ axis, index, usedKeys, onChange, onRemove, autoFocus }) {
             size="small" label="Attribute name" value={axis.label || ''}
             onChange={(e) => {
               const label = e.target.value;
-              const key = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'custom';
+              const typed = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+              const key = !typed || /^colou?r$/.test(typed) ? 'custom' : typed;
               onChange({ ...axis, key, label });
             }}
+            error={isColour} helperText={isColour ? 'Use Color in Product information' : undefined}
             sx={{ minWidth: 150 }}
           />
         )}
@@ -97,16 +100,18 @@ function AxisRow({ axis, index, usedKeys, onChange, onRemove, autoFocus }) {
   );
 }
 
+// `axes` are the attributes edited here; `allAxes` adds the colours chosen in Product information, and
+// is what the count, preview and generated variants are built from.
 export default function VariantGenerator({
-  axes, setAxes, onGenerate, onClearGenerated, onAddRows, hasGenerated, attributeOrder, focusToken,
+  axes, allAxes, colourNote, setAxes, onGenerate, onClearGenerated, onAddRows, hasGenerated, attributeOrder, focusToken,
   repeat, setRepeat, canGenerateBase
 }) {
   const [preview, setPreview] = useState(false);
-  const count = combinationCount(axes);
+  const count = combinationCount(allAxes);
   const times = Math.max(1, Math.min(500, parseInt(repeat, 10) || 1));
   const rowsToMake = (count || (canGenerateBase ? 1 : 0)) * times;
-  const combos = useMemo(() => (preview ? cartesian(axes).slice(0, MAX_PREVIEW) : []), [preview, axes]);
-  const usedKeys = axes.map(a => a.key);
+  const combos = useMemo(() => (preview ? cartesian(allAxes).slice(0, MAX_PREVIEW) : []), [preview, allAxes]);
+  const usedKeys = ['color', ...axes.map(a => a.key)];
 
   const addAxis = () => {
     const next = ATTRIBUTE_CATALOG.find(a => !usedKeys.includes(a.key));
@@ -115,9 +120,10 @@ export default function VariantGenerator({
 
   return (
     <Stack spacing={1}>
-      {axes.length === 0 && (
+      <Typography variant="body2" color="text.secondary" data-testid="pvm-gen-colors">{colourNote}</Typography>
+      {allAxes.length === 0 && (
         <Typography variant="body2" color="text.secondary">
-          No variant attributes yet. Add one (Colour, Size, Power…) to generate every combination automatically, or add rows by hand below.
+          No variant attributes yet. Switch Color on above or add an attribute (Size, Power…) to generate every combination automatically, or add rows by hand below.
         </Typography>
       )}
       {axes.map((axis, i) => (

@@ -181,6 +181,22 @@ def _row_attrs(row):
     return normalise_attributes(attrs)
 
 
+def _attribute_error(row):
+    """Why a row's attributes can't be read (None when fine): a colour / size must be plain text."""
+    if not isinstance(row, dict):
+        return 'Row is not valid.'
+    attrs = row.get('attributes') or {}
+    if not isinstance(attrs, dict):
+        return 'Attributes are not valid.'
+    for key, val in [*attrs.items(), *((k, row.get(k)) for k in ('color', 'colour', 'size'))]:
+        label = 'Colour' if _clean(key).lower() in ('color', 'colour') else _clean(key).replace('_', ' ').capitalize()
+        if val is not None and not isinstance(val, (str, int, float)):
+            return f'{label} is not valid.'
+        if label == 'Colour' and isinstance(val, str) and len(val.strip()) > 100:
+            return f'{label} cannot be longer than 100 characters.'
+    return None
+
+
 def _validate(payload):
     """Returns (group_data, rows, row_errors, group_errors). rows are cleaned dicts."""
     group_in = payload.get('group') or {}
@@ -224,6 +240,10 @@ def _validate(payload):
     rows = []
     for idx, raw in enumerate(variants_in):
         err = {}
+        problem = _attribute_error(raw)
+        if problem:
+            err['attributes'] = problem
+            raw = dict(raw, attributes={}, color=None, colour=None, size=None) if isinstance(raw, dict) else {}
         attrs = _row_attrs(raw)
         try:
             copy = max(1, int(raw.get('copy') or 1))

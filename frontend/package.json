@@ -13,6 +13,7 @@
     "test:security": "node --test src/utils/__tests__/securityFormat.test.js",
     "test:lens": "node --test src/utils/__tests__/lensUnits.test.js",
     "test:field-layout": "node --test src/utils/__tests__/fieldLayout.test.js",
+    "test:variant-colors": "node --import ./src/utils/__tests__/viteResolve.mjs --test src/utils/__tests__/variantColours.test.js",
     "test:brand-hsn": "node --test src/utils/__tests__/brandHsn.test.js",
     "test:lens-po": "node --test src/utils/__tests__/lensPurchaseOrders.test.js",
     "test:supplier-quick-add": "node --test src/utils/__tests__/supplierQuickAdd.test.js",

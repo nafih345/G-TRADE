@@ -239,6 +239,7 @@ export const VARIANT_HEADER_CATALOG = [
   { key: 'unit', label: 'Unit' },
   { key: 'hsn_code', label: 'HSN / Tax Code' },
   { key: 'tax_percent', label: 'Tax %' },
+  { key: 'color', label: 'Color' },
   { key: 'description', label: 'Product Description' },
   { key: 'long_description', label: 'Long Description' },
   { key: 'is_active', label: 'Active switch' },

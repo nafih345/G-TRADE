@@ -182,7 +182,19 @@ class ProductVariantGroupViewSet(CostHidingMixin, viewsets.ReadOnlyModelViewSet)
             for f, v in zip(fields, values):
                 if v and str(v).strip():
                     bucket[f].add(str(v).strip())
-        return Response({'categories': {c: {f: sorted(vals, key=str.lower)[:500] for f, vals in b.items()} for c, b in out.items()}})
+        # Colours products already have (inactive ones included: their history still shows it), so a
+        # colour is offered on every PC and the screen can say how many products use it.
+        colours = {}
+        for name, n in (Product.objects.exclude(color__isnull=True).exclude(color='')
+                        .order_by().values_list('color').annotate(n=Count('id')).order_by('-n', 'color')):
+            name = ' '.join(name.split())
+            if name:
+                colours.setdefault(name.lower(), {'name': name, 'count': 0})['count'] += n
+        colours = sorted(colours.values(), key=lambda c: (-c['count'], c['name'].lower()))[:500]
+        return Response({
+            'categories': {c: {f: sorted(vals, key=str.lower)[:500] for f, vals in b.items()} for c, b in out.items()},
+            'colors': colours,
+        })
 
     @action(detail=False, methods=['post'], url_path='bulk-save')
     def bulk_save(self, request):

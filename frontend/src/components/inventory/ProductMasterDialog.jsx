@@ -62,7 +62,7 @@ const blankProduct = (overrides = {}) => ({
 });
 
 // Opens a field's "+" master from the keyboard: Ctrl + "+" (Ctrl+= / Ctrl+Shift+=) or Alt+N.
-const isAddShortcut = (e) =>
+export const isAddShortcut = (e) =>
   (e.ctrlKey && !e.altKey && (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd'))
   || (e.altKey && !e.ctrlKey && (e.key === 'n' || e.key === 'N'));
 

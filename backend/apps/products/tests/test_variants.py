@@ -187,6 +187,41 @@ class BulkSaveTests(APITestCase):
                          'variants': [{'attributes': {'color': 'Gold', 'size': 'M'}}]}, 400)
         self.assertIn('attributes', res.data['row_errors']['0'])
 
+    def test_invalid_colour_is_a_row_error_and_nothing_saved(self):
+        for bad in ({'attributes': {'color': {'id': 1}}}, {'attributes': ['Black']}, {'color': ['Black']},
+                    {'attributes': {'colour': 'x' * 101}}):
+            res = self.save({'group': {'name': 'Bad Colour'}, 'variants': [bad, {'attributes': {'color': 'Blue'}}]}, 400)
+            self.assertEqual(list(res.data['row_errors']), ['0'], bad)
+            self.assertIn('attributes', res.data['row_errors']['0'])
+        self.assertFalse(Product.objects.exists())
+
+    def test_colour_is_optional(self):
+        self.save({'group': {'name': 'No Colour', 'base_sku': 'NC', 'attribute_keys': ['size']},
+                   'variants': [{'attributes': {'size': s}} for s in ('S', 'M')]}, 201)
+        self.save({'group': {'name': 'Plain'}, 'variants': [{}]}, 201)
+        self.assertEqual(set(Product.objects.values_list('color', flat=True)), {None})
+        self.assertEqual(set(Product.objects.filter(sku__startswith='NC').values_list('sku', flat=True)), {'NC-S', 'NC-M'})
+
+    def test_saving_generated_colours_again_adds_only_the_new_one(self):
+        rows = [{'attributes': {'color': c}, 'mrp': 1500, 'sales_price': 1200} for c in ('Black', 'Blue', 'Brown')]
+        res = self.save({'context': 'purchase', 'auto_barcode': True, 'group': {'name': 'Tri Frame', 'base_sku': 'TRI'}, 'variants': rows}, 201)
+        gid = res.data['group']['id']
+        again = self.save({'context': 'purchase', 'group_id': gid, 'group': {'name': 'Tri Frame'},
+                           'variants': [{'attributes': {'color': 'BLACK'}}]}, 400)
+        self.assertIn('already exists', again.data['row_errors']['0']['attributes'])
+        self.save({'context': 'purchase', 'auto_barcode': True, 'group_id': gid, 'group': {'name': 'Tri Frame'},
+                   'variants': [{'attributes': {'color': 'Grey'}}]}, 201)
+        saved = Product.objects.filter(variant_group_id=gid)
+        self.assertEqual(sorted(saved.values_list('color', flat=True)), ['Black', 'Blue', 'Brown', 'Grey'])
+        self.assertEqual(len(set(saved.values_list('sku', flat=True))), 4)
+        self.assertEqual(len(set(saved.values_list('barcode', flat=True))), 4)
+
+    def test_hierarchy_lists_colours_in_use(self):
+        for i, (colour, active) in enumerate([('Black', True), ('Black', True), ('black', False), ('Teal', False), ('', True), (None, True)]):
+            Product.objects.create(name=f'H{i}', sku=f'H-{i}', color=colour, is_active=active)
+        colours = self.client.get(f'{URL}hierarchy/').data['colors']
+        self.assertEqual(colours, [{'name': 'Black', 'count': 3}, {'name': 'Teal', 'count': 1}])
+
     def test_search_list_counts_each_variant_once(self):
         self.save({'group': {'name': 'Count Frame', 'base_sku': 'CNT'}, 'variants': frame_rows()}, 201)
         for params in ({}, {'search': 'CNT'}, {'search': 'Count'}):

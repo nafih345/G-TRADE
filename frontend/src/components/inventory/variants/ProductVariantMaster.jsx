@@ -33,6 +33,8 @@ import {
 import VariantGrid from './VariantGrid';
 import VariantGenerator from './VariantGenerator';
 import VariantImportDialog from './VariantImportDialog';
+import ColourField from './ColourField';
+import { COLOUR, colourValues, generationAxes, otherAxes, staleColourRows, withColours, withOtherAxes } from './colourOptions';
 import { VARIANT_SHORTCUTS, useVariantShortcuts } from './variantShortcuts';
 import {
   attributeMeta, baseSkuFromName, buildVariantSku, cartesian, combinationCount, defaultAttributesForCategory,
@@ -132,7 +134,12 @@ export default function ProductVariantMaster({
   const [parent, setParent] = useState(blankParent);
   const [defaults, setDefaults] = useState(blankDefaults);
   const [groupId, setGroupId] = useState(null);
+  // Variant attributes with their values. Colour is one of them but is edited in Product information
+  // (ColourField); switching it off keeps the picked colours here, they just stop generating.
   const [axes, setAxes] = useState([]);
+  const [colorOn, setColorOn] = useState(false);
+  const [usedColours, setUsedColours] = useState([]);
+  const axesTouchedRef = useRef(false); // the user chose the attributes: the category no longer suggests them
   const [rows, setRows] = useState([]);
   const [removedIds, setRemovedIds] = useState([]);
   const [selected, setSelected] = useState(() => new Set());
@@ -198,7 +205,8 @@ export default function ProductVariantMaster({
   // ------------------------------------------------------------------ open / load
 
   const resetAll = useCallback(() => {
-    setParent(blankParent()); setDefaults(blankDefaults()); setGroupId(null); setAxes([]); setRows([]);
+    setParent(blankParent()); setDefaults(blankDefaults()); setGroupId(null); setAxes([]); setColorOn(false); setRows([]);
+    axesTouchedRef.current = false;
     setRemovedIds([]); setSelected(new Set()); setFilter(''); setSort(null); setServerErrors({}); setGroupErrors({});
     setSkuPreview({}); setBarcodePreview({}); setDirty(false); setLoadedTemplate(null); setActiveRow(-1); setRepeat('1'); tokenRef.current = null;
   }, []);
@@ -223,6 +231,8 @@ export default function ProductVariantMaster({
     const keys = [...(data.attribute_keys || [])];
     loaded.forEach(r => Object.keys(r.attributes).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
     setAxes(keys.map(k => ({ key: k, values: Array.from(new Set(loaded.map(r => r.attributes[k]).filter(Boolean))) })));
+    setColorOn(keys.includes(COLOUR));
+    axesTouchedRef.current = true;
     setRemovedIds([]); setSelected(new Set()); setServerErrors({}); setGroupErrors({}); setDirty(false);
     tokenRef.current = null;
   }, []);
@@ -262,7 +272,7 @@ export default function ProductVariantMaster({
       setTaxOptions(Array.from(new Set([...TAX_DEFAULTS, ...rates])).sort((a, b) => a - b));
     }).catch(() => {});
     axios.get(TEMPLATE_API).then(r => setTemplates(r.data?.results || r.data || [])).catch(() => setTemplates([]));
-    axios.get(`${API}hierarchy/`).then(r => setHierarchy(r.data?.categories || {})).catch(() => setHierarchy({}));
+    axios.get(`${API}hierarchy/`).then(r => { setHierarchy(r.data?.categories || {}); setUsedColours(r.data?.colors || []); }).catch(() => { setHierarchy({}); setUsedColours([]); });
   }, [open, initialGroupId, initialProductId, context, resetAll, loadGroup]);
 
   // Existing-product finder (parents + stand-alone products).
@@ -292,11 +302,18 @@ export default function ProductVariantMaster({
 
   // ------------------------------------------------------------------ derived
 
+  // Product information fields: which show and in what order (Purchase Details stay fixed).
+  const headerLayout = useFieldLayout(SCREEN_KEYS.variantHeader, VARIANT_HEADER_CATALOG);
+  const colorShown = headerLayout.fields.some(f => f.key === COLOUR && f.visible);
+  const colorActive = colorOn && colorShown;
+  const genAxes = useMemo(() => generationAxes(axes, colorActive), [axes, colorActive]);
+
   const attrKeys = useMemo(() => {
     const keys = axes.map(a => a.key).filter(Boolean);
     rows.forEach(r => Object.keys(r.attributes || {}).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
-    return keys;
-  }, [axes, rows]);
+    // Colour switched off: no Colour column / attribute, unless rows (saved variants) carry one.
+    return colorActive || rows.some(r => r.attributes?.color) ? keys : keys.filter(k => k !== COLOUR);
+  }, [axes, rows, colorActive]);
 
   const grouped = Boolean(groupId || (parent.name.trim() && (rows.length > 1 || rows.some(r => Object.keys(r.attributes || {}).length))));
   const baseSku = parent.base_sku.trim() || (parent.name.trim() ? baseSkuFromName(parent.name) : '');
@@ -381,8 +398,6 @@ export default function ProductVariantMaster({
     .map(f => (f.key === 'qty' ? { ...f, label: isPurchase ? 'Purchase Qty' : 'Opening Qty' } : f)), [attrKeys, isPurchase]);
   const gridLayout = useFieldLayout(SCREEN_KEYS.grid, gridFieldCatalog, { initial: legacyGridLayout });
   const colVis = useMemo(() => Object.fromEntries(gridLayout.fields.map(f => [f.key, f.visible])), [gridLayout.fields]);
-  // Product information fields: which show and in what order (Purchase Details stay fixed).
-  const headerLayout = useFieldLayout(SCREEN_KEYS.variantHeader, VARIANT_HEADER_CATALOG);
   const [headerMenu, setHeaderMenu] = useState(null);
 
   // Product Name is optional: a row without one (and no Product Name above) is saved as
@@ -546,7 +561,7 @@ export default function ProductVariantMaster({
 
   const repeatCount = Math.max(1, Math.min(500, parseInt(repeat, 10) || 1));
   const generate = async () => {
-    let combos = cartesian(axes);
+    let combos = cartesian(genAxes);
     if (!combos.length) {
       // No attribute values: "Add multiple times" still repeats the product itself.
       combos = [{}];
@@ -581,7 +596,6 @@ export default function ProductVariantMaster({
     setDirty(true);
   };
 
-  // Category picks the starting attributes when none are chosen yet.
   // Unsaved rows still holding the old header value (or the old auto name) take the new one.
   const followParent = (field, value) => {
     const old = parent[field];
@@ -595,12 +609,22 @@ export default function ProductVariantMaster({
     }
   };
 
+  // Category suggests the starting attributes until the user picks some.
   const setCategory = (category) => {
     followParent('category', category);
     setParent(p => ({ ...p, category }));
     setDirty(true);
-    if (!axes.length && !rows.length && category) setAxes(defaultAttributesForCategory(category).map(key => ({ key, values: [] })));
+    if (!axesTouchedRef.current && !rows.length) {
+      const keys = category ? defaultAttributesForCategory(category) : [];
+      setAxes(keys.map(key => ({ key, values: [] })));
+      setColorOn(keys.includes(COLOUR));
+    }
   };
+
+  const toggleColor = (on) => { axesTouchedRef.current = true; setColorOn(on); setDirty(true); };
+  const setColours = (values) => { axesTouchedRef.current = true; setAxes(prev => withColours(prev, values, { append: Boolean(groupId) })); setDirty(true); };
+  const colours = colourValues(axes);
+  const staleColours = staleColourRows(rows, axes, colorActive);
 
   const setParentField = (field) => (value) => { followParent(field, value); setParent(p => ({ ...p, [field]: value })); setGroupErrors(g => ({ ...g, [field]: undefined })); setDirty(true); };
 
@@ -832,16 +856,18 @@ export default function ProductVariantMaster({
     if (!open || !dirty || groupId) return undefined;
     const t = setTimeout(() => {
       const unsaved = rows.filter(r => !r.id).slice(0, DRY_RUN_MAX_ROWS);
-      writeJson(DRAFT_KEY(context), { savedAt: new Date().toISOString(), parent, defaults, axes, rows: unsaved });
+      writeJson(DRAFT_KEY(context), { savedAt: new Date().toISOString(), parent, defaults, axes, colorOn, rows: unsaved });
     }, 1000);
     return () => clearTimeout(t);
-  }, [open, dirty, groupId, rows, parent, defaults, axes, context]);
+  }, [open, dirty, groupId, rows, parent, defaults, axes, colorOn, context]);
 
   const restoreDraft = () => {
     if (!draft) return;
     setParent({ ...blankParent(), ...draft.parent });
     setDefaults({ ...blankDefaults(), ...draft.defaults });
     setAxes(draft.axes || []);
+    setColorOn(draft.colorOn ?? colourValues(draft.axes || []).length > 0);
+    axesTouchedRef.current = true;
     setRows((draft.rows || []).map(r => ({ ...makeRow(), ...r, _rid: newRid(), id: null })));
     setDraft(null);
     setDirty(true);
@@ -868,7 +894,7 @@ export default function ProductVariantMaster({
   const templateConfig = () => ({
     category: parent.category, sub_category: parent.sub_category, group: parent.group, brand: parent.brand,
     unit: parent.unit, hsn_code: parent.hsn_code, tax_percent: parent.tax_percent,
-    axes: axes.map(a => ({ key: a.key, label: a.label, values: a.values })),
+    axes: genAxes.map(a => ({ key: a.key, label: a.label, values: a.values })),
     sku_rule: { base_sku: parent.base_sku },
     columns: colVis,
     column_order: gridLayout.fields.map(f => f.key),
@@ -883,7 +909,11 @@ export default function ProductVariantMaster({
       brand: c.brand ?? p.brand, unit: c.unit ?? p.unit, hsn_code: c.hsn_code ?? p.hsn_code,
       tax_percent: c.tax_percent ?? p.tax_percent, base_sku: p.base_sku || c.sku_rule?.base_sku || '',
     }));
-    if (Array.isArray(c.axes)) setAxes(c.axes.map(a => ({ key: a.key, label: a.label, values: a.values || [] })));
+    if (Array.isArray(c.axes)) {
+      setAxes(c.axes.map(a => ({ key: a.key, label: a.label, values: a.values || [] })));
+      setColorOn(c.axes.some(a => a.key === COLOUR));
+      axesTouchedRef.current = true;
+    }
     if (c.columns || Array.isArray(c.column_order)) {
       const vis = c.columns || {};
       const order = Array.isArray(c.column_order) ? c.column_order : [];
@@ -958,6 +988,8 @@ export default function ProductVariantMaster({
       imported.forEach(r => Object.keys(r.attributes).forEach(k => { if (!keys.has(k)) { keys.add(k); next.push({ key: k, values: [] }); } }));
       return next.map(a => ({ ...a, values: Array.from(new Set([...a.values, ...imported.map(r => r.attributes[a.key]).filter(Boolean)])) }));
     });
+    if (imported.some(r => r.attributes.color)) setColorOn(true);
+    axesTouchedRef.current = true;
     setDirty(true);
     notify(`${imported.length} row${imported.length === 1 ? '' : 's'} loaded — review and save.`, 'info');
   };
@@ -1144,6 +1176,12 @@ export default function ProductVariantMaster({
                         {taxOptions.map(t => <MenuItem key={t} value={t}>{t}%</MenuItem>)}
                       </TextField></>
     ) },
+    color: { grid: { xs: 12, md: 8 }, el: (
+      <ColourField
+        on={colorOn} onToggle={toggleColor} value={colours} onChange={setColours} used={usedColours}
+        note={staleColours ? `${staleColours} generated row${staleColours === 1 ? '' : 's'} below still ${staleColours === 1 ? 'has' : 'have'} a color that is no longer selected. Press Regenerate variants to update the list.` : ''}
+      />
+    ) },
     description: { grid: { xs: 12, sm: 8, md: 6 }, el: (
       <><TextField fullWidth size="small" label="Product Description" value={parent.description} onChange={(e) => setParentField('description')(e.target.value)} /></>
     ) },
@@ -1154,6 +1192,10 @@ export default function ProductVariantMaster({
       <><FormControlLabel sx={{ m: 0 }} control={<Switch size="small" checked={parent.is_active} onChange={(e) => setParentField('is_active')(e.target.checked)} />} label={parent.is_active ? 'Active' : 'Inactive'} /></>
     ) },
   });
+
+  const colourNote = !colorShown ? 'Color is hidden in Customize Fields, so variants are generated without a color.'
+    : !colorOn ? 'Color is OFF in Product information, so variants are generated without a color.'
+      : colours.length ? `Colors from Product information: ${colours.join(', ')}` : 'Color is ON. Pick colors in Product information to generate a variant for each.';
 
   const title = groupId ? `Manage Variants — ${parent.name || 'Product'}` : 'Add Multiple Items';
 
@@ -1257,8 +1299,10 @@ export default function ProductVariantMaster({
                 <Collapse in={genOpen}>
                   <Box ref={genRef}>
                     <VariantGenerator
-                      axes={axes}
-                      setAxes={(a) => { setAxes(a); setDirty(true); }}
+                      axes={otherAxes(axes)}
+                      allAxes={genAxes}
+                      colourNote={colourNote}
+                      setAxes={(a) => { axesTouchedRef.current = true; setAxes(prev => withOtherAxes(prev, a)); setDirty(true); }}
                       onGenerate={generate}
                       onClearGenerated={clearGenerated}
                       onAddRows={addBlankRows}
@@ -1271,8 +1315,8 @@ export default function ProductVariantMaster({
                     />
                   </Box>
                 </Collapse>
-                {!genOpen && combinationCount(axes) > 0 && (
-                  <Typography variant="caption" color="text.secondary">{axes.map(a => `${attributeMeta(a.key).label}: ${a.values.length}`).join(' · ')}</Typography>
+                {!genOpen && combinationCount(genAxes) > 0 && (
+                  <Typography variant="caption" color="text.secondary">{genAxes.map(a => `${attributeMeta(a.key).label}: ${a.values.length}`).join(' · ')}</Typography>
                 )}
               </Section>
 

@@ -46,7 +46,7 @@ const CATEGORY_ATTRIBUTES = [
 ];
 export const defaultAttributesForCategory = (category) => {
   const hit = CATEGORY_ATTRIBUTES.find(([re]) => re.test(category || ''));
-  return hit ? hit[1] : ['color', 'size'];
+  return hit ? hit[1] : ['size']; // Color is optional: its ON/OFF switch is in Product information
 };
 
 export const titleCase = (s) => String(s || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
