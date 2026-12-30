@@ -58,6 +58,7 @@ STAGE_DELIVERED = 'DELIVERED_POSTED'
 STAGE_BILLED = 'BILLED'              # billed without delivery tracking (posted on billing)
 STAGE_UNDELIVERED = 'UNDELIVERED'
 STAGE_CANCELLED = 'CANCELLED'
+STAGE_OTHER = 'OTHER'                # a status from before the server controlled them (Draft, blank, ...)
 
 
 def feature_enabled(tenant_id=None):
@@ -85,22 +86,25 @@ def stock_reasons(inv):
 
 
 def order_stage(order, invoice=None):
-    from .wholesale_orders import ORDER_BILLED, ORDER_CANCELLED, ORDER_CONFIRMED, ORDER_UNDELIVERED
-    if order.status == ORDER_CONFIRMED:
+    from .wholesale_orders import (
+        ORDER_BILLED, ORDER_CANCELLED, ORDER_CONFIRMED, ORDER_UNDELIVERED, canonical_status,
+    )
+    status = canonical_status(order.status)
+    if status == ORDER_CONFIRMED:
         return STAGE_CONFIRMED
-    if order.status == ORDER_CANCELLED:
+    if status == ORDER_CANCELLED:
         return STAGE_CANCELLED
-    if order.status == ORDER_UNDELIVERED:
+    if status == ORDER_UNDELIVERED:
         return STAGE_UNDELIVERED
-    if order.status == ORDER_BILLED:
+    if status == ORDER_BILLED:
         inv = invoice if invoice is not None else getattr(order, 'invoice', None)
-        status = getattr(inv, 'delivery_status', None)
-        if status == PENDING:
+        delivery = getattr(inv, 'delivery_status', None)
+        if delivery == PENDING:
             return STAGE_PENDING
-        if status == DELIVERED:
+        if delivery == DELIVERED:
             return STAGE_DELIVERED
         return STAGE_BILLED
-    return order.status
+    return STAGE_OTHER
 
 
 # ---------------------------------------------------------------------------
@@ -168,8 +172,9 @@ def _actor(user):
 
 
 def _parse_day(value, invoice):
+    from apps.company.localization import business_today
     if value in (None, ''):
-        return timezone.localdate()
+        return business_today()
     if isinstance(value, date_cls):
         day = value
     else:
@@ -177,7 +182,7 @@ def _parse_day(value, invoice):
             day = date_cls.fromisoformat(str(value)[:10])
         except ValueError:
             raise ValidationError({'delivery_date': 'Enter the delivery date as YYYY-MM-DD.'})
-    if day > timezone.localdate():
+    if day > business_today():
         raise ValidationError({'delivery_date': 'The delivery date cannot be in the future.'})
     if invoice.invoice_date and day < invoice.invoice_date:
         raise ValidationError({'delivery_date': (
@@ -258,7 +263,7 @@ def cancel_delivery(order_id, *, reason='', user=None, request=None):
                                 'delivery_updated_at', 'delivery_updated_by', 'updated_at'])
     # Everything the bill held goes back (restores never trip the negative-stock guard).
     sync_wholesale_invoice_stock(invoice, request, enforce_stock=False)
-    link_invoice_orders(invoice)  # the order closes as UNDELIVERED
+    link_invoice_orders(invoice, request)  # the order closes as UNDELIVERED
     order.refresh_from_db()
     # Money already collected against the bill stays on the dealer's account as an advance.
     received = sum((c.amount_paid or 0) for c in WholesalePaymentCollection.objects.filter(

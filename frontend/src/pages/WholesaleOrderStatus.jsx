@@ -3,9 +3,9 @@
 // Module feature `wholesale_order_status` (Client Management → Modules → Wholesale Distribution);
 // the sidebar item and this route are hidden / refused while it is off, and so is its API.
 //
-//   Left:  dealers / shops with open orders — Confirmed (not billed) and Pending Delivery (billed,
+//   Top:   dealers / shops with orders (Open = only those with something pending) — Confirmed (not billed) and Pending Delivery (billed,
 //          stock out, not in Accounts yet).
-//   Right: the selected dealer's orders, filtered by stage, with the actions each stage allows:
+//   Below: every dealer's orders, or the selected dealer's, by stage, with the actions each stage allows:
 //            Confirmed          Edit (Wholesale Orders editor) · Order to Sale (Wholesale POS)
 //            Pending Delivery   Delivered / Post  → posts the bill to Accounts, stock untouched
 //                               Not Delivered     → voids the bill, stock back, nothing posted
@@ -20,7 +20,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Box, Paper, Typography, Stack, Button, TextField, InputAdornment, Table, TableHead, TableBody,
   TableRow, TableCell, TableContainer, IconButton, Tooltip, Chip, Grid, CircularProgress, Alert,
-  ToggleButton, ToggleButtonGroup, Dialog, DialogTitle, DialogContent, DialogActions,
+  ToggleButton, ToggleButtonGroup, Dialog, DialogTitle, DialogContent, DialogActions, TablePagination,
 } from '@mui/material';
 import {
   Search as SearchIcon, Refresh as RefreshIcon, Edit as EditIcon, PointOfSale as SaleIcon,
@@ -28,19 +28,18 @@ import {
 } from '@mui/icons-material';
 import axios from 'axios';
 import { WHOLESALE_API } from './wholesale/wholesaleConstants';
-import { ORDER_STAGES, STAGE_FILTERS, stageActions } from './wholesale/wholesaleOrders';
+import { ORDER_STAGES, STAGE_FILTERS, latestOnly, stageActions, stageCounts } from './wholesale/wholesaleOrders';
 import { navScopeProps, navDialogProps } from './wholesale/keyboardNav';
 import { describeApiError } from '../utils/apiWriteGuard';
 import { notify } from '../utils/notify';
-import { formatCurrency } from '../utils/localeFormat.js';
+import { businessToday as today, formatCurrency, shortDay as fmtDate } from '../utils/localeFormat.js';
 
 const API = `${WHOLESALE_API}/order-status`;
+const PAGE_SIZE = 100;
 const money = (n) => formatCurrency(parseFloat(n) || 0);
 const HEAD_SX = { bgcolor: '#0f172a', color: '#fff', fontWeight: 800, fontSize: '0.72rem', py: 0.8, whiteSpace: 'nowrap' };
 const CELL_SX = { fontSize: '0.8rem', py: 0.6, overflow: 'hidden', textOverflow: 'ellipsis' };
 const ROW_FOCUS_SX = { cursor: 'pointer', '&:focus': { outline: '2px solid #2563eb', outlineOffset: -2, bgcolor: '#eff6ff' } };
-const today = () => new Date().toISOString().split('T')[0];
-const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const errText = (e, fallback) => (typeof e?.response?.data?.detail === 'string' && e.response.data.detail)
   || (typeof e?.response?.data?.delivery_date === 'string' && e.response.data.delivery_date)
   || (Array.isArray(e?.response?.data?.delivery_date) && e.response.data.delivery_date.join(' '))
@@ -67,12 +66,14 @@ export default function WholesaleOrderStatus() {
   const [dealersLoading, setDealersLoading] = useState(true);
   const [dealerError, setDealerError] = useState('');
   const [dealerSearch, setDealerSearch] = useState('');
-  const [scope, setScope] = useState('active');
-  const [selected, setSelected] = useState(null); // dealer id
+  const [scope, setScope] = useState('all');
+  const [selected, setSelected] = useState(null); // dealer id; null = every dealer
 
-  // ---- orders of the selected dealer ----
+  // ---- orders of the selected dealer, or of all of them ----
   const [orders, setOrders] = useState([]);
-  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [orderCount, setOrderCount] = useState(0);
+  const [page, setPage] = useState(0);
+  const [ordersLoading, setOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState('');
   const [stageKey, setStageKey] = useState('PENDING');
   const [highlight, setHighlight] = useState(''); // order id to focus once loaded
@@ -86,39 +87,47 @@ export default function WholesaleOrderStatus() {
   const [cancelReason, setCancelReason] = useState('');
 
   const searchRef = useRef(null);
-  const reloadToken = useRef(0);
+  const beginDealers = useRef(latestOnly()).current;
+  const beginOrders = useRef(latestOnly()).current;
 
   const loadDealers = useCallback(async () => {
+    const isCurrent = beginDealers();
     setDealersLoading(true);
     setDealerError('');
     try {
-      const { data } = await axios.get(`${API}/dealers/`, { params: { scope } });
-      setDealers(Array.isArray(data) ? data : []);
+      const { data } = await axios.get(`${API}/dealers/`, { params: { scope: 'all' } });
+      if (isCurrent()) setDealers(Array.isArray(data) ? data : []);
     } catch (e) {
-      setDealerError(errText(e, 'Could not load dealers.'));
+      if (isCurrent()) { setDealers([]); setDealerError(errText(e, 'Could not load dealers.')); }
     } finally {
-      setDealersLoading(false);
+      if (isCurrent()) setDealersLoading(false);
     }
-  }, [scope]);
+  }, [beginDealers]);
 
-  const loadOrders = useCallback(async (dealerId, key) => {
-    if (!dealerId) { setOrders([]); return; }
-    const token = ++reloadToken.current;
-    setOrdersLoading(true);
+  const loadOrders = useCallback(async (dealerId, key, pageNo, quiet = false) => {
+    const isCurrent = beginOrders();
+    if (!quiet) setOrdersLoading(true); // quiet: refresh without blanking the table
     setOrdersError('');
     const stage = (STAGE_FILTERS.find(([k]) => k === key) || [])[2] || '';
     try {
-      const { data } = await axios.get(`${API}/orders/`, { params: { dealer: dealerId, ...(stage ? { stage } : {}) } });
-      if (token === reloadToken.current) setOrders(Array.isArray(data) ? data : []);
+      const { data } = await axios.get(`${API}/orders/`, { params: { page: pageNo + 1, page_size: PAGE_SIZE, ...(dealerId ? { dealer: dealerId } : {}), ...(stage ? { stage } : {}) } });
+      if (!isCurrent()) return;
+      setOrders(data?.results || []);
+      setOrderCount(data?.count || 0);
     } catch (e) {
-      if (token === reloadToken.current) setOrdersError(errText(e, 'Could not load the orders.'));
+      if (!isCurrent()) return;
+      // The last page can vanish when its only order leaves this view.
+      if (e?.response?.status === 404 && pageNo > 0) { setPage(pageNo - 1); return; }
+      setOrders([]);
+      setOrderCount(0);
+      setOrdersError(errText(e, 'Could not load the orders.'));
     } finally {
-      if (token === reloadToken.current) setOrdersLoading(false);
+      if (isCurrent()) setOrdersLoading(false);
     }
-  }, []);
+  }, [beginOrders]);
 
   useEffect(() => { loadDealers(); }, [loadDealers]);
-  useEffect(() => { loadOrders(selected, stageKey); }, [selected, stageKey, loadOrders]);
+  useEffect(() => { loadOrders(selected, stageKey, page); }, [selected, stageKey, page, loadOrders]);
 
   // Deep link ?dealer=<id>&order=<id> (back from the POS / the order editor).
   useEffect(() => {
@@ -129,6 +138,7 @@ export default function WholesaleOrderStatus() {
     navigate(location.pathname, { replace: true });
     setSelected(dealer);
     setStageKey('PENDING');
+    setPage(0);
     setHighlight(order);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search]);
@@ -143,11 +153,14 @@ export default function WholesaleOrderStatus() {
 
   const shownDealers = useMemo(() => {
     const q = dealerSearch.trim().toLowerCase();
-    if (!q) return dealers;
-    return dealers.filter(d => [d.dealer_name, d.dealer_code, d.phone, d.city].some(v => String(v || '').toLowerCase().includes(q)));
-  }, [dealers, dealerSearch]);
+    const inScope = scope === 'active' ? dealers.filter(d => d.pending_orders) : dealers;
+    if (!q) return inScope;
+    return inScope.filter(d => [d.dealer_name, d.dealer_code, d.phone, d.city].some(v => String(v || '').toLowerCase().includes(q)));
+  }, [dealers, dealerSearch, scope]);
 
   const selectedDealer = useMemo(() => dealers.find(d => d.dealer === selected) || null, [dealers, selected]);
+
+  const counts = useMemo(() => stageCounts(selected ? dealers.filter(d => d.dealer === selected) : dealers), [dealers, selected]);
 
   const totals = useMemo(() => dealers.reduce((a, d) => ({
     dealers: a.dealers + (d.pending_orders ? 1 : 0),
@@ -157,10 +170,12 @@ export default function WholesaleOrderStatus() {
     pendingValue: a.pendingValue + (parseFloat(d.pending_delivery_value) || 0),
   }), { dealers: 0, confirmed: 0, confirmedValue: 0, pending: 0, pendingValue: 0 }), [dealers]);
 
-  const refresh = () => { loadDealers(); loadOrders(selected, stageKey); };
+  const refresh = () => { loadDealers(); loadOrders(selected, stageKey, page); };
+  const pickStage = (key) => { setStageKey(key); setPage(0); };
 
   const openDealer = (d, focusOrders = false) => {
     setSelected(d.dealer);
+    setPage(0);
     if (focusOrders) setHighlight('__first__');
   };
 
@@ -175,8 +190,7 @@ export default function WholesaleOrderStatus() {
     if (parseFloat(data?.received_kept) > 0) {
       notify(`${money(data.received_kept)} already received on this bill stays on the dealer's account as an advance.`, 'info');
     }
-    loadDealers();
-    loadOrders(selected, stageKey);
+    refresh();
     setHighlight(o.id);
   };
 
@@ -274,6 +288,14 @@ export default function WholesaleOrderStatus() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // Orders saved or billed on another screen / computer show up when the user comes back here.
+  useEffect(() => {
+    if (deliverFor || cancelFor) return undefined;
+    const onFocus = () => { loadDealers(); loadOrders(selected, stageKey, page, true); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  });
+
   useEffect(() => { setTimeout(() => searchRef.current?.focus(), 80); }, []);
 
   // ======================================================================================
@@ -318,7 +340,7 @@ export default function WholesaleOrderStatus() {
               />
               </Stack>
             </Box>
-            {dealerError && <Alert severity="error" sx={{ m: 1 }}>{dealerError}</Alert>}
+            {dealerError && <Alert severity="error" sx={{ m: 1 }} action={<Button color="inherit" size="small" onClick={refresh}>Retry</Button>}>{dealerError}</Alert>}
             <TableContainer sx={{ maxHeight: 300 }}>
               <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }} aria-label="Dealers with orders">
                 <TableHead>
@@ -333,7 +355,7 @@ export default function WholesaleOrderStatus() {
                   {dealersLoading && !dealers.length && (
                     <TableRow><TableCell colSpan={4} align="center" sx={{ py: 4 }}><CircularProgress size={22} /></TableCell></TableRow>
                   )}
-                  {!dealersLoading && !shownDealers.length && (
+                  {!dealersLoading && !dealerError && !shownDealers.length && (
                     <TableRow><TableCell colSpan={4} align="center" sx={{ py: 4, color: 'text.secondary', fontSize: '0.8rem' }}>
                       {dealerSearch ? `No dealer matches “${dealerSearch}”.` : scope === 'active' ? 'No dealer has open orders.' : 'No wholesale orders yet.'}
                     </TableCell></TableRow>
@@ -372,7 +394,7 @@ export default function WholesaleOrderStatus() {
               <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1} alignItems={{ lg: 'center' }}>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography fontWeight={900} noWrap>
-                    {selectedDealer ? selectedDealer.dealer_name : selected ? 'Orders' : 'Select a dealer / shop'}
+                    {selectedDealer ? selectedDealer.dealer_name : selected ? 'Orders' : 'All dealers / shops'}
                   </Typography>
                   {selectedDealer && (
                     <Typography variant="caption" color="text.secondary" noWrap component="div">
@@ -380,14 +402,15 @@ export default function WholesaleOrderStatus() {
                     </Typography>
                   )}
                 </Box>
-                <ToggleButtonGroup size="small" exclusive value={stageKey} onChange={(_, v) => v && setStageKey(v)} sx={{ flexWrap: 'wrap' }}>
-                  {STAGE_FILTERS.map(([k, label]) => (
-                    <ToggleButton key={k} value={k} sx={{ fontWeight: 800, textTransform: 'none', py: 0.2, px: 1 }}>{label}</ToggleButton>
+                {selected && <Button size="small" onClick={() => { setSelected(null); setPage(0); }} sx={{ fontWeight: 800, textTransform: 'none' }}>Show all dealers</Button>}
+                <ToggleButtonGroup size="small" exclusive value={stageKey} onChange={(_, v) => v && pickStage(v)} sx={{ flexWrap: 'wrap' }}>
+                  {STAGE_FILTERS.filter(([k]) => k !== 'OTHER' || stageKey === 'OTHER' || counts.OTHER > 0).map(([k, label]) => (
+                    <ToggleButton key={k} value={k} sx={{ fontWeight: 800, textTransform: 'none', py: 0.2, px: 1 }}>{label} ({counts[k]})</ToggleButton>
                   ))}
                 </ToggleButtonGroup>
               </Stack>
             </Box>
-            {ordersError && <Alert severity="error" sx={{ m: 1 }}>{ordersError}</Alert>}
+            {ordersError && <Alert severity="error" sx={{ m: 1 }} action={<Button color="inherit" size="small" onClick={refresh}>Retry</Button>}>{ordersError}</Alert>}
             <TableContainer sx={{ maxHeight: 480 }}>
               <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }} aria-label="Orders of the dealer">
                 <TableHead>
@@ -401,18 +424,13 @@ export default function WholesaleOrderStatus() {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {!selected && (
-                    <TableRow><TableCell colSpan={6} align="center" sx={{ py: 6, color: 'text.secondary', fontSize: '0.85rem' }}>
-                      Pick a dealer on the left (↑/↓ then Enter) to see their orders.
-                    </TableCell></TableRow>
-                  )}
-                  {selected && ordersLoading && (
+                  {ordersLoading && (
                     <TableRow><TableCell colSpan={6} align="center" sx={{ py: 4 }}><CircularProgress size={22} /></TableCell></TableRow>
                   )}
-                  {selected && !ordersLoading && !orders.length && (
+                  {!ordersLoading && !ordersError && !orders.length && (
                     <TableRow><TableCell colSpan={6} align="center" sx={{ py: 4, color: 'text.secondary', fontSize: '0.85rem' }}>No orders in this view.</TableCell></TableRow>
                   )}
-                  {selected && !ordersLoading && orders.map((o, idx) => {
+                  {!ordersLoading && orders.map((o, idx) => {
                     const st = ORDER_STAGES[o.stage] || { label: o.stage, short: o.stage, color: 'default' };
                     const can = stageActions(o.stage);
                     const busy = busyId === o.id;
@@ -422,7 +440,7 @@ export default function WholesaleOrderStatus() {
                         onDoubleClick={() => primaryAction(o)} sx={ROW_FOCUS_SX}>
                         <TableCell sx={CELL_SX}>
                           <Typography variant="body2" fontWeight={800} sx={{ fontFamily: 'monospace' }} noWrap>{o.order_number}</Typography>
-                          <Typography variant="caption" color="text.secondary" noWrap component="div">{fmtDate(o.order_date)}</Typography>
+                          <Typography variant="caption" color="text.secondary" noWrap component="div" title={o.dealer_name}>{fmtDate(o.order_date)}{selected ? '' : ` · ${o.dealer_name}`}</Typography>
                         </TableCell>
                         <TableCell sx={CELL_SX} align="right">
                           {o.item_count}<Typography variant="caption" color="text.secondary" component="div">{o.units} unit(s)</Typography>
@@ -479,6 +497,10 @@ export default function WholesaleOrderStatus() {
                 </TableBody>
               </Table>
             </TableContainer>
+            {orderCount > PAGE_SIZE && (
+              <TablePagination component="div" count={orderCount} page={page} onPageChange={(_, p) => setPage(p)}
+                rowsPerPage={PAGE_SIZE} rowsPerPageOptions={[PAGE_SIZE]} />
+            )}
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 1.2, py: 0.6, borderTop: '1px solid #e2e8f0' }}>
               ↑/↓ move · <b>Enter</b> To Sale / Delivered · <b>E</b> edit · <b>S</b> to sale · <b>D</b> delivered · <b>N</b> not delivered · <b>Esc</b> back to dealers · <b>F3</b> search · <b>Alt+R</b> refresh
             </Typography>

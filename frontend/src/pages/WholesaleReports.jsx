@@ -4,7 +4,7 @@ import {
   Box, Card, CardContent, Typography, Grid, Button, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, TableFooter, Paper, Dialog,
   DialogTitle, DialogContent, DialogActions, TextField, MenuItem,
-  Stack, Chip, Divider, Avatar, InputAdornment, IconButton, Tooltip, CircularProgress
+  Stack, Chip, Divider, Avatar, InputAdornment, IconButton, Tooltip, CircularProgress, Alert
 } from '@mui/material';
 import {
   Assessment as ReportsIcon,
@@ -18,6 +18,7 @@ import {
   Inventory2 as ProductIcon,
   RequestQuote as GstIcon,
   ReceiptLong as InvoiceIcon,
+  ShoppingCartCheckout as OrderIcon,
   AccountBalanceWallet as OutstandingIcon,
   TrendingUp as TrendingUpIcon,
   Edit as EditIcon,
@@ -35,13 +36,15 @@ import {
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer
 } from 'recharts';
-import { formatCurrency, getTaxLabel, getTaxRegLabel, isGstSplit } from '../utils/localeFormat.js';
+import { businessToday, formatCurrency, getTaxLabel, getTaxRegLabel, isGstSplit } from '../utils/localeFormat.js';
 import { DateRangeBar } from '../components/reports/reportUi';
-import { monthStartYmd, todayYmd } from '../utils/salesReportMath.js';
+import WholesaleOrderReport from './wholesale/WholesaleOrderReport';
+import { describeApiError } from '../utils/apiWriteGuard';
 
 // ---- Report sections available in this hub ----
 const REPORT_TABS = [
   { id: 'sales-register', name: 'Sales Register', icon: <InvoiceIcon /> },
+  { id: 'orders', name: 'Order Report', icon: <OrderIcon /> },
   { id: 'customer-summary', name: 'Customer Summary', icon: <CustomerIcon /> },
   { id: 'product-movement', name: 'Product Movement', icon: <ProductIcon /> },
   { id: 'gst-summary', get name() { return `${getTaxLabel()} Summary`; }, icon: <GstIcon /> },
@@ -64,7 +67,7 @@ function normaliseInvoice(raw) {
   const due = raw.dueAmount ?? Math.max(0, grandTotal - paid);
   return {
     invoiceNo: raw.invoiceNo || raw.id || '—',
-    date: raw.date || new Date().toISOString().split('T')[0],
+    date: raw.date || businessToday(),
     customerName: raw.customer?.name || 'Walk-in Wholesale',
     customerCode: raw.customer?.code || '',
     customerGstin: raw.customer?.gstin || '',
@@ -146,12 +149,15 @@ export default function WholesaleReports() {
   const [customers, setCustomers] = useState([]);
 
   const [activeTab, setActiveTab] = useState('sales-register');
-  const [range, setRange] = useState(() => ({ from: monthStartYmd(), to: todayYmd() }));
+  const [range, setRange] = useState(() => { const to = businessToday(); return { from: `${to.slice(0, 8)}01`, to }; });
   const rangeLabel = range.from === range.to ? range.from : `${range.from} → ${range.to}`;
   const [payModeFilter, setPayModeFilter] = useState('All');
   const [customerFilter, setCustomerFilter] = useState('All');
   const [search, setSearch] = useState('');
   const [detailInvoice, setDetailInvoice] = useState(null);
+  const [syncError, setSyncError] = useState('');
+  const [syncRun, setSyncRun] = useState(0);
+  const onOrders = activeTab === 'orders'; // reads the orders from the server; the rest is bills
 
   // ---- Load data written by the Wholesale POS terminal ----
   // The database is the source of truth (WholesaleInvoice.details + Dealer); the local cache
@@ -166,13 +172,15 @@ export default function WholesaleReports() {
         const rows = await fetchAllPages(axios, `${WHOLESALE_API}/dealers/`);
         if (rows.length) dealers = rows.map(mapDealerFromApi);
       } catch (e) {}
-      const invoices = await syncWholesaleInvoices(axios, dealers);
+      let failed = '';
+      const invoices = await syncWholesaleInvoices(axios, dealers, { onError: (e) => { failed = describeApiError(e, 'Could not load the invoices.'); } });
       if (cancelled) return;
+      setSyncError(failed);
       setCustomers(dealers);
       setInvoicesRaw(invoices);
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [syncRun]);
 
   // Drafts were never billed and cancelled invoices were reversed — neither is revenue.
   const allInvoices = useMemo(() => invoicesRaw
@@ -388,7 +396,7 @@ export default function WholesaleReports() {
           <Button variant="outlined" color="error" size="small" startIcon={<PdfIcon />} onClick={() => window.print()} sx={{ fontWeight: 800, borderRadius: 3 }}>
             Export PDF
           </Button>
-          <Button variant="contained" color="success" size="small" startIcon={<ExcelIcon />} onClick={exportCsv} sx={{ fontWeight: 800, borderRadius: 3, bgcolor: '#10b981', '&:hover': { bgcolor: '#059669' } }}>
+          <Button variant="contained" color="success" size="small" startIcon={<ExcelIcon />} onClick={exportCsv} disabled={onOrders} title={onOrders ? 'Use Export CSV in the Order Report' : ''} sx={{ fontWeight: 800, borderRadius: 3, bgcolor: '#10b981', '&:hover': { bgcolor: '#059669' } }}>
             Export Excel
           </Button>
           <Button variant="outlined" color="primary" size="small" startIcon={<PrintIcon />} onClick={() => window.print()} sx={{ fontWeight: 800, borderRadius: 3 }}>
@@ -400,7 +408,7 @@ export default function WholesaleReports() {
       {/* FILTER TOOLBAR */}
       <Card variant="outlined" sx={{ p: 2, mb: 2.5, borderRadius: 4, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
         <DateRangeBar from={range.from} to={range.to} onChange={setRange} />
-        <Grid container spacing={2} alignItems="center">
+        {!onOrders && <Grid container spacing={2} alignItems="center">
           <Grid item xs={12} sm={6} md={4}>
             <TextField
               fullWidth size="small" placeholder={`Search invoice no, customer, ${getTaxRegLabel()}...`}
@@ -426,11 +434,17 @@ export default function WholesaleReports() {
               {payModes.map(p => <MenuItem key={p} value={p}>{p === 'All' ? 'All Modes' : p}</MenuItem>)}
             </TextField>
           </Grid>
-        </Grid>
+        </Grid>}
       </Card>
 
+      {syncError && !onOrders && (
+        <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setSyncRun(n => n + 1)}>Retry</Button>}>
+          {syncError} Showing the bills saved on this device — some may be missing.
+        </Alert>
+      )}
+
       {/* KPI SCORECARDS */}
-      <Grid container spacing={2} sx={{ mb: 2.5 }}>
+      {!onOrders && <Grid container spacing={2} sx={{ mb: 2.5 }}>
         {[
           { label: 'GROSS TOTAL SALES', value: inr(kpi.revenue), sub: `${kpi.count} invoice(s)`, color: '#2563eb' },
           { label: 'UNITS DISPATCHED', value: kpi.units.toLocaleString('en-IN'), sub: `Avg ticket ${inr0(kpi.avgTicket)}`, color: '#0891b2' },
@@ -446,10 +460,10 @@ export default function WholesaleReports() {
             </Paper>
           </Grid>
         ))}
-      </Grid>
+      </Grid>}
 
       {/* REVENUE TREND */}
-      {trend.length > 1 && (
+      {!onOrders && trend.length > 1 && (
         <Card variant="outlined" sx={{ p: 2, mb: 2.5, borderRadius: 4, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
           <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
             <TrendingUpIcon sx={{ color: 'primary.main', fontSize: 18 }} />
@@ -493,7 +507,7 @@ export default function WholesaleReports() {
       </Card>
 
       {/* REPORT CONTENT */}
-      <Card variant="outlined" sx={{ borderRadius: 4, bgcolor: '#ffffff', borderColor: '#e2e8f0', overflow: 'hidden' }}>
+      {onOrders ? <WholesaleOrderReport range={range} /> : <Card variant="outlined" sx={{ borderRadius: 4, bgcolor: '#ffffff', borderColor: '#e2e8f0', overflow: 'hidden' }}>
         <Box sx={{ p: 2.5, bgcolor: '#0f172a', color: '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
           <Typography variant="subtitle1" fontWeight={850} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             {activeReport.icon} {activeReport.name}
@@ -796,7 +810,7 @@ export default function WholesaleReports() {
             )}
           </TableContainer>
         )}
-      </Card>
+      </Card>}
 
       {/* INVOICE DRILL-DOWN */}
       <Dialog open={!!detailInvoice} onClose={() => setDetailInvoice(null)} maxWidth="md" fullWidth>

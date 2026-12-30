@@ -98,7 +98,7 @@ import {
   DOC_KINDS, STATUS_META, docFromApi, isOpenDoc, orderLineToCartLine, combineReservations,
 } from './wholesale/wholesaleOrders';
 import { useCanViewCost } from '../utils/costVisibility';
-import { currencyPrefix, formatCurrency, getCurrencySymbol, isTaxEnabled, getTaxLabel, getTaxRegLabel, effectiveTaxPercent } from '../utils/localeFormat.js';
+import { addDays, businessToday, currencyPrefix, formatCurrency, getCurrencySymbol, isTaxEnabled, getTaxLabel, getTaxRegLabel, effectiveTaxPercent } from '../utils/localeFormat.js';
 import { mapServiceRecord } from '../utils/billMath.js';
 
 // One "label: value" row used in the credit panel.
@@ -534,7 +534,7 @@ export default function WholesaleSales() {
   // treated as inactive rather than silently discounting the invoice.
   const isSchemeActive = (d) => {
     if (!d) return true;
-    const today = new Date().toISOString().split('T')[0];
+    const today = businessToday();
     if (d.startDate && today < d.startDate) return false;
     if (d.endDate && today > d.endDate) return false;
     return true;
@@ -669,9 +669,7 @@ export default function WholesaleSales() {
 
   const dueDate = useMemo(() => {
     if (paymentCalc.dueAmount <= 0.009) return '';
-    const base = editing?.date ? new Date(editing.date) : new Date();
-    base.setDate(base.getDate() + (parseInt(creditDays) || 0));
-    return base.toISOString().split('T')[0];
+    return addDays(editing?.date || businessToday(), parseInt(creditDays) || 0);
   }, [paymentCalc.dueAmount, creditDays, editing]);
 
   // Outstanding Balance warning color logic
@@ -1208,7 +1206,7 @@ export default function WholesaleSales() {
         dealerDiscountPercent: parseFloat(newDealer.dealerDiscountPercent) || 0,
         creditLimit: parseFloat(newDealer.creditLimit) || 100000, outstanding: 0, openingBalance: 0,
         creditDays: parseInt(newDealer.creditDays) || 30, salesExec: newDealer.salesExec || 'Default Exec',
-        lastPurchaseDate: new Date().toISOString().split('T')[0], totalPurchases: `${getCurrencySymbol()} 0`,
+        lastPurchaseDate: businessToday(), totalPurchases: `${getCurrencySymbol()} 0`,
       };
       const updated = [createdCust, ...customers];
       setCustomers(updated);
@@ -1589,7 +1587,7 @@ export default function WholesaleSales() {
 
   function buildInvoiceObject(status) {
     // An edited invoice keeps its own date (and server row); a new one is dated today.
-    const invoiceDate = editing?.date || new Date().toISOString().split('T')[0];
+    const invoiceDate = editing?.date || businessToday();
     const paid = paymentCalc.paidNow;
 
     return {
@@ -1939,7 +1937,7 @@ export default function WholesaleSales() {
   // share one backend record instead of three parallel ones.
   async function postWholesaleReturn(invoice, amount, reason, actionTaken) {
     const returnNo = `WRET-${Math.floor(100000 + Math.random() * 900000)}`;
-    const record = { id: returnNo, returnNo, date: new Date().toISOString().split('T')[0], invoiceNo: invoice.invoiceNo, customer: invoice.customer, items: invoice.items, amount, reason: reason || actionTaken };
+    const record = { id: returnNo, returnNo, date: businessToday(), invoiceNo: invoice.invoiceNo, customer: invoice.customer, items: invoice.items, amount, reason: reason || actionTaken };
     const returns = readLS(LS_KEYS.returns, []);
     writeLS(LS_KEYS.returns, [record, ...returns]);
     if (isUuid(invoice.customer?.id)) {
@@ -2012,7 +2010,7 @@ export default function WholesaleSales() {
   async function handleRecordPayment({ amount, mode, refNo: recRef, bankAccount }) {
     if (!selectedCustomer) return;
     const receiptNo = `RCPT-${Math.floor(100000 + Math.random() * 900000)}`;
-    const date = new Date().toISOString().split('T')[0];
+    const date = businessToday();
     let offline = false;
     if (isUuid(selectedCustomer.id)) {
       try {

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   availableUnits, buildOrderLine, combineReservations, docFromApi, docToApi, isOpenDoc, lineProblems,
-  lineUnits, orderLineToCartLine, reservedUnits, summarizeLines,
+  lineUnits, latestOnly, orderLineToCartLine, reservedUnits, stageCounts, summarizeLines,
 } from '../../pages/wholesale/wholesaleOrders.js';
+import { addDays, businessToday, shortDay } from '../localeFormat.js';
 
 const product = {
   id: 'p-1', code: 'FR-1', barcode: '890001', name: 'Frame One', brand: 'Acme', modelNo: 'M1', color: 'Black',
@@ -91,4 +92,36 @@ test('orderLineToCartLine keeps the agreed price over the fresh catalogue line',
   const orphan = orderLineToCartLine(orderLine, null, 0);
   assert.equal(orphan.name, 'Frame One');
   assert.equal(orphan.availableStock, 0);
+});
+
+test('a late answer to an earlier filter is ignored', () => {
+  const begin = latestOnly();
+  const pending = begin();
+  assert.equal(pending(), true);
+  const billed = begin();
+  assert.deepEqual([pending(), billed()], [false, true]);
+});
+
+test('every Order Status count comes from the dealer rows, and All is the sum of the stages', () => {
+  const rows = [
+    { confirmed: 2, pending_delivery: 1, delivered: 3, billed: 1, undelivered: 1, cancelled: 2, other: 1, total_orders: 11 },
+    { confirmed: 1, total_orders: 1 },
+  ];
+  const c = stageCounts(rows);
+  assert.deepEqual([c.PENDING, c.DELIVERED, c.CANCELLED, c.OTHER, c.ALL], [4, 4, 2, 1, 12]);
+  assert.equal(c.PENDING + c.DELIVERED + c.UNDELIVERED + c.CANCELLED + c.OTHER, c.ALL);
+});
+
+test('the business day follows the shop time zone, not UTC', () => {
+  const kolkata = { time_zone: 'Asia/Kolkata' };
+  const day = (iso, prefs = kolkata) => businessToday(new Date(iso), prefs);
+  assert.equal(day('2026-12-14T18:31:00Z'), '2026-12-15'); // 00:01
+  assert.equal(day('2026-12-14T23:45:00Z'), '2026-12-15'); // 05:15
+  assert.equal(day('2026-12-15T18:29:00Z'), '2026-12-15'); // 23:59
+  assert.equal(day('2026-11-30T20:00:00Z'), '2026-12-01'); // month end
+  assert.equal(day('2026-12-31T20:00:00Z'), '2027-01-01'); // year end
+  assert.equal(day('2026-12-31T20:00:00Z', { time_zone: 'Europe/London' }), '2026-12-31');
+  assert.match(day('2026-12-31T20:00:00Z', { time_zone: 'Not/AZone' }), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(addDays('2026-12-31', 30), '2027-01-30');
+  assert.equal(shortDay('2026-12-01'), '01 Dec 2026');
 });

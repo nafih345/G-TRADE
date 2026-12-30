@@ -406,12 +406,13 @@ export function cacheInvoice(inv, previousNo = inv.invoiceNo) {
 // local rows the server doesn't know are kept (legacy pre-sync history, offline saves), and
 // any flagged pendingSync are uploaded now. Returns the merged list; on a network error the
 // cache is returned untouched.
-export async function syncWholesaleInvoices(axios, dealers = []) {
+export async function syncWholesaleInvoices(axios, dealers = [], { onError } = {}) {
   const local = readLS(LS_KEYS.invoices, []);
   let rows;
   try {
     rows = await fetchAllPages(axios, `${WHOLESALE_API}/invoices/`);
   } catch (e) {
+    onError?.(e); // the caller shows that these are this device's saved copies
     return local;
   }
   const dealersById = Object.fromEntries(dealers.filter(d => d?.id).map(d => [d.id, d]));

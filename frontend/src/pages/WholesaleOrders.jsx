@@ -16,7 +16,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Box, Paper, Typography, Stack, Button, TextField, InputAdornment, Table, TableHead, TableBody,
   TableRow, TableCell, TableContainer, IconButton, Tooltip, Chip, Grid, CircularProgress, Alert,
-  Autocomplete, ToggleButton, ToggleButtonGroup, Divider,
+  Autocomplete, ToggleButton, ToggleButtonGroup, Divider, TablePagination,
 } from '@mui/material';
 import {
   Search as SearchIcon, Add as AddIcon, Edit as EditIcon, Refresh as RefreshIcon,
@@ -32,7 +32,7 @@ import {
   mapDealerToApi, mapWholesaleProduct, computeLineTotals, canOverridePrice, PRICE_TIER_LABEL,
 } from './wholesale/wholesaleConstants';
 import {
-  DOC_KINDS, STATUS_META, ORDER_STATUS, QUOTE_STATUS, availableUnits, buildOrderLine, summarizeLines,
+  DOC_KINDS, STATUS_META, availableUnits, latestOnly, buildOrderLine, summarizeLines,
   lineProblems, docToApi, docFromApi, isOpenDoc, lineUnits, docForPrint,
 } from './wholesale/wholesaleOrders';
 import { navScopeProps, selectOnFocusProps, zeroAsBlank } from './wholesale/keyboardNav';
@@ -42,26 +42,24 @@ import { notify } from '../utils/notify';
 import DeleteActionButton from '../components/common/DeleteActionButton';
 import { printBill } from '../billing/printBill';
 import { useAuth } from '../context/AuthContext';
-import { formatCurrency, getTaxLabel, getTaxRegLabel } from '../utils/localeFormat.js';
+import { addDays, businessToday, formatCurrency, getTaxLabel, getTaxRegLabel, shortDay as fmtDate } from '../utils/localeFormat.js';
 
 const inr = (n) => `${formatCurrency(parseFloat(n) || 0)}`;
 const HEAD_SX = { bgcolor: '#0f172a', color: '#fff', fontWeight: 800, fontSize: '0.72rem', whiteSpace: 'nowrap', py: 0.8 };
 const CELL_SX = { fontSize: '0.8rem', py: 0.5 };
 const dash = (v) => (v && v !== '—' ? v : '—');
-const today = () => new Date().toISOString().split('T')[0];
-const plusDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x.toISOString().split('T')[0]; };
-const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const errText = (e, fallback) => (typeof e?.response?.data?.detail === 'string' && e.response.data.detail)
   || (typeof e?.response?.data?.details === 'string' && e.response.data.details)
   || (Array.isArray(e?.response?.data?.details) && e.response.data.details.join(' '))
   || describeApiError(e, fallback);
 
-const STATUS_FILTERS = {
-  order: [['OPEN', 'Pending', ORDER_STATUS.CONFIRMED], ['BILLED', 'Billed', ORDER_STATUS.BILLED],
-    ['CANCELLED', 'Cancelled', `${ORDER_STATUS.CANCELLED},${ORDER_STATUS.UNDELIVERED}`], ['ALL', 'All', '']],
-  quotation: [['OPEN', 'Open', QUOTE_STATUS.OPEN], ['DONE', 'Converted', `${QUOTE_STATUS.ORDERED},${QUOTE_STATUS.BILLED}`],
-    ['CANCELLED', 'Cancelled', QUOTE_STATUS.CANCELLED], ['ALL', 'All', '']],
+// The server's list views (sales/wholesale_orders.py). "Other" (Draft, blank or unknown statuses
+// from old data) is offered only when there are such documents.
+const VIEWS = {
+  order: [['pending', 'Pending'], ['billed', 'Billed'], ['cancelled', 'Cancelled'], ['other', 'Other'], ['all', 'All']],
+  quotation: [['open', 'Open'], ['converted', 'Converted'], ['cancelled', 'Cancelled'], ['other', 'Other'], ['all', 'All']],
 };
+const NO_SUMMARY = { counts: {}, totals: { count: 0, value: 0, units: 0 } };
 
 function Field({ label, value }) {
   return (
@@ -91,7 +89,15 @@ export default function WholesaleOrders({ kind = 'order' }) {
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [search, setSearch] = useState('');
-  const [statusKey, setStatusKey] = useState('OPEN');
+  const [query, setQuery] = useState(''); // `search`, once typing pauses
+  const [view, setView] = useState(VIEWS[kind][0][0]);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+  const [summaryInfo, setSummaryInfo] = useState(NO_SUMMARY); // counts per view + totals of this one
+  const [reload, setReload] = useState(0);
+  const beginLoad = useRef(latestOnly()).current;
+  const savingNow = useRef(false);
+  const quiet = useRef(false); // refresh without blanking the table
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [busyId, setBusyId] = useState('');
@@ -135,23 +141,40 @@ export default function WholesaleOrders({ kind = 'order' }) {
     setMastersLoading(false);
   }, []);
 
-  const loadDocs = useCallback(async () => {
-    setListLoading(true);
+  const loadDocs = useCallback(() => setReload(n => n + 1), []);
+
+  useEffect(() => {
+    const isCurrent = beginLoad();
+    const params = { view, ...(query ? { search: query } : {}), ...(dateFrom ? { date_from: dateFrom } : {}), ...(dateTo ? { date_to: dateTo } : {}) };
+    const url = `${WHOLESALE_API}/${meta.endpoint}/`;
+    if (!quiet.current) setListLoading(true);
+    quiet.current = false;
     setListError('');
-    const status = (STATUS_FILTERS[kind].find(([k]) => k === statusKey) || [])[2] || '';
-    const params = new URLSearchParams();
-    if (status) params.set('status', status);
-    if (dateFrom) params.set('date_from', dateFrom);
-    if (dateTo) params.set('date_to', dateTo);
-    try {
-      const rows = await fetchAllPages(axios, `${WHOLESALE_API}/${meta.endpoint}/${params.toString() ? `?${params}` : ''}`);
-      setDocs(rows.map(r => docFromApi(kind, r)));
-    } catch (e) {
-      setListError(errText(e, `Could not load ${meta.noun.toLowerCase()}s.`));
-    } finally {
+    Promise.all([
+      axios.get(url, { params: { ...params, page: page + 1, page_size: pageSize } }),
+      axios.get(`${url}summary/`, { params }),
+    ]).then(([list, info]) => {
+      if (!isCurrent()) return;
+      setDocs((list.data?.results || []).map(r => docFromApi(kind, r)));
+      setSummaryInfo({ ...NO_SUMMARY, ...info.data });
       setListLoading(false);
-    }
-  }, [kind, meta, statusKey, dateFrom, dateTo]);
+    }).catch((e) => {
+      if (!isCurrent()) return;
+      // The last page can vanish when its only order leaves this view.
+      if (e?.response?.status === 404 && page > 0) { setPage(p => p - 1); return; }
+      setDocs([]);
+      setSummaryInfo(NO_SUMMARY);
+      setListError(errText(e, `Could not load ${meta.noun.toLowerCase()}s.`));
+      setListLoading(false);
+    });
+  }, [kind, meta, view, query, dateFrom, dateTo, page, pageSize, reload, beginLoad]);
+
+  // Every filter change starts again at the first page.
+  const pickView = (v) => { setView(v); setPage(0); };
+  useEffect(() => {
+    const t = setTimeout(() => { setQuery(search.trim()); setPage(0); }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const loadReservations = useCallback(async (excludeId) => {
     try {
@@ -161,26 +184,18 @@ export default function WholesaleOrders({ kind = 'order' }) {
   }, []);
 
   useEffect(() => { loadMasters(); }, [loadMasters]);
-  useEffect(() => { loadDocs(); }, [loadDocs]);
+  // Orders billed or saved on another screen / computer show up when the user comes back here.
+  useEffect(() => {
+    if (editor) return undefined;
+    const onFocus = () => { quiet.current = true; loadDocs(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [editor, loadDocs]);
   // Leaving the editor when the menu item is clicked again / kind switches.
   useEffect(() => { setEditor(null); }, [kind]);
 
   const productsById = useMemo(() => Object.fromEntries(products.map(p => [p.id, p])), [products]);
   const dealersById = useMemo(() => Object.fromEntries(dealers.map(d => [String(d.id), d])), [dealers]);
-
-  // ---- list filtering (search is local, over the loaded page set) ----
-  const shownDocs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return docs;
-    return docs.filter(d => [d.number, d.dealerName, d.dealerCode, d.date, fmtDate(d.date), d.invoiceNumber, d.quotationRef, d.orderNumber]
-      .some(v => String(v || '').toLowerCase().includes(q)));
-  }, [docs, search]);
-
-  const listTotals = useMemo(() => ({
-    count: shownDocs.length,
-    value: shownDocs.reduce((a, d) => a + d.total, 0),
-    units: shownDocs.reduce((a, d) => a + d.items.reduce((s, l) => s + lineUnits(l), 0), 0),
-  }), [shownDocs]);
 
   // ---- editor open / close ----
   const openEditor = (doc = null) => {
@@ -189,7 +204,7 @@ export default function WholesaleOrders({ kind = 'order' }) {
     setDealer(d);
     setLines(doc ? doc.items.map(l => ({ ...l })) : []);
     setNotes(doc?.notes || '');
-    setExpiryDate(doc?.expiryDate || plusDays(today(), 15));
+    setExpiryDate(doc?.expiryDate || addDays(businessToday(), 15));
     setProductQuery('');
     setPickQty({});
     loadReservations(isOrder && doc ? doc.id : null);
@@ -340,25 +355,35 @@ export default function WholesaleOrders({ kind = 'order' }) {
   }) : [];
 
   const save = async () => {
-    if (saving) return;
+    if (savingNow.current) return; // a second click before the button is disabled
     if (!dealer?.id) { notify('Select a dealer / shop first.', 'error'); document.getElementById('wo-dealer')?.focus(); return; }
     if (!lines.length) { notify('Add at least one product.', 'error'); searchRef.current?.focus(); return; }
     const bad = Object.keys(problems)[0];
     if (bad !== undefined) { notify(`Line ${Number(bad) + 1} (${lines[bad].name}): ${problems[bad]}.`, 'error'); return; }
+    savingNow.current = true;
     setSaving(true);
     try {
       const body = docToApi(kind, { dealer, lines, notes, expiryDate });
       const res = editor?.id
         ? await axios.patch(`${WHOLESALE_API}/${meta.endpoint}/${editor.id}/`, body)
         : await axios.post(`${WHOLESALE_API}/${meta.endpoint}/`, body);
+      if (!res.data?.id) throw new Error('The server did not confirm the save.');
       const saved = docFromApi(kind, res.data);
       notify(editor?.id ? `${meta.noun} ${saved.number} updated.`
         : isOrder ? `Order ${saved.number} confirmed — ${summary.totalQty} unit(s) reserved.` : `Quotation ${saved.number} saved.`, 'success');
       closeEditor();
+      if (!editor?.id) { // a new document is always shown, whatever was being filtered before
+        pickView(VIEWS[kind][0][0]);
+        setSearch('');
+        setQuery('');
+        setDateFrom('');
+        setDateTo('');
+      }
       loadDocs();
     } catch (e) {
       notify(errText(e, `The ${meta.noun.toLowerCase()} was not saved.`), 'error');
     } finally {
+      savingNow.current = false;
       setSaving(false);
     }
   };
@@ -668,22 +693,28 @@ export default function WholesaleOrders({ kind = 'order' }) {
             value={search} onChange={(e) => setSearch(e.target.value)}
             InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
           />
-          <ToggleButtonGroup size="small" exclusive value={statusKey} onChange={(_, v) => v && setStatusKey(v)}>
-            {STATUS_FILTERS[kind].map(([k, label]) => <ToggleButton key={k} value={k} sx={{ fontWeight: 800, textTransform: 'none', px: 1.5 }}>{label}</ToggleButton>)}
+          <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, v) => v && pickView(v)}>
+            {VIEWS[kind].filter(([k]) => k !== 'other' || view === 'other' || summaryInfo.counts.other > 0).map(([k, label]) => (
+              <ToggleButton key={k} value={k} sx={{ fontWeight: 800, textTransform: 'none', px: 1.5, whiteSpace: 'nowrap' }}>
+                {label}{summaryInfo.counts[k] != null ? ` (${summaryInfo.counts[k]})` : ''}
+              </ToggleButton>
+            ))}
           </ToggleButtonGroup>
           <Stack direction="row" spacing={1}>
-            <TextField size="small" type="date" label="From" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ width: 150 }} />
-            <TextField size="small" type="date" label="To" value={dateTo} onChange={(e) => setDateTo(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ width: 150 }} />
+            <TextField size="small" type="date" label="From" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(0); }} InputLabelProps={{ shrink: true }} sx={{ width: 150 }} />
+            <TextField size="small" type="date" label="To" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(0); }} InputLabelProps={{ shrink: true }} sx={{ width: 150 }} />
           </Stack>
         </Stack>
         <Stack direction="row" spacing={1} sx={{ mt: 1 }} flexWrap="wrap" useFlexGap>
-          <Chip size="small" label={`${listTotals.count} ${meta.noun.toLowerCase()}(s)`} sx={{ fontWeight: 800 }} />
-          <Chip size="small" label={`Value ${inr(listTotals.value)}`} sx={{ fontWeight: 800 }} />
-          <Chip size="small" label={`${listTotals.units} unit(s)`} sx={{ fontWeight: 800 }} />
+          <Chip size="small" label={`${summaryInfo.totals.count} ${meta.noun.toLowerCase()}(s)`} sx={{ fontWeight: 800 }} />
+          <Chip size="small" label={`Value ${inr(summaryInfo.totals.value)}`} sx={{ fontWeight: 800 }} />
+          <Chip size="small" label={`${summaryInfo.totals.units} unit(s)`} sx={{ fontWeight: 800 }} />
         </Stack>
       </Paper>
 
-      {listError && <Alert severity="error" sx={{ mb: 1.5 }}>{listError}</Alert>}
+      {listError && (
+        <Alert severity="error" sx={{ mb: 1.5 }} action={<Button color="inherit" size="small" onClick={loadDocs}>Retry</Button>}>{listError}</Alert>
+      )}
 
       <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
         <TableContainer sx={{ maxHeight: 'calc(100vh - 290px)' }}>
@@ -699,14 +730,16 @@ export default function WholesaleOrders({ kind = 'order' }) {
               {listLoading && (
                 <TableRow><TableCell colSpan={9} align="center" sx={{ py: 5 }}><CircularProgress size={24} /></TableCell></TableRow>
               )}
-              {!listLoading && !shownDocs.length && (
+              {!listLoading && !listError && !docs.length && (
                 <TableRow><TableCell colSpan={9} align="center" sx={{ py: 5, color: 'text.secondary' }}>
-                  No {meta.noun.toLowerCase()}s here. <Button size="small" onClick={() => openEditor()} sx={{ textTransform: 'none', fontWeight: 800 }}>Create one</Button>
+                  {query || dateFrom || dateTo
+                    ? `No ${view === 'all' ? '' : `${VIEWS[kind].find(([k]) => k === view)?.[1].toLowerCase()} `}${meta.noun.toLowerCase()}s match the search / dates.`
+                    : `No ${view === 'all' ? '' : `${VIEWS[kind].find(([k]) => k === view)?.[1].toLowerCase()} `}${meta.noun.toLowerCase()}s.`} <Button size="small" onClick={() => openEditor()} sx={{ textTransform: 'none', fontWeight: 800 }}>Create one</Button>
                 </TableCell></TableRow>
               )}
-              {!listLoading && shownDocs.map((d) => {
+              {!listLoading && docs.map((d) => {
                 const open = isOpenDoc(d);
-                const st = STATUS_META[d.status] || { label: d.status, color: 'default' };
+                const st = STATUS_META[d.status] || { label: d.status || 'No status', color: 'default' };
                 const busy = busyId === d.id;
                 return (
                   <TableRow key={d.id} hover>
@@ -755,6 +788,11 @@ export default function WholesaleOrders({ kind = 'order' }) {
             </TableBody>
           </Table>
         </TableContainer>
+        <TablePagination
+          component="div" count={summaryInfo.totals.count} page={summaryInfo.totals.count ? page : 0} onPageChange={(_, p) => setPage(p)}
+          rowsPerPage={pageSize} rowsPerPageOptions={[25, 50, 100, 200]}
+          onRowsPerPageChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }}
+        />
       </Paper>
 
       <ConfirmActionDialog

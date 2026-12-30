@@ -45,6 +45,66 @@ QUOTE_BILLED = 'CONVERTED_TO_SALE'
 QUOTE_CANCELLED = 'CANCELLED'
 QUOTE_STATUSES = (QUOTE_OPEN, QUOTE_ORDERED, QUOTE_BILLED, QUOTE_CANCELLED)
 
+# Order statuses written before the server controlled them (free text, any case).
+_STATUS_ALIASES = {'PENDING': ORDER_CONFIRMED, 'CANCELED': ORDER_CANCELLED}
+
+# The list views: every document is in "all" and in exactly one of the others. "other" catches any
+# status not listed (Draft, blank, unknown legacy values), so nothing can fall out of sight.
+ORDER_VIEWS = {
+    'pending': (ORDER_CONFIRMED, 'PENDING'),
+    'billed': (ORDER_BILLED,),
+    'cancelled': (ORDER_CANCELLED, 'CANCELED', ORDER_UNDELIVERED),
+}
+QUOTE_VIEWS = {
+    'open': (QUOTE_OPEN,),
+    'converted': (QUOTE_ORDERED, QUOTE_BILLED),
+    'cancelled': (QUOTE_CANCELLED, 'CANCELED'),
+}
+OTHER_VIEW = 'other'
+
+
+def canonical_status(status):
+    """The ORDER_STATUSES value a stored order status means; unknown values come back as they are."""
+    key = str(status or '').strip().upper()
+    key = _STATUS_ALIASES.get(key, key)
+    return key if key in ORDER_STATUSES else (status or '')
+
+
+def order_view(status):
+    key = str(status or '').strip().upper()
+    return next((view for view, keys in ORDER_VIEWS.items() if key in keys), OTHER_VIEW)
+
+
+def with_status_key(qs):
+    """Annotate `status_key`: the stored status without case or stray spaces, for filtering."""
+    from django.db.models.functions import Trim, Upper
+    return qs.annotate(status_key=Upper(Trim('status')))
+
+
+def view_q(views, view):
+    """Q over `status_key` for one list view."""
+    from django.db.models import Q
+    if view == OTHER_VIEW:
+        return ~Q(status_key__in=[k for keys in views.values() for k in keys])
+    return Q(status_key__in=views[view])
+
+
+def record_status(order, to, *, user=None, note=''):
+    """Set the order's status and add the change to details.statusHistory (the caller saves
+    `status` and `details`). Setting the status it already has records nothing."""
+    was = canonical_status(order.status) if order.pk and not order._state.adding else ''
+    details = dict(order.details or {})
+    history = list(details.get('statusHistory') or [])
+    if was != to or not history:
+        entry = {'at': timezone.now().isoformat(), 'from': was if was != to else '', 'to': to,
+                 'by': (getattr(user, 'username', '') or '')[:150] if getattr(user, 'is_authenticated', False) else ''}
+        if note:
+            entry['note'] = str(note)[:200]
+        details['statusHistory'] = history + [entry]
+    order.status = to
+    order.details = details
+
+
 # Invoice states that do not bill anything (the order stays / goes back to CONFIRMED).
 _UNBILLED_INVOICE = {'draft', 'cancelled', 'canceled', 'void'}
 
@@ -58,6 +118,7 @@ def issue_document_number(model, field, doc_type, fallback_prefix):
     switched off there, the same counter with the default prefix. Call inside a transaction."""
     from apps.common.sequences import bump_sequence
     from apps.company.models import DocumentSequenceCounter
+    from apps.company.localization import business_today
     from apps.company.numbering import issue_number
 
     def taken(candidate):
@@ -66,7 +127,7 @@ def issue_document_number(model, field, doc_type, fallback_prefix):
     number = issue_number(doc_type, taken)
     if number:
         return number
-    year = timezone.localdate().year
+    year = business_today().year
     lookup = {'doc_type': doc_type, 'period_key': f'FALLBACK{year}'}
     for _ in range(500):
         n = bump_sequence(DocumentSequenceCounter, lookup, defaults={'last_number': 0})
@@ -211,6 +272,7 @@ def link_invoice_orders(invoice, request=None):
     from .models import WholesaleOrder, WholesaleQuotation
     details = invoice.details or {}
     bills = _invoice_bills(invoice)
+    user = getattr(request, 'user', None)
     order_id = _ref_id(details, 'linkedOrder') if bills else None
 
     # Orders this invoice billed before but no longer does (link removed, invoice cancelled /
@@ -224,21 +286,21 @@ def link_invoice_orders(invoice, request=None):
                   .filter(invoice_id=invoice.pk).exclude(pk=order_id)):
         if undelivered:
             if stale.status != ORDER_UNDELIVERED:
-                stale.status = ORDER_UNDELIVERED
-                stale.save(update_fields=['status', 'updated_at'])
+                record_status(stale, ORDER_UNDELIVERED, user=user, note=f'{invoice.invoice_number} not delivered')
+                stale.save(update_fields=['status', 'details', 'updated_at'])
             sync_reservation(stale)
             continue
-        stale.status = ORDER_CONFIRMED
+        record_status(stale, ORDER_CONFIRMED, user=user, note=f'{invoice.invoice_number} no longer bills it')
         stale.invoice = None
         stale.billed_at = None
-        stale.save(update_fields=['status', 'invoice', 'billed_at', 'updated_at'])
+        stale.save(update_fields=['status', 'details', 'invoice', 'billed_at', 'updated_at'])
         sync_reservation(stale)
 
     if order_id:
         order = WholesaleOrder.objects.select_for_update().filter(pk=order_id).first()
         if order is None:
             raise ValidationError({'detail': 'The wholesale order linked to this bill no longer exists.'})
-        if order.status == ORDER_CANCELLED:
+        if canonical_status(order.status) == ORDER_CANCELLED:
             raise ValidationError({'detail': f'Order {order.order_number} was cancelled — it can\'t be billed.'})
         if order.status == ORDER_UNDELIVERED:
             raise ValidationError({'detail': f'Order {order.order_number} was closed as undelivered and can no longer be billed.'})
@@ -252,10 +314,10 @@ def link_invoice_orders(invoice, request=None):
             require_branch_permitted(request, order.branch_id,
                                      f'Order {order.order_number} belongs to a branch you cannot use.')
         if order.status != ORDER_BILLED or order.invoice_id != invoice.pk:
-            order.status = ORDER_BILLED
+            record_status(order, ORDER_BILLED, user=user, note=invoice.invoice_number)
             order.invoice = invoice
             order.billed_at = timezone.now()
-            order.save(update_fields=['status', 'invoice', 'billed_at', 'updated_at'])
+            order.save(update_fields=['status', 'details', 'invoice', 'billed_at', 'updated_at'])
         sync_reservation(order)
         if invoice.order_ref != order.order_number:
             type(invoice).all_objects.filter(pk=invoice.pk).update(order_ref=order.order_number)
@@ -278,7 +340,8 @@ def link_invoice_orders(invoice, request=None):
 # ---------------------------------------------------------------------------
 
 @transaction.atomic
-def convert_quotation_to_order(quote):
+def convert_quotation_to_order(quote, user=None):
+    from apps.company.localization import business_today
     from .models import WholesaleOrder, WholesaleQuotation
     quote = WholesaleQuotation.objects.select_for_update().get(pk=quote.pk)
     if quote.status == QUOTE_ORDERED and quote.converted_order_number:
@@ -289,16 +352,18 @@ def convert_quotation_to_order(quote):
         raise ValidationError({'detail': f'Quotation {quote.quotation_number} is {quote.status.replace("_", " ").lower()} — only an open quotation can become an order.'})
     details = dict(quote.details or {})
     items = validate_items(details.get('items') or [])
-    order = WholesaleOrder.objects.create(
+    order = WholesaleOrder(
         order_number=issue_document_number(WholesaleOrder, 'order_number', 'WHOLESALE_ORDER', 'WO-'),
         dealer=quote.dealer,
         quotation_ref=quote.quotation_number,
-        order_date=timezone.localdate(),
+        order_date=business_today(),
         total_amount=quote.grand_total,
         status=ORDER_CONFIRMED,
         details={**details, 'items': items, 'quotationNumber': quote.quotation_number},
         branch_id=quote.branch_id,  # P1 Task 5: the order stays in the quotation's branch
     )
+    record_status(order, ORDER_CONFIRMED, user=user, note=f'from {quote.quotation_number}')
+    order.save()
     sync_reservation(order)
     quote.status = QUOTE_ORDERED
     quote.converted_order_number = order.order_number

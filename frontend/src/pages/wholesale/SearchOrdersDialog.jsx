@@ -10,12 +10,11 @@ import {
 import { Search as SearchIcon } from '@mui/icons-material';
 import axios from 'axios';
 import { WHOLESALE_API, fetchAllPages } from './wholesaleConstants';
-import { DOC_KINDS, ORDER_STATUS, QUOTE_STATUS, docFromApi, lineUnits } from './wholesaleOrders';
+import { DOC_KINDS, docFromApi, lineUnits } from './wholesaleOrders';
 import { describeApiError } from '../../utils/apiWriteGuard';
-import { formatCurrency } from '../../utils/localeFormat.js';
+import { formatCurrency, shortDay as fmtDate } from '../../utils/localeFormat.js';
 
 const inr = (n) => `${formatCurrency(parseFloat(n) || 0)}`;
-const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const HEAD_SX = { bgcolor: '#0f172a', color: '#fff', fontWeight: 800, fontSize: '0.72rem', py: 0.8 };
 
 export default function SearchOrdersDialog({ open, onClose, onPick, dealer }) {
@@ -34,8 +33,8 @@ export default function SearchOrdersDialog({ open, onClose, onPick, dealer }) {
     setLoading(true);
     setError('');
     setActive(0);
-    const status = kind === 'order' ? ORDER_STATUS.CONFIRMED : QUOTE_STATUS.OPEN;
-    fetchAllPages(axios, `${WHOLESALE_API}/${DOC_KINDS[kind].endpoint}/?status=${status}`)
+    const view = kind === 'order' ? 'pending' : 'open';
+    fetchAllPages(axios, `${WHOLESALE_API}/${DOC_KINDS[kind].endpoint}/?view=${view}`)
       .then((list) => { if (!cancelled) setRows(list.map(r => docFromApi(kind, r))); })
       .catch((e) => { if (!cancelled) { setRows([]); setError(describeApiError(e, 'Could not load pending orders.')); } })
       .finally(() => { if (!cancelled) setLoading(false); });

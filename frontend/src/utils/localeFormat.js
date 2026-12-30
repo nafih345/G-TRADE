@@ -212,3 +212,33 @@ export function formatTime(value, prefs = getBusinessPrefs()) {
   const h = d.getHours() % 12 || 12;
   return `${pad(h)}:${pad(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 }
+
+// ---- the business day ------------------------------------------------------------------------
+// Documents are dated by the shop's own day (Settings time zone), like business_today() on the
+// server. new Date().toISOString() is the UTC day: in India that is yesterday until 05:30.
+
+/** Today in the business's time zone, as YYYY-MM-DD. */
+export function businessToday(now = new Date(), prefs = getBusinessPrefs()) {
+  const part = (opts) => {
+    const parts = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: '2-digit', day: '2-digit', ...opts }).formatToParts(now);
+    const get = (type) => parts.find((p) => p.type === type).value;
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  };
+  try {
+    return part({ timeZone: prefs?.time_zone || undefined });
+  } catch {
+    return part({}); // unknown zone name: this device's day
+  }
+}
+
+/** YYYY-MM-DD plus n days, by calendar (no time zone involved). */
+export function addDays(day, n) {
+  const d = new Date(`${String(day).slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** "30 Dec 2026" for a YYYY-MM-DD date, never shifted by the device's time zone. */
+export const shortDay = (day) => (day
+  ? new Date(`${String(day).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  : '—');

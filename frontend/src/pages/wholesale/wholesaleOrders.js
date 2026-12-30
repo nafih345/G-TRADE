@@ -181,6 +181,8 @@ export function docFromApi(kind, row) {
     number: row[meta.numberField],
     date: row[meta.dateField],
     status: row.status,
+    // Which list view it belongs to, decided by the server (pending / billed / cancelled / other).
+    view: row.status_view || '',
     dealerId: row.dealer,
     dealerName: row.dealer_name || d.dealer?.name || '',
     dealerCode: row.dealer_code || d.dealer?.code || '',
@@ -210,17 +212,36 @@ export const ORDER_STAGES = {
   BILLED: { label: 'Billed', short: 'Billed', color: 'success', hint: 'Billed and posted when it was billed (no delivery tracking)' },
   UNDELIVERED: { label: 'Cancelled / Undelivered', short: 'Undelivered', color: 'error', hint: 'Bill voided, stock restored, never posted' },
   CANCELLED: { label: 'Cancelled', short: 'Cancelled', color: 'default', hint: 'Order cancelled before billing' },
+  OTHER: { label: 'Other', short: 'Other', color: 'default', hint: 'An old order with a status this version does not use' },
 };
 
-// Stage filters on the Order Status screen: [key, label, server stage list].
+// Stage filters on the Order Status screen: [key, label, server stage list, dealer-row counters].
 export const STAGE_FILTERS = [
-  ['PENDING', 'Pending', 'CONFIRMED,INVOICED_PENDING_DELIVERY'],
-  ['CONFIRMED', 'Confirmed', 'CONFIRMED'],
-  ['INVOICED', 'Pending Delivery', 'INVOICED_PENDING_DELIVERY'],
-  ['DELIVERED', 'Delivered', 'DELIVERED_POSTED,BILLED'],
-  ['UNDELIVERED', 'Undelivered', 'UNDELIVERED'],
-  ['ALL', 'All', ''],
+  ['PENDING', 'Pending', 'CONFIRMED,INVOICED_PENDING_DELIVERY', ['confirmed', 'pending_delivery']],
+  ['CONFIRMED', 'Confirmed', 'CONFIRMED', ['confirmed']],
+  ['INVOICED', 'Pending Delivery', 'INVOICED_PENDING_DELIVERY', ['pending_delivery']],
+  ['DELIVERED', 'Delivered / Billed', 'DELIVERED_POSTED,BILLED', ['delivered', 'billed']],
+  ['UNDELIVERED', 'Undelivered', 'UNDELIVERED', ['undelivered']],
+  ['CANCELLED', 'Cancelled', 'CANCELLED', ['cancelled']],
+  ['OTHER', 'Other', 'OTHER', ['other']],
+  ['ALL', 'All', '', ['total_orders']],
 ];
+
+// {filter key: orders} over the dealer rows given (one dealer, or all of them).
+export const stageCounts = (dealerRows = []) => Object.fromEntries(STAGE_FILTERS.map(([key, , , fields]) => [
+  key, dealerRows.reduce((sum, d) => sum + fields.reduce((a, f) => a + (Number(d?.[f]) || 0), 0), 0),
+]));
+
+// Answers can arrive out of order: a slow "Pending" answer must not replace the "Billed" list the
+// user has moved on to. begin() starts a request and returns isCurrent(), true until the next one.
+export function latestOnly() {
+  let last = 0;
+  return () => {
+    last += 1;
+    const mine = last;
+    return () => mine === last;
+  };
+}
 
 // Which actions a stage allows on the Order Status screen.
 export const stageActions = (stage) => ({

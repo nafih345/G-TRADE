@@ -579,3 +579,9 @@ def tz_now():
     except Exception:
         return datetime.datetime.now()
 
+
+def business_today():
+    """Today in the business's time zone. The server runs on UTC, so timezone.localdate() is still
+    yesterday until 05:30 in India: use this to date anything entered by the shop."""
+    return tz_now().date()
+

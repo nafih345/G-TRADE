@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.db import IntegrityError, transaction
 from django.db.models import DecimalField as ModelDecimalField, Prefetch, Q, Sum, prefetch_related_objects
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 from apps.authentication.edit_permissions import EditApprovalMixin
 from apps.common.pagination import PageSizePagination
 from rest_framework import viewsets, permissions, serializers
@@ -37,6 +37,7 @@ from . import order_status as order_lifecycle
 from .prescriptions import sync_invoice_prescription
 from apps.common.request_actor import actor_from_request
 from .eye_test_report import build_billing_reference
+from .wholesale_orders import ORDER_VIEWS, OTHER_VIEW, QUOTE_VIEWS, view_q
 from .eye_test_lookup import LOOKUP_LIMIT, discard_blockers, lookup_rows
 from apps.inventory.models import StockLedger
 from apps.inventory.stock_utils import adjust_branch_stock_many
@@ -2265,7 +2266,8 @@ class _WholesaleDocSerializer(ModelSerializer):
         from .wholesale_orders import validate_items
         if not isinstance(value, dict):
             raise serializers.ValidationError('Must be an object.')
-        return {**value, 'items': validate_items(value.get('items') or [])}
+        clean = {k: v for k, v in value.items() if k != 'statusHistory'}  # written by the server only
+        return {**clean, 'items': validate_items(value.get('items') or [])}
 
     def validate_dealer(self, value):
         if value is not None and str(value.status or '').lower() in ('inactive', 'blocked'):
@@ -2295,6 +2297,13 @@ class WholesaleOrderSerializer(_WholesaleDocSerializer):
         model = WholesaleOrder
         fields = '__all__'
         read_only_fields = ('status', 'reserved_items', 'invoice', 'billed_at')
+
+    def to_representation(self, instance):
+        from .wholesale_orders import canonical_status, order_view
+        data = super().to_representation(instance)
+        data['status'] = canonical_status(instance.status)
+        data['status_view'] = order_view(instance.status)  # pending / billed / cancelled / other
+        return data
 
 class WholesaleDeliveryChallanSerializer(ModelSerializer):
     branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
@@ -2393,24 +2402,97 @@ class WholesalePriceListViewSet(viewsets.ModelViewSet):
     serializer_class = WholesalePriceListSerializer
     permission_classes = [permissions.AllowAny]
 
-def _wholesale_doc_filters(qs, params, number_field, date_field):
+def _search_day_q(text, date_field):
+    """Q for a typed date: 2026-12-30, 30-12-2026, 30/12/2026, 30 Dec 2026, 30 Dec, Dec 2026."""
+    from datetime import datetime
+    for fmt in ('%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y', '%d %b %Y', '%d %B %Y'):
+        try:
+            return Q(**{date_field: datetime.strptime(text, fmt).date()})
+        except ValueError:
+            continue
+    for fmt in ('%d %b', '%d %B'):
+        try:  # any year; parsed in a leap year so 29 Feb is a date
+            day = datetime.strptime(f'{text} 2000', f'{fmt} %Y')
+            return Q(**{f'{date_field}__month': day.month, f'{date_field}__day': day.day})
+        except ValueError:
+            continue
+    for fmt in ('%b %Y', '%B %Y', '%Y-%m'):
+        try:
+            day = datetime.strptime(text, fmt)
+            return Q(**{f'{date_field}__year': day.year, f'{date_field}__month': day.month})
+        except ValueError:
+            continue
+    return None
+
+
+def _wholesale_doc_filters(qs, params, number_field, date_field, views=None, search_fields=()):
+    """?view= (one of `views`, or other) ?status= (exact statuses) ?dealer= ?search= ?date_from=
+    ?date_to=. A value that can't be read is a 400: ignoring it would show the wrong list."""
+    from .wholesale_orders import with_status_key
+    from .wholesale_stock import is_uuid
+    qs = with_status_key(qs)
+    view = (params.get('view') or '').strip().lower()
+    if view and view != 'all' and views is not None:
+        if view not in views and view != OTHER_VIEW:
+            raise serializers.ValidationError({'view': f'Unknown view {view}.'})
+        qs = qs.filter(view_q(views, view))
     status_q = (params.get('status') or '').strip().upper()
     if status_q:
-        qs = qs.filter(status__in=[s for s in status_q.split(',') if s])
+        qs = qs.filter(status_key__in=[s.strip() for s in status_q.split(',') if s.strip()])
     if params.get('dealer'):
+        if not is_uuid(params['dealer']):
+            raise serializers.ValidationError({'dealer': 'Unknown dealer.'})
         qs = qs.filter(dealer_id=params['dealer'])
     q = (params.get('search') or params.get('q') or '').strip()
     if q:
-        qs = qs.filter(Q(**{f'{number_field}__icontains': q}) | Q(dealer__business_name__icontains=q)
-                       | Q(dealer__dealer_code__icontains=q) | Q(dealer__phone__icontains=q))
-    if params.get('date_from'):
-        qs = qs.filter(**{f'{date_field}__gte': params['date_from']})
-    if params.get('date_to'):
-        qs = qs.filter(**{f'{date_field}__lte': params['date_to']})
+        cond = Q()
+        for field in (number_field, 'dealer__business_name', 'dealer__dealer_code', 'dealer__phone', *search_fields):
+            cond |= Q(**{f'{field}__icontains': q})
+        day = _search_day_q(q, date_field)
+        qs = qs.filter(cond if day is None else cond | day)
+    for param, lookup in (('date_from', 'gte'), ('date_to', 'lte')):
+        if params.get(param):
+            try:
+                day = parse_date(params[param])
+            except ValueError:
+                day = None
+            if day is None:
+                raise serializers.ValidationError({param: 'Enter the date as YYYY-MM-DD.'})
+            qs = qs.filter(**{f'{date_field}__{lookup}': day})
     return qs
 
 
-class WholesaleQuotationViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class _WholesaleDocListMixin:
+    """List filters of Wholesale Orders / Quotations, and `summary/`: how many documents each view
+    holds under the current search / dates, and the totals of the view shown."""
+    doc_views = {}
+    doc_number_field = doc_date_field = doc_total_field = ''
+    doc_search_fields = ()
+
+    def _filtered(self, params):
+        return _wholesale_doc_filters(super().get_queryset(), params, self.doc_number_field, self.doc_date_field,
+                                      self.doc_views, self.doc_search_fields)
+
+    def get_queryset(self):
+        return self._filtered(self.request.query_params)
+
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        from django.db.models import Count, Sum
+        from .wholesale_orders import line_units
+        base = self._filtered({k: v for k, v in request.query_params.items() if k not in ('view', 'status')})
+        names = [*self.doc_views, OTHER_VIEW]
+        counts = base.order_by().aggregate(all=Count('pk'), **{
+            f'n_{name}': Count('pk', filter=view_q(self.doc_views, name)) for name in names})
+        shown = self.get_queryset().order_by()
+        totals = shown.aggregate(count=Count('pk'), value=Sum(self.doc_total_field))
+        units = sum(line_units(i) for items in shown.values_list('details__items', flat=True).iterator()
+                    for i in (items or []) if isinstance(i, dict) and str(i.get('itemType') or '').upper() != 'SERVICE')
+        return Response({'counts': {'all': counts['all'], **{n: counts[f'n_{n}'] for n in names}},
+                         'totals': {'count': totals['count'], 'value': str(totals['value'] or 0), 'units': units}})
+
+
+class WholesaleQuotationViewSet(ManagedDeleteMixin, _WholesaleDocListMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     """Wholesale -> Quotations. Estimates only: they never reserve or move stock.
     Branch-scoped (P1 Task 5): stamped with the working branch, visible in that branch."""
@@ -2419,14 +2501,16 @@ class WholesaleQuotationViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, vi
     serializer_class = WholesaleQuotationSerializer
     permission_classes = [permissions.AllowAny]
 
-    def get_queryset(self):
-        return _wholesale_doc_filters(super().get_queryset(), self.request.query_params, 'quotation_number', 'date')
+    doc_views = QUOTE_VIEWS
+    doc_number_field, doc_date_field, doc_total_field = 'quotation_number', 'date', 'grand_total'
+    doc_search_fields = ('converted_order_number', 'converted_invoice_number')
 
     def perform_create(self, serializer):
         from datetime import timedelta
+        from apps.company.localization import business_today
         from .wholesale_orders import QUOTE_OPEN, issue_document_number
         with transaction.atomic():
-            day = serializer.validated_data.get('date') or timezone.localdate()
+            day = serializer.validated_data.get('date') or business_today()
             serializer.save(
                 quotation_number=issue_document_number(WholesaleQuotation, 'quotation_number', 'WHOLESALE_QUOTATION', 'WQ-'),
                 date=day, expiry_date=serializer.validated_data.get('expiry_date') or day + timedelta(days=15),
@@ -2442,7 +2526,7 @@ class WholesaleQuotationViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, vi
     @action(detail=True, methods=['post'], url_path='convert-to-order')
     def convert_to_order(self, request, pk=None):
         from .wholesale_orders import convert_quotation_to_order
-        order, created = convert_quotation_to_order(self.get_object())
+        order, created = convert_quotation_to_order(self.get_object(), user=request.user)
         return Response({'order': WholesaleOrderSerializer(order).data, 'created': created})
 
     @action(detail=True, methods=['post'])
@@ -2456,7 +2540,7 @@ class WholesaleQuotationViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, vi
         return Response(self.get_serializer(quote).data)
 
 
-class WholesaleOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
+class WholesaleOrderViewSet(ManagedDeleteMixin, _WholesaleDocListMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     """Wholesale -> Wholesale Orders. A CONFIRMED order reserves its units (Stock Overview
     "Ordered"); the Wholesale POS invoice that bills it deducts them and marks it BILLED
@@ -2466,38 +2550,57 @@ class WholesaleOrderViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewse
     serializer_class = WholesaleOrderSerializer
     permission_classes = [permissions.AllowAny]
 
-    def get_queryset(self):
-        return _wholesale_doc_filters(super().get_queryset(), self.request.query_params, 'order_number', 'order_date')
+    doc_views = ORDER_VIEWS
+    doc_number_field, doc_date_field, doc_total_field = 'order_number', 'order_date', 'total_amount'
+    doc_search_fields = ('invoice__invoice_number', 'quotation_ref')
+
+    @action(detail=False, methods=['get'])
+    def report(self, request):
+        """Wholesale Reports -> Order Report (sales.wholesale_order_report). The list's filters plus
+        ?product=; `results` is one page of orders, every total covers all matching orders."""
+        from .wholesale_order_report import build_order_report
+        return Response(build_order_report(self.get_queryset(), request.query_params))
 
     def perform_create(self, serializer):
-        from .wholesale_orders import ORDER_CONFIRMED, issue_document_number, sync_reservation
+        from apps.company.localization import business_today
+        from .wholesale_orders import ORDER_CONFIRMED, issue_document_number, record_status, sync_reservation
         with transaction.atomic():
             order = serializer.save(
                 order_number=issue_document_number(WholesaleOrder, 'order_number', 'WHOLESALE_ORDER', 'WO-'),
-                order_date=serializer.validated_data.get('order_date') or timezone.localdate(),
-                status=ORDER_CONFIRMED, **self._branch_stamp_kwargs(serializer))
+                order_date=serializer.validated_data.get('order_date') or business_today(),
+                status='', **self._branch_stamp_kwargs(serializer))
+            record_status(order, ORDER_CONFIRMED, user=self.request.user)
+            order.save(update_fields=['status', 'details', 'updated_at'])
             sync_reservation(order)
 
     def perform_update(self, serializer):
-        from .wholesale_orders import ORDER_CONFIRMED, sync_reservation
+        from .wholesale_orders import ORDER_CONFIRMED, canonical_status, sync_reservation
         with transaction.atomic():
             locked = WholesaleOrder.objects.select_for_update().get(pk=serializer.instance.pk)
-            if locked.status != ORDER_CONFIRMED:
+            if canonical_status(locked.status) != ORDER_CONFIRMED:
                 raise serializers.ValidationError({'detail': (
                     f'Order {locked.order_number} is {locked.status.lower()} - only a confirmed order can be edited.')})
-            sync_reservation(serializer.save())
+            extra = {}
+            history = (locked.details or {}).get('statusHistory')
+            if history and 'details' in serializer.validated_data:
+                extra['details'] = {**serializer.validated_data['details'], 'statusHistory': history}
+            sync_reservation(serializer.save(status=ORDER_CONFIRMED, **extra))
 
     def _cancel(self, order):
-        from .wholesale_orders import ORDER_BILLED, ORDER_CANCELLED, ORDER_UNDELIVERED, sync_reservation
-        if order.status == ORDER_UNDELIVERED:
+        from .wholesale_orders import (
+            ORDER_BILLED, ORDER_CANCELLED, ORDER_UNDELIVERED, canonical_status, record_status, sync_reservation,
+        )
+        status = canonical_status(order.status)
+        if status == ORDER_UNDELIVERED:
             raise serializers.ValidationError({'detail': (
                 f'Order {order.order_number} is already closed as undelivered.')})
-        if order.status == ORDER_BILLED:
+        if status == ORDER_BILLED:
             billed_on = order.invoice.invoice_number if order.invoice else 'an invoice'
             raise serializers.ValidationError({'detail': (
                 f'Order {order.order_number} is billed on {billed_on} - cancel that invoice in the Wholesale POS instead.')})
-        order.status = ORDER_CANCELLED
-        order.save(update_fields=['status', 'updated_at'])
+        if status != ORDER_CANCELLED:
+            record_status(order, ORDER_CANCELLED, user=self.request.user)
+            order.save(update_fields=['status', 'details', 'updated_at'])
         sync_reservation(order)
         return order
 
@@ -2538,16 +2641,24 @@ class WholesaleOrderStatusViewSet(BranchScopedViewSetMixin, viewsets.GenericView
     queryset = WholesaleOrder.objects.select_related('dealer', 'invoice').order_by('-order_date', '-created_at')
     permission_classes = [permissions.AllowAny]
 
+    def get_queryset(self):
+        from .wholesale_orders import with_status_key
+        return with_status_key(super().get_queryset())
+
     def _stage_q(self, stage):
+        """Q over `status_key` (wholesale_orders.with_status_key) matching wholesale_delivery.order_stage."""
         from . import wholesale_delivery as wd
-        from .wholesale_orders import ORDER_BILLED, ORDER_CANCELLED, ORDER_CONFIRMED, ORDER_UNDELIVERED
+        from .wholesale_orders import ORDER_BILLED, ORDER_UNDELIVERED
+        billed = Q(status_key=ORDER_BILLED)
         return {
-            wd.STAGE_CONFIRMED: Q(status=ORDER_CONFIRMED),
-            wd.STAGE_PENDING: Q(status=ORDER_BILLED, invoice__delivery_status=wd.PENDING),
-            wd.STAGE_DELIVERED: Q(status=ORDER_BILLED, invoice__delivery_status=wd.DELIVERED),
-            wd.STAGE_BILLED: Q(status=ORDER_BILLED) & (Q(invoice__isnull=True) | Q(invoice__delivery_status__isnull=True)),
-            wd.STAGE_UNDELIVERED: Q(status=ORDER_UNDELIVERED),
-            wd.STAGE_CANCELLED: Q(status=ORDER_CANCELLED),
+            wd.STAGE_CONFIRMED: view_q(ORDER_VIEWS, 'pending'),
+            wd.STAGE_PENDING: billed & Q(invoice__delivery_status=wd.PENDING),
+            wd.STAGE_DELIVERED: billed & Q(invoice__delivery_status=wd.DELIVERED),
+            wd.STAGE_BILLED: billed & (Q(invoice__isnull=True) | Q(invoice__delivery_status__isnull=True)
+                                      | Q(invoice__delivery_status=wd.UNDELIVERED)),
+            wd.STAGE_UNDELIVERED: Q(status_key=ORDER_UNDELIVERED),
+            wd.STAGE_CANCELLED: view_q(ORDER_VIEWS, 'cancelled') & ~Q(status_key=ORDER_UNDELIVERED),
+            wd.STAGE_OTHER: view_q(ORDER_VIEWS, OTHER_VIEW),
         }.get(stage)
 
     @action(detail=False, methods=['get'])
@@ -2566,7 +2677,10 @@ class WholesaleOrderStatusViewSet(BranchScopedViewSetMixin, viewsets.GenericView
                           pending_delivery=Count('id', filter=p),
                           pending_delivery_value=Sum('invoice__grand_total', filter=p),
                           delivered=Count('id', filter=self._stage_q(wd.STAGE_DELIVERED)),
+                          billed=Count('id', filter=self._stage_q(wd.STAGE_BILLED)),
                           undelivered=Count('id', filter=self._stage_q(wd.STAGE_UNDELIVERED)),
+                          cancelled=Count('id', filter=self._stage_q(wd.STAGE_CANCELLED)),
+                          other=Count('id', filter=self._stage_q(wd.STAGE_OTHER)),
                           total_orders=Count('id'), last_order_date=Max('order_date')))
         out = []
         for r in rows:
@@ -2577,7 +2691,8 @@ class WholesaleOrderStatusViewSet(BranchScopedViewSetMixin, viewsets.GenericView
                 'confirmed': r['confirmed'], 'confirmed_value': str(r['confirmed_value'] or 0),
                 'pending_delivery': r['pending_delivery'],
                 'pending_delivery_value': str(r['pending_delivery_value'] or 0),
-                'delivered': r['delivered'], 'undelivered': r['undelivered'],
+                'delivered': r['delivered'], 'billed': r['billed'], 'undelivered': r['undelivered'],
+                'cancelled': r['cancelled'], 'other': r['other'],
                 'pending_orders': pending, 'total_orders': r['total_orders'],
                 'last_order_date': r['last_order_date'],
             })
@@ -2611,8 +2726,9 @@ class WholesaleOrderStatusViewSet(BranchScopedViewSetMixin, viewsets.GenericView
 
     @action(detail=False, methods=['get'])
     def orders(self, request):
-        params = {k: v for k, v in request.query_params.items() if k != 'status'}
-        qs = _wholesale_doc_filters(self.get_queryset(), params, 'order_number', 'order_date')
+        params = {k: v for k, v in request.query_params.items() if k not in ('status', 'view')}
+        qs = _wholesale_doc_filters(self.get_queryset(), params, 'order_number', 'order_date',
+                                    search_fields=('invoice__invoice_number',))
         stages = [s for s in (request.query_params.get('stage') or '').upper().split(',') if s]
         if stages:
             cond = Q(pk__in=[])
@@ -2622,6 +2738,8 @@ class WholesaleOrderStatusViewSet(BranchScopedViewSetMixin, viewsets.GenericView
                     raise serializers.ValidationError({'stage': f'Unknown stage {st}.'})
                 cond |= q
             qs = qs.filter(cond)
+        if 'page' in request.query_params:  # {count, next, results}; without it, the plain list
+            return self.get_paginated_response([self._order_row(o) for o in self.paginate_queryset(qs)])
         return Response([self._order_row(o) for o in qs[:1000]])
 
     def _result(self, order_id, changed, message, **extra):
