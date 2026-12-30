@@ -1,6 +1,8 @@
 """New Sale save: a query budget that does not grow with the number of lines (every query is a
 network round trip when hosted), and the stock it moves — including a product billed on two
 lines, which the old per-line loop deducted only once."""
+from unittest import mock
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
@@ -8,6 +10,7 @@ from rest_framework.test import APITestCase
 from apps.company.models import BranchStock
 from apps.financial.tests.helpers import make_product, make_warehouse
 from apps.inventory.models import StockLedger
+from apps.security import middleware as maintenance
 
 
 class SaleSaveTests(APITestCase):
@@ -32,7 +35,10 @@ class SaleSaveTests(APITestCase):
     def test_query_count_does_not_grow_with_lines(self):
         def queries_for(n, number):
             prods = [make_product(name=f'{number}-{i}') for i in range(n)]
-            with CaptureQueriesContext(connection) as ctx:
+            # The "is a restore running?" answer is remembered for 5 seconds. Start every save without
+            # it, so each count includes that query instead of only the one where it happens to expire.
+            with mock.patch.object(maintenance, '_cached', (0.0, False)), \
+                    CaptureQueriesContext(connection) as ctx:
                 self.post([self.line(p) for p in prods], number)
             return len(ctx.captured_queries)
         queries_for(1, 'INV-WARM')  # first posting creates voucher types / sequences once
