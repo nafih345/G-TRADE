@@ -125,6 +125,8 @@ export function syncFromOther(resolved, otherResolved, map) {
   });
 }
 
+export const isShown = (resolved, key) => resolved.some(f => f.key === key && f.visible);
+
 export const invertMap = (map) => Object.fromEntries(Object.entries(map).map(([a, b]) => [b, a]));
 
 // Add New Product field → Add Multiple Items column, for "use the same order" between screens.

@@ -34,7 +34,7 @@ import VariantGrid from './VariantGrid';
 import VariantGenerator from './VariantGenerator';
 import VariantImportDialog from './VariantImportDialog';
 import ColourField from './ColourField';
-import { COLOUR, colourValues, generationAxes, otherAxes, staleColourRows, withColours, withOtherAxes } from './colourOptions';
+import { COLOUR, colourValues, generationAxes, otherAxes, staleColourRows, withColours, withOtherAxes, withoutPickedColours } from './colourOptions';
 import { VARIANT_SHORTCUTS, useVariantShortcuts } from './variantShortcuts';
 import {
   attributeMeta, baseSkuFromName, buildVariantSku, cartesian, combinationCount, defaultAttributesForCategory,
@@ -49,7 +49,7 @@ import { AttributeField } from '../ProductMasterDialog';
 import BrandHSNSelector from '../hsn/BrandHSNSelector';
 import FieldLayoutMenu from '../FieldLayoutMenu';
 import {
-  DIALOG_CATALOG, GRID_BASE_CATALOG, GRID_TO_DIALOG, SCREEN_KEYS, VARIANT_HEADER_CATALOG, gridCatalog, savedResolved, syncFromOther, useFieldLayout
+  DIALOG_CATALOG, GRID_BASE_CATALOG, GRID_TO_DIALOG, SCREEN_KEYS, VARIANT_HEADER_CATALOG, gridCatalog, savedResolved, isShown, syncFromOther, useFieldLayout
 } from '../fieldLayout';
 import { fallbackProductName } from '../../../utils/productFallbackName';
 import BarcodePrintDialog from '../BarcodePrintDialog';
@@ -135,9 +135,8 @@ export default function ProductVariantMaster({
   const [defaults, setDefaults] = useState(blankDefaults);
   const [groupId, setGroupId] = useState(null);
   // Variant attributes with their values. Colour is one of them but is edited in Product information
-  // (ColourField); switching it off keeps the picked colours here, they just stop generating.
+  // (ColourField), and only counts while Customize Fields shows that field.
   const [axes, setAxes] = useState([]);
-  const [colorOn, setColorOn] = useState(false);
   const [usedColours, setUsedColours] = useState([]);
   const axesTouchedRef = useRef(false); // the user chose the attributes: the category no longer suggests them
   const [rows, setRows] = useState([]);
@@ -205,7 +204,7 @@ export default function ProductVariantMaster({
   // ------------------------------------------------------------------ open / load
 
   const resetAll = useCallback(() => {
-    setParent(blankParent()); setDefaults(blankDefaults()); setGroupId(null); setAxes([]); setColorOn(false); setRows([]);
+    setParent(blankParent()); setDefaults(blankDefaults()); setGroupId(null); setAxes([]); setRows([]);
     axesTouchedRef.current = false;
     setRemovedIds([]); setSelected(new Set()); setFilter(''); setSort(null); setServerErrors({}); setGroupErrors({});
     setSkuPreview({}); setBarcodePreview({}); setDirty(false); setLoadedTemplate(null); setActiveRow(-1); setRepeat('1'); tokenRef.current = null;
@@ -231,7 +230,6 @@ export default function ProductVariantMaster({
     const keys = [...(data.attribute_keys || [])];
     loaded.forEach(r => Object.keys(r.attributes).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
     setAxes(keys.map(k => ({ key: k, values: Array.from(new Set(loaded.map(r => r.attributes[k]).filter(Boolean))) })));
-    setColorOn(keys.includes(COLOUR));
     axesTouchedRef.current = true;
     setRemovedIds([]); setSelected(new Set()); setServerErrors({}); setGroupErrors({}); setDirty(false);
     tokenRef.current = null;
@@ -304,16 +302,15 @@ export default function ProductVariantMaster({
 
   // Product information fields: which show and in what order (Purchase Details stay fixed).
   const headerLayout = useFieldLayout(SCREEN_KEYS.variantHeader, VARIANT_HEADER_CATALOG);
-  const colorShown = headerLayout.fields.some(f => f.key === COLOUR && f.visible);
-  const colorActive = colorOn && colorShown;
-  const genAxes = useMemo(() => generationAxes(axes, colorActive), [axes, colorActive]);
+  const colorShown = isShown(headerLayout.fields, COLOUR);
+  const genAxes = useMemo(() => generationAxes(axes, colorShown), [axes, colorShown]);
 
   const attrKeys = useMemo(() => {
     const keys = axes.map(a => a.key).filter(Boolean);
     rows.forEach(r => Object.keys(r.attributes || {}).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
-    // Colour switched off: no Colour column / attribute, unless rows (saved variants) carry one.
-    return colorActive || rows.some(r => r.attributes?.color) ? keys : keys.filter(k => k !== COLOUR);
-  }, [axes, rows, colorActive]);
+    // Colour hidden: no Colour column / attribute, unless rows (saved variants) carry one.
+    return colorShown || rows.some(r => r.attributes?.color) ? keys : keys.filter(k => k !== COLOUR);
+  }, [axes, rows, colorShown]);
 
   const grouped = Boolean(groupId || (parent.name.trim() && (rows.length > 1 || rows.some(r => Object.keys(r.attributes || {}).length))));
   const baseSku = parent.base_sku.trim() || (parent.name.trim() ? baseSkuFromName(parent.name) : '');
@@ -614,17 +611,18 @@ export default function ProductVariantMaster({
     followParent('category', category);
     setParent(p => ({ ...p, category }));
     setDirty(true);
-    if (!axesTouchedRef.current && !rows.length) {
-      const keys = category ? defaultAttributesForCategory(category) : [];
-      setAxes(keys.map(key => ({ key, values: [] })));
-      setColorOn(keys.includes(COLOUR));
-    }
+    if (!axesTouchedRef.current && !rows.length) setAxes((category ? defaultAttributesForCategory(category) : []).map(key => ({ key, values: [] })));
   };
 
-  const toggleColor = (on) => { axesTouchedRef.current = true; setColorOn(on); setDirty(true); };
   const setColours = (values) => { axesTouchedRef.current = true; setAxes(prev => withColours(prev, values, { append: Boolean(groupId) })); setDirty(true); };
   const colours = colourValues(axes);
-  const staleColours = staleColourRows(rows, axes, colorActive);
+  const staleColours = staleColourRows(rows, axes, colorShown);
+  // Unticking Color drops the picked colours, so ticking it again later can't bring old ones back
+  // (a saved product goes back to the colours its variants have).
+  const setHeaderFields = (fields) => {
+    if (colorShown && !isShown(fields, COLOUR)) setAxes(prev => withoutPickedColours(prev, rows));
+    headerLayout.setFields(fields);
+  };
 
   const setParentField = (field) => (value) => { followParent(field, value); setParent(p => ({ ...p, [field]: value })); setGroupErrors(g => ({ ...g, [field]: undefined })); setDirty(true); };
 
@@ -856,17 +854,16 @@ export default function ProductVariantMaster({
     if (!open || !dirty || groupId) return undefined;
     const t = setTimeout(() => {
       const unsaved = rows.filter(r => !r.id).slice(0, DRY_RUN_MAX_ROWS);
-      writeJson(DRAFT_KEY(context), { savedAt: new Date().toISOString(), parent, defaults, axes, colorOn, rows: unsaved });
+      writeJson(DRAFT_KEY(context), { savedAt: new Date().toISOString(), parent, defaults, axes, rows: unsaved });
     }, 1000);
     return () => clearTimeout(t);
-  }, [open, dirty, groupId, rows, parent, defaults, axes, colorOn, context]);
+  }, [open, dirty, groupId, rows, parent, defaults, axes, context]);
 
   const restoreDraft = () => {
     if (!draft) return;
     setParent({ ...blankParent(), ...draft.parent });
     setDefaults({ ...blankDefaults(), ...draft.defaults });
     setAxes(draft.axes || []);
-    setColorOn(draft.colorOn ?? colourValues(draft.axes || []).length > 0);
     axesTouchedRef.current = true;
     setRows((draft.rows || []).map(r => ({ ...makeRow(), ...r, _rid: newRid(), id: null })));
     setDraft(null);
@@ -911,7 +908,6 @@ export default function ProductVariantMaster({
     }));
     if (Array.isArray(c.axes)) {
       setAxes(c.axes.map(a => ({ key: a.key, label: a.label, values: a.values || [] })));
-      setColorOn(c.axes.some(a => a.key === COLOUR));
       axesTouchedRef.current = true;
     }
     if (c.columns || Array.isArray(c.column_order)) {
@@ -988,7 +984,6 @@ export default function ProductVariantMaster({
       imported.forEach(r => Object.keys(r.attributes).forEach(k => { if (!keys.has(k)) { keys.add(k); next.push({ key: k, values: [] }); } }));
       return next.map(a => ({ ...a, values: Array.from(new Set([...a.values, ...imported.map(r => r.attributes[a.key]).filter(Boolean)])) }));
     });
-    if (imported.some(r => r.attributes.color)) setColorOn(true);
     axesTouchedRef.current = true;
     setDirty(true);
     notify(`${imported.length} row${imported.length === 1 ? '' : 's'} loaded — review and save.`, 'info');
@@ -1178,7 +1173,7 @@ export default function ProductVariantMaster({
     ) },
     color: { grid: { xs: 12, md: 8 }, el: (
       <ColourField
-        on={colorOn} onToggle={toggleColor} value={colours} onChange={setColours} used={usedColours}
+        value={colours} onChange={setColours} used={usedColours}
         note={staleColours ? `${staleColours} generated row${staleColours === 1 ? '' : 's'} below still ${staleColours === 1 ? 'has' : 'have'} a color that is no longer selected. Press Regenerate variants to update the list.` : ''}
       />
     ) },
@@ -1193,9 +1188,9 @@ export default function ProductVariantMaster({
     ) },
   });
 
-  const colourNote = !colorShown ? 'Color is hidden in Customize Fields, so variants are generated without a color.'
-    : !colorOn ? 'Color is OFF in Product information, so variants are generated without a color.'
-      : colours.length ? `Colors from Product information: ${colours.join(', ')}` : 'Color is ON. Pick colors in Product information to generate a variant for each.';
+  let colourNote = '';
+  if (colorShown) colourNote = colours.length ? `Colors from Product information: ${colours.join(', ')}` : '';
+  else if (staleColours) colourNote = `${staleColours} generated row${staleColours === 1 ? '' : 's'} below still ${staleColours === 1 ? 'has' : 'have'} a color. Press Regenerate variants to update the list.`;
 
   const title = groupId ? `Manage Variants — ${parent.name || 'Product'}` : 'Add Multiple Items';
 
@@ -1404,7 +1399,7 @@ export default function ProductVariantMaster({
         title="Customize Fields — Product information"
         hint="Tick to show a field; drag or ↑ ↓ to set its order. Enter moves through the shown fields in this order. Purchase Details stay as they are."
         fields={headerLayout.fields}
-        onChange={headerLayout.setFields}
+        onChange={setHeaderFields}
         onReset={headerLayout.reset}
       />
 

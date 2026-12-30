@@ -1,4 +1,4 @@
-// Add Multiple Items → Product information → Color: the pick list, the ON/OFF switch, generation.
+// Add Multiple Items → Product information → Color: the pick list, showing / hiding, generation.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -11,7 +11,7 @@ globalThis.localStorage = {
 beforeEach(() => store.clear());
 
 const {
-  addColour, archiveColour, colourValues, generationAxes, readColours, staleColourRows, withColours, withOtherAxes,
+  addColour, archiveColour, colourValues, generationAxes, readColours, staleColourRows, withColours, withOtherAxes, withoutPickedColours,
 } = await import('../../components/inventory/variants/colourOptions.js');
 const { cartesian, defaultAttributesForCategory, mergeGenerated, buildVariantSku, validateRows } =
   await import('../../components/inventory/variants/variantUtils.js');
@@ -62,11 +62,13 @@ test('colours × sizes generate, and generating twice adds nothing', () => {
   assert.equal(generate(saved, axes).added, 0);
 });
 
-test('OFF generates without colour, keeps the picked colours and never drops saved rows', () => {
+test('hidden: generates without colour, forgets the picks and never drops saved rows', () => {
   const axes = withColours([{ key: 'size', values: ['S', 'M'] }], ['Black', 'Blue']);
   assert.deepEqual(colours(generate([], axes, false).rows), [undefined, undefined]);
-  assert.deepEqual(colourValues(axes), ['Black', 'Blue']);
   const saved = { id: 'p1', attributes: { color: 'Black', size: 'S' } };
+  assert.deepEqual(colourValues(withoutPickedColours(axes, generate([], axes).rows)), []);
+  assert.deepEqual(colourValues(withoutPickedColours(axes, [saved])), ['Black']);
+  assert.deepEqual(withoutPickedColours([{ key: 'size', values: ['S'] }], [saved]).map(a => a.key), ['size']);
   assert.ok(generate([saved], axes, false).rows.includes(saved));
   assert.deepEqual(validateRows(generate([], axes, false).rows), {});
 });

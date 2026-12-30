@@ -120,10 +120,10 @@ export default function VariantGenerator({
 
   return (
     <Stack spacing={1}>
-      <Typography variant="body2" color="text.secondary" data-testid="pvm-gen-colors">{colourNote}</Typography>
-      {allAxes.length === 0 && (
+      {colourNote && <Typography variant="body2" color="text.secondary" data-testid="pvm-gen-colors">{colourNote}</Typography>}
+      {!count && axes.length === 0 && (
         <Typography variant="body2" color="text.secondary">
-          No variant attributes yet. Switch Color on above or add an attribute (Size, Power…) to generate every combination automatically, or add rows by hand below.
+          No variant attributes yet. Pick colors in Product information (if shown) or add an attribute (Size, Power…) to generate every combination automatically, or add rows by hand below.
         </Typography>
       )}
       {axes.map((axis, i) => (

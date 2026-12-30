@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Autocomplete, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel,
-  IconButton, Stack, Switch, TextField, Tooltip, Typography
+  Autocomplete, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
+  IconButton, Stack, TextField, Tooltip, Typography
 } from '@mui/material';
 import { Add as AddIcon, Archive as ArchiveIcon, Unarchive as RestoreIcon } from '@mui/icons-material';
 import { isAddShortcut } from '../ProductMasterDialog';
@@ -9,9 +9,9 @@ import { notify } from '../../../utils/notify';
 import { addColour, archiveColour, MAX_COLOUR_LENGTH, readColours } from './colourOptions';
 import { uniqueValues } from './variantUtils';
 
-// Product information → Color: ON/OFF, the colours of this product (they drive Generate multiple
-// variants) and the "+" colour list. `used` = [{ name, count }], colours products already have.
-export default function ColourField({ on, onToggle, value, onChange, used, note }) {
+// Product information → Color: the colours of this product (they drive Generate multiple variants)
+// and the "+" colour list. Customize Fields shows or hides it. `used` = [{ name, count }], colours products already have.
+export default function ColourField({ value, onChange, used, note }) {
   const [version, setVersion] = useState(0); // the list lives in localStorage; bump to re-read it
   const [manage, setManage] = useState(false);
   const [draft, setDraft] = useState('');
@@ -59,35 +59,24 @@ export default function ColourField({ on, onToggle, value, onChange, used, note 
 
   return (
     <Box data-testid="pvm-color">
-      <Stack direction="row" spacing={1} alignItems="flex-start">
-        <FormControlLabel
-          sx={{ m: 0, minWidth: 116, minHeight: 40 }}
-          control={<Switch size="small" checked={on} onChange={(e) => onToggle(e.target.checked)} inputProps={{ 'aria-label': 'Use Color', 'data-testid': 'pvm-color-switch' }} />}
-          label={<Typography variant="body2" fontWeight={700}>Color: {on ? 'ON' : 'OFF'}</Typography>}
+      <Stack direction="row" spacing={0.5} alignItems="flex-start">
+        <Autocomplete
+          multiple freeSolo autoHighlight fullWidth size="small" filterSelectedOptions
+          options={options}
+          value={value}
+          onChange={(e, v) => select(v)}
+          onKeyDown={(e) => {
+            if (!isAddShortcut(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openManage();
+          }}
+          renderTags={(vals, getTagProps) => vals.map((v, i) => <Chip size="small" label={v} {...getTagProps({ index: i })} key={v} />)}
+          renderInput={(params) => <TextField {...params} inputRef={fieldRef} label="Color" />}
         />
-        {on && (
-          <>
-            <Autocomplete
-              multiple freeSolo autoHighlight fullWidth size="small" filterSelectedOptions
-              options={options}
-              value={value}
-              onChange={(e, v) => select(v)}
-              onKeyDown={(e) => {
-                if (!isAddShortcut(e)) return;
-                e.preventDefault();
-                e.stopPropagation();
-                openManage();
-              }}
-              renderTags={(vals, getTagProps) => vals.map((v, i) => <Chip size="small" label={v} {...getTagProps({ index: i })} key={v} />)}
-              renderInput={(params) => (
-                <TextField {...params} inputRef={fieldRef} label="Colors" placeholder={value.length ? '' : 'Pick colors, or type a new one and press Enter'} />
-              )}
-            />
-            <Tooltip title={'Add / manage colors (Ctrl + "+" or Alt+N)'}>
-              <IconButton size="small" color="primary" sx={{ mt: 0.3 }} tabIndex={-1} onClick={openManage} aria-label="Add color" data-testid="pvm-color-add"><AddIcon fontSize="small" /></IconButton>
-            </Tooltip>
-          </>
-        )}
+        <Tooltip title={'Add / manage colors (Ctrl + "+" or Alt+N)'}>
+          <IconButton size="small" color="primary" sx={{ mt: 0.3 }} tabIndex={-1} onClick={openManage} aria-label="Add color" data-testid="pvm-color-add"><AddIcon fontSize="small" /></IconButton>
+        </Tooltip>
       </Stack>
       {note && <Typography variant="caption" color="warning.main" component="div">{note}</Typography>}
 

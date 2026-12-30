@@ -67,11 +67,15 @@ export const withOtherAxes = (axes, others) => {
   return next;
 };
 
-// What variants are generated from: colour only counts while it is switched on.
-export const generationAxes = (axes, colourActive) => (colourActive ? axes : otherAxes(axes));
+// What variants are generated from: colour only counts while its field is shown.
+export const generationAxes = (axes, colourShown) => (colourShown ? axes : otherAxes(axes));
 
-// Generated, unsaved rows whose colour is no longer selected (or colour was switched off).
-export const staleColourRows = (rows, axes, colourActive) => {
-  const wanted = colourActive ? colourValues(axes) : [];
+// Forget the colours picked on screen; those of the product's saved variants stay.
+export const withoutPickedColours = (axes, rows) => (axes.some(a => a.key === COLOUR)
+  ? withColours(axes, rows.filter(r => r.id).map(r => r.attributes?.color || '')) : axes);
+
+// Generated, unsaved rows whose colour is no longer selected (or the Color field is hidden).
+export const staleColourRows = (rows, axes, colourShown) => {
+  const wanted = colourShown ? colourValues(axes) : [];
   return rows.filter(r => !r.id && r._generated && r.attributes?.color && !has(wanted, r.attributes.color)).length;
 };
