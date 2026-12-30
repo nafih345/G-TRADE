@@ -1,5 +1,7 @@
 """Purchase Entry save: stock/ledger correctness of the batched path, and a query budget that
 does not grow with the number of lines (every query is a network round trip when hosted)."""
+from unittest import mock
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
@@ -9,6 +11,7 @@ from apps.financial.tests.helpers import TODAY, make_product, make_warehouse
 from apps.inventory.models import StockLedger
 from apps.products.models import Product
 from apps.purchasing.models import Supplier
+from apps.security import middleware as maintenance
 
 
 class PurchaseEntrySaveTests(APITestCase):
@@ -36,7 +39,10 @@ class PurchaseEntrySaveTests(APITestCase):
 
         def queries_for(n, number):
             prods = [make_product(name=f'{number}-{i}') for i in range(n)]
-            with CaptureQueriesContext(connection) as ctx:
+            # The "is a restore running?" answer is remembered for 5 seconds. Start every save without
+            # it, so each count includes that query instead of only the one where it happens to expire.
+            with mock.patch.object(maintenance, '_cached', (0.0, False)), \
+                    CaptureQueriesContext(connection) as ctx:
                 self.post(self.body([self.line(p, 2) for p in prods], invoice_number=number))
             captured[number] = [q['sql'] for q in ctx.captured_queries]
             return len(ctx.captured_queries)
