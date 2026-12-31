@@ -14,7 +14,10 @@
   templates/presets/                  visual starter presets
   templates/from-preset/              {preset_key, name?}
   templates/restore-defaults/         {reset_modified?: bool, reassign?: bool}
+  templates/<id>/apply/               print chosen invoices with it, company-wide or per branch
   assignments/ (+ bulk/)              document type -> template (compatibility checked)
+  assignments/branches/               the branches' own choices; DELETE assignments/branches/<id>/
+  assets/ ...                         uploaded logos, pictures and imported files (assets.py)
   settings/                           branding + single-template switch + saved themes
   document-types/                     the printable document types
   meta/                               {can_design, ...} for the signed-in user
@@ -33,17 +36,22 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.branch_context import (
+    get_allowed_branch_ids, is_branch_restricted, require_branch_permitted, scope_to_permitted,
+)
+
 from .bill_fields import compatible_document_types, incompatibility_reason
 from .bill_presets import (
     DEFAULT_PRESET_KEY, PRESET_GENERATION, PRESET_REFRESH, VISUAL_DEFAULT_ASSIGNMENTS, VISUAL_PRESETS, visual_preset,
 )
 from .models import (
-    BillTemplate, BillTemplateVersion, DocumentTemplateAssignment, BillingSettings,
+    BillTemplate, BillTemplateVersion, BranchTemplateAssignment, DocumentTemplateAssignment, BillingSettings,
     DOCUMENT_TYPES, DOCUMENT_TYPE_KEYS, DOCUMENT_TYPE_ALIASES,
 )
 from .presets import legacy_preset
 from .serializers import (
-    BillTemplateSerializer, DocumentTemplateAssignmentSerializer, BillingSettingsSerializer,
+    BillTemplateSerializer, BranchTemplateAssignmentSerializer, DocumentTemplateAssignmentSerializer,
+    BillingSettingsSerializer, assigned_types,
 )
 
 logger = logging.getLogger('django')
@@ -52,6 +60,9 @@ DOC_LABELS = dict(DOCUMENT_TYPES)
 MAX_VERSIONS_KEPT = 30
 # Roles that may create / change bill templates, assignments and branding. Matches
 # accounts.User.ROLE_CHOICES (superusers count as SUPER_ADMIN).
+# What "All invoice types" means. Orders, quotations, receipts, returns, purchases and clinical
+# prints are other documents and are never part of it.
+INVOICE_TYPES = ('SALES_INVOICE', 'WHOLESALE_BILL')
 DESIGNER_ROLES = {'SUPER_ADMIN', 'ADMINISTRATOR', 'MANAGER'}
 
 
@@ -82,6 +93,14 @@ class DesignerWritePermission(permissions.BasePermission):
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS:
             return True
+        return can_design(request.user)
+
+
+class DesignerOnly(permissions.BasePermission):
+    """Reads that are for the people who manage templates, not for printing."""
+    message = DesignerWritePermission.message
+
+    def has_permission(self, request, view):
         return can_design(request.user)
 
 
@@ -235,7 +254,7 @@ class BillTemplateViewSet(OpenReadsMixin, viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = BillTemplate.objects.all().prefetch_related('assignments')
+        qs = BillTemplate.objects.all().prefetch_related('assignments', 'branch_assignments')
         if (self.request.query_params.get('active') or '').lower() in ('1', 'true', 'yes'):
             qs = qs.filter(is_active=True)
         return qs
@@ -279,6 +298,8 @@ class BillTemplateViewSet(OpenReadsMixin, viewsets.ModelViewSet):
             # Soft delete doesn't fire the FK's SET_NULL, so release the assignments explicitly —
             # those document types fall back to the default template.
             DocumentTemplateAssignment.objects.filter(template=tpl).update(template=None, updated_at=timezone.now())
+            for row in BranchTemplateAssignment.objects.filter(template=tpl):
+                row.hard_delete()
             BillingSettings.objects.filter(single_template=tpl).update(single_template=None, use_single_template=False)
             tpl.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -361,6 +382,100 @@ class BillTemplateViewSet(OpenReadsMixin, viewsets.ModelViewSet):
         tpl.refresh_from_db()
         return Response(self.get_serializer(tpl).data)
 
+    @action(detail=True, methods=['post'])
+    def apply(self, request, pk=None):
+        """Print invoices with this template from now on.
+
+        {document_types: [...]} or {all_invoices: true}  -> which documents (INVOICE_TYPES)
+        {branches: "all" | [branch ids]}                 -> where (ignored in single-branch mode)
+        {dry_run: true}                                  -> only report what would change
+
+        "all" is every branch the caller may manage. For an unrestricted user that is the
+        company-wide choice, and branches with their own choice for these documents give it up. For
+        a branch-restricted user it sets their branches only. Other document types never change, and
+        no invoice is touched: templates only decide how a document is drawn when it is printed."""
+        from apps.company.models import Branch
+        tpl = self.get_object()
+        all_invoices = _truthy(request.data.get('all_invoices'))
+        raw_types = request.data.get('document_types') or []
+        wanted = list(INVOICE_TYPES) if all_invoices else [_doc_type(d) for d in raw_types if isinstance(d, str)]
+        wanted = list(dict.fromkeys(wanted))
+        unknown = [d for d in wanted if d not in DOCUMENT_TYPE_KEYS]
+        if unknown or not wanted:
+            return Response({'detail': f'Unknown document type “{unknown[0]}”.' if unknown
+                             else 'Choose the documents this template should print.'}, status=status.HTTP_400_BAD_REQUEST)
+        skipped = {d: incompatibility_reason(tpl.config, d) for d in wanted}
+        skipped = {d: r for d, r in skipped.items() if r}
+        types = [d for d in wanted if d not in skipped]
+        if skipped and (not all_invoices or not types):
+            first = next(iter(skipped))
+            return Response({'detail': f'“{tpl.name}” cannot print {DOC_LABELS[first]}: {skipped[first]}.',
+                             'errors': skipped}, status=status.HTTP_400_BAD_REQUEST)
+
+        multi = bool(getattr(request, 'multi_branch_enabled', False))
+        where = request.data.get('branches') or 'all'
+        branches = None  # None = the company-wide choice
+        if multi and isinstance(where, (list, tuple)):
+            branches = []
+            for value in where:
+                try:
+                    branch = Branch.objects.filter(pk=str(value)).first()
+                except Exception:  # malformed id
+                    branch = None
+                if branch is None:
+                    return Response({'detail': 'Unknown branch.'}, status=status.HTTP_400_BAD_REQUEST)
+                require_branch_permitted(request, branch.pk)
+                branches.append(branch)
+        elif multi and is_branch_restricted(request):
+            branches = list(Branch.objects.filter(pk__in=list(get_allowed_branch_ids(request))))
+        if branches is not None and not branches:
+            return Response({'detail': 'Choose at least one branch.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        overrides = BranchTemplateAssignment.objects.filter(document_type__in=types)
+        result = {
+            'template': str(tpl.pk), 'template_name': tpl.name,
+            'document_types': [{'key': d, 'label': DOC_LABELS[d]} for d in types],
+            'skipped': [{'key': d, 'label': DOC_LABELS[d], 'reason': r} for d, r in skipped.items()],
+            'scope': 'company' if branches is None else 'branches',
+            'branches': [] if branches is None else [b.name for b in branches],
+            'branch_choices_replaced': overrides.exclude(template=tpl).count() if branches is None and multi else 0,
+        }
+        if _truthy(request.data.get('dry_run')):
+            return Response({**result, 'applied': False})
+
+        with transaction.atomic():
+            if branches is None:
+                self._leave_single_template(types)
+                for d in types:
+                    DocumentTemplateAssignment.objects.update_or_create(document_type=d, defaults={'template': tpl})
+                for row in overrides:
+                    row.hard_delete()
+            else:
+                for branch in branches:
+                    for d in types:
+                        BranchTemplateAssignment.objects.update_or_create(
+                            branch=branch, document_type=d, defaults={'template': tpl})
+            if not tpl.is_active:
+                tpl.is_active = True
+                tpl.save(update_fields=['is_active', 'updated_at'])
+        return Response({**result, 'applied': True})
+
+    @staticmethod
+    def _leave_single_template(types):
+        """"One template for every document" overrules the per-document choices. Before setting one,
+        write that single template down as the choice of every OTHER document it prints today, so
+        they keep printing exactly as before, then turn the switch off."""
+        settings_row = BillingSettings.load()
+        single = settings_row.single_template
+        if not settings_row.use_single_template:
+            return
+        if single is not None and not single.is_deleted and single.is_active:
+            for d in compatible_document_types(single.config):
+                if d not in types:
+                    DocumentTemplateAssignment.objects.update_or_create(document_type=d, defaults={'template': single})
+        settings_row.use_single_template = False
+        settings_row.save(update_fields=['use_single_template', 'updated_at'])
+
     @action(detail=True, methods=['post'], url_path='restore-default')
     def restore_default(self, request, pk=None):
         tpl = self.get_object()
@@ -369,10 +484,10 @@ class BillTemplateViewSet(OpenReadsMixin, viewsets.ModelViewSet):
             return Response({'detail': 'This template was not created from a starter preset, so it has no '
                                        'default to restore. Use Version history to roll back instead.'},
                             status=status.HTTP_400_BAD_REQUEST)
-        for a in tpl.assignments.all():
-            reason = incompatibility_reason(spec['config'], a.document_type)
+        for dt in assigned_types(tpl):
+            reason = incompatibility_reason(spec['config'], dt)
             if reason:
-                return Response({'detail': f'The starter layout cannot print {DOC_LABELS.get(a.document_type)} '
+                return Response({'detail': f'The starter layout cannot print {DOC_LABELS.get(dt)} '
                                            f'({reason}) — reassign that document first.'},
                                 status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
@@ -398,10 +513,10 @@ class BillTemplateViewSet(OpenReadsMixin, viewsets.ModelViewSet):
         v = tpl.versions.filter(version=request.data.get('version')).first()
         if not v:
             return Response({'detail': 'That version no longer exists.'}, status=status.HTTP_404_NOT_FOUND)
-        for a in tpl.assignments.all():
-            reason = incompatibility_reason(v.config, a.document_type)
+        for dt in assigned_types(tpl):
+            reason = incompatibility_reason(v.config, dt)
             if reason:
-                return Response({'detail': f'Version {v.version} cannot print {DOC_LABELS.get(a.document_type)} '
+                return Response({'detail': f'Version {v.version} cannot print {DOC_LABELS.get(dt)} '
                                            f'({reason}) — reassign that document first.'},
                                 status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
@@ -475,7 +590,7 @@ class BillTemplateViewSet(OpenReadsMixin, viewsets.ModelViewSet):
                     created.append(live.name)
                 elif reset_modified and (live.config != spec['config'] or live.paper_size != spec['paper_size']
                                          or live.orientation != spec['orientation'] or live.margins != spec['margins']):
-                    if any(incompatibility_reason(spec['config'], a.document_type) for a in live.assignments.all()):
+                    if any(incompatibility_reason(spec['config'], dt) for dt in assigned_types(live)):
                         continue
                     _snapshot(live, actor)
                     _apply_spec(live, spec)
@@ -510,7 +625,11 @@ class DocumentTemplateAssignmentViewSet(OpenReadsMixin, viewsets.ModelViewSet):
     queryset = DocumentTemplateAssignment.objects.select_related('template').all()
     serializer_class = DocumentTemplateAssignmentSerializer
     pagination_class = None
-    http_method_names = ['get', 'put', 'patch', 'head', 'options']
+    http_method_names = ['get', 'put', 'patch', 'delete', 'head', 'options']
+
+    def destroy(self, request, *args, **kwargs):
+        # DELETE exists for assignments/branches/<id>/ only.
+        raise exceptions.MethodNotAllowed('DELETE')
 
     def get_queryset(self):
         return DocumentTemplateAssignment.objects.select_related('template') \
@@ -527,6 +646,32 @@ class DocumentTemplateAssignmentViewSet(OpenReadsMixin, viewsets.ModelViewSet):
         except (ProgrammingError, OperationalError):
             pass
         return super().list(request, *args, **kwargs)
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        if self.action == 'list' and getattr(self.request, 'multi_branch_enabled', False):
+            branch = getattr(self.request, 'active_branch', None)
+            if branch is not None and not getattr(self.request, 'branch_denied', False):
+                ctx['branch_templates'] = {
+                    dt: str(tid) for dt, tid in BranchTemplateAssignment.objects
+                    .filter(branch_id=branch.pk, template__is_deleted=False).values_list('document_type', 'template_id')}
+        return ctx
+
+    @action(detail=False, methods=['get'], url_path='branches', permission_classes=[DesignerOnly])
+    def branches(self, request):
+        rows = scope_to_permitted(request, BranchTemplateAssignment.objects.select_related('branch', 'template')) \
+            .filter(template__is_deleted=False, branch__is_deleted=False)
+        return Response(BranchTemplateAssignmentSerializer(rows, many=True).data)
+
+    @action(detail=False, methods=['delete'], url_path=r'branches/(?P<row_id>[0-9a-f-]{36})')
+    def clear_branch(self, request, row_id=None):
+        """The branch follows the company-wide choice again for that document."""
+        row = BranchTemplateAssignment.objects.filter(pk=row_id).first()
+        if row is None:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        require_branch_permitted(request, row.branch_id)
+        row.hard_delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def update(self, request, *args, **kwargs):
         return self._save_rows([{**request.data, 'document_type': self.get_object().document_type}], single=True)

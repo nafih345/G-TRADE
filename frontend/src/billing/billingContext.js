@@ -96,13 +96,15 @@ export function invalidateBillingContext() {
 try {
   window.addEventListener(BUSINESS_PREFS_EVENT, invalidateBillingContext);
   window.addEventListener(STORE_PROFILE_EVENT, invalidateBillingContext);
+  window.addEventListener('active_branch_changed', invalidateBillingContext); // a branch may print with its own template
 } catch { /* not a browser */ }
 
 const canPrint = (t, documentType) => !!t && t.is_active !== false
   && (t.compatible_types || compatibleDocTypes(t.config)).includes(documentType);
 
 // Resolve the template a given document type should render with:
-//   "one template for everything" (where that template can print this document)
+//   the active branch's own choice
+//   -> "one template for everything" (where that template can print this document)
 //   -> the document type's assignment -> the default template -> any compatible template
 //   -> the built-in offline preset.
 // A template that can't print the document (e.g. an items layout for a payment receipt) is
@@ -112,6 +114,8 @@ export function resolveTemplate(documentType, ctx = cache) {
   const { templates, assignments, settings } = ctx || {};
   const byId = (id) => (templates || []).find((x) => x.id === id);
 
+  const own = (assignments || []).find((x) => canonicalDocType(x.document_type) === type)?.branch_template;
+  if (own && canPrint(byId(own), type)) return byId(own);
   if (settings?.use_single_template && settings.single_template) {
     const t = byId(settings.single_template);
     if (canPrint(t, type)) return t;

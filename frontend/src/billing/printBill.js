@@ -9,11 +9,24 @@ import { toBillModel } from './documentAdapters';
 import { renderBillHtml, prepareBillAssets, paperDimensions } from './renderBillHtml';
 import { renderVisualBillHtml, pageGeometry } from './renderBillLayout';
 import { loadBillingContext, loadBillingContextWithin, resolveTemplate, applyPaperOverride } from './billingContext';
+import { prepareImages } from './billAssets';
 import { hasAppPrintPreview } from '../utils/desktopPrint';
+
+// Uploaded pictures are fetched once per session. A server that does not answer must not hold up
+// the bill: after `ms` it prints without them (the designer warns about a missing picture).
+async function prepareImagesWithin(config, logo, ms = 6000) {
+  let timer;
+  await Promise.race([
+    prepareImages(config, logo).catch(() => null),
+    new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+  ]);
+  clearTimeout(timer);
+}
 
 /** HTML for one template + BillModel, whichever engine the template uses. */
 export async function renderTemplateHtml(template, model, { autoPrint = false, branding, editor = false } = {}) {
   if (template?.config?.schema === 2) {
+    await prepareImagesWithin(template.config, model.company?.logoDataUrl);
     const { html, layout } = renderVisualBillHtml(template, model, { autoPrint, branding, editor });
     return { html, layout, pageCount: layout.pages.length, geometry: layout.geometry };
   }

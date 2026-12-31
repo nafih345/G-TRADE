@@ -6,16 +6,19 @@ import {
 } from '@mui/material';
 import {
   FormatAlignLeft, FormatAlignCenter, FormatAlignRight, FormatAlignJustify, VerticalAlignTop, VerticalAlignCenter,
-  VerticalAlignBottom, KeyboardArrowUp, KeyboardArrowDown, Delete, Add, CloudUpload,
+  VerticalAlignBottom, KeyboardArrowUp, KeyboardArrowDown, Delete, Add, Link as LinkIcon, LinkOff,
+  AlignHorizontalLeft, AlignHorizontalCenter, AlignHorizontalRight, AlignVerticalTop, AlignVerticalCenter, AlignVerticalBottom, FlipToFront, FlipToBack,
 } from '@mui/icons-material';
 import {
-  NumField, ColorField, SelectField, Toggle, Segmented, Section, Row, fileToDataUrl,
+  NumField, ColorField, SelectField, Toggle, Segmented, Section, Row,
 } from './controls';
+import { PictureSource, LookEditor, EffectsEditor, UploadPicture } from './PictureEditor';
+import { PICTURE_TYPES, isAspectLocked, sizePatch, fitBoxToPicture, normalizeAngle } from '../../../../billing/elementGeometry';
+import { sourceData } from '../../../../billing/imageLook';
 import {
   FIELD_BY_ID, TOTALS_ROWS, TOTALS_ROW_BY_KEY, fieldsForDocTypes,
 } from '../../../../billing/billFields';
 import { FONT_FAMILIES, elementTitle, BAND_LABELS } from '../../../../billing/billLayout';
-import { notify } from '../../../../utils/notify';
 
 function FieldPicker({ value, onChange, docTypes, label = 'Data field', disabled }) {
   const options = fieldsForDocTypes(docTypes);
@@ -172,36 +175,29 @@ function FieldListEditor({ el, set, docTypes, disabled }) {
 }
 
 function ImageUpload({ value, onChange, disabled, label = 'Image' }) {
-  const handle = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const url = await fileToDataUrl(file);
-      if (url.length > 530000) { notify('That image is too large — use one under 400 KB.', 'warning'); return; }
-      onChange(url);
-    } catch (err) {
-      notify(err.message || 'Could not read that image.', 'error');
-    }
-  };
   return (
     <Row>
-      {value && <Box component="img" src={value} alt="" sx={{ width: 44, height: 44, objectFit: 'contain', border: '1px solid #e2e8f0', borderRadius: 1 }} />}
-      <Button component="label" size="small" variant="outlined" startIcon={<CloudUpload />} disabled={disabled}>
-        {value ? `Replace ${label.toLowerCase()}` : `Upload ${label.toLowerCase()}`}
-        <input hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handle} />
-      </Button>
+      {sourceData(value) && <Box component="img" src={sourceData(value)} alt="" sx={{ width: 44, height: 44, objectFit: 'contain', border: '1px solid #e2e8f0', borderRadius: 1 }} />}
+      <UploadPicture label={value ? `Replace ${label.toLowerCase()}` : `Upload ${label.toLowerCase()}`} disabled={disabled} onPicked={(ref) => onChange(ref)} />
       {value && <Button size="small" color="error" disabled={disabled} onClick={() => onChange('')}>Remove</Button>}
     </Row>
   );
 }
 
+const ALIGN = [
+  ['left', 'Align left', AlignHorizontalLeft], ['hcenter', 'Centre across', AlignHorizontalCenter], ['right', 'Align right', AlignHorizontalRight],
+  ['top', 'Align top', AlignVerticalTop], ['vcenter', 'Centre up and down', AlignVerticalCenter], ['bottom', 'Align bottom', AlignVerticalBottom],
+];
+
 export default function ElementProperties({
   el, band, onPatch, onStyle, docTypes, readOnly, onDelete, onMoveToBand, textInputRef,
+  onAlign, onOrder, companyLogo, onOpenUploads,
 }) {
   const set = (patch, key) => onPatch(patch, key);
   const d = readOnly;
   const typeLabel = elementTitle(el);
+  const picture = PICTURE_TYPES.includes(el.type);
+  const locked = isAspectLocked(el);
 
   return (
     <Box>
@@ -217,9 +213,22 @@ export default function ElementProperties({
           <NumField label="Y" value={el.y} onChange={(v) => set({ y: v }, 'y')} disabled={d || el.locked} testId="prop-y" />
         </Row>
         <Row>
-          <NumField label="Width" value={el.w} min={0.5} onChange={(v) => set({ w: v }, 'w')} disabled={d || el.locked} testId="prop-w" />
-          <NumField label="Height" value={el.h} min={0.2} onChange={(v) => set({ h: v }, 'h')} disabled={d || el.locked} testId="prop-h" />
+          <NumField label="Width" value={el.w} min={0.5} onChange={(v) => set(sizePatch(el, 'w', v), 'w')} disabled={d || el.locked} testId="prop-w" />
+          <NumField label="Height" value={el.h} min={0.2} onChange={(v) => set(sizePatch(el, 'h', v), 'h')} disabled={d || el.locked} testId="prop-h" />
+          <Tooltip title={locked ? 'Proportions are kept. Click to change width and height separately.' : 'Click to keep the proportions'}>
+            <span><IconButton size="small" color={locked ? 'primary' : 'default'} disabled={d || el.locked} data-testid="prop-aspect" aria-pressed={locked}
+              onClick={() => set({ lockAspect: !locked, ...(picture ? { fit: locked ? 'fill' : 'contain' } : {}) })}>{locked ? <LinkIcon fontSize="small" /> : <LinkOff fontSize="small" />}</IconButton></span>
+          </Tooltip>
         </Row>
+        <Row>
+          <NumField label="Rotation" unit="°" step={1} min={-360} max={360} value={el.rotation ?? 0} onChange={(v) => set({ rotation: normalizeAngle(v) || undefined }, 'rot')} disabled={d || el.locked} testId="prop-rotation" />
+          <Button size="small" disabled={d || el.locked || !el.rotation} onClick={() => set({ rotation: undefined })}>Straighten</Button>
+        </Row>
+        <Stack direction="row" flexWrap="wrap" useFlexGap>
+          {ALIGN.map(([m, l, Icon]) => <Tooltip key={m} title={l}><span><IconButton size="small" disabled={d || el.locked} onClick={() => onAlign(m)} data-testid={`align-${m}`}><Icon fontSize="small" /></IconButton></span></Tooltip>)}
+          <Tooltip title="Forward one step"><span><IconButton size="small" disabled={d} onClick={() => onOrder('up')} data-testid="order-up"><FlipToFront fontSize="small" /></IconButton></span></Tooltip>
+          <Tooltip title="Backward one step"><span><IconButton size="small" disabled={d} onClick={() => onOrder('down')} data-testid="order-down"><FlipToBack fontSize="small" /></IconButton></span></Tooltip>
+        </Stack>
         <Row>
           <SelectField label="Section" value={band} disabled={d} onChange={(v) => onMoveToBand(v)}
             options={['header', 'summary', 'footer'].map((b) => ({ value: b, label: BAND_LABELS[b] }))} />
@@ -265,6 +274,8 @@ export default function ElementProperties({
             helperText="Insert live values with {{field.id}} — or pick one in Data fields while this text is selected."
             inputProps={{ 'data-testid': 'prop-text' }}
           />
+          {el.imported && <Typography variant="caption" color="text.secondary">From the imported invoice. Pick a field to print the ERP value here instead:</Typography>}
+          <FieldPicker value="" docTypes={docTypes} disabled={d} label="Replace this text with an ERP field" onChange={(f) => set({ text: `{{${f}}}`, name: undefined })} />
         </Section>
       )}
 
@@ -357,26 +368,19 @@ export default function ElementProperties({
         </Section>
       )}
 
-      {el.type === 'image' && (
-        <Section title="Image / stamp">
-          <ImageUpload value={el.src} disabled={d} onChange={(v) => set({ src: v })} />
-          <Row>
-            <SelectField label="Fit" value={el.fit || 'contain'} disabled={d} onChange={(v) => set({ fit: v })} options={[{ value: 'contain', label: 'Fit inside' }, { value: 'cover', label: 'Fill (crop)' }]} />
-            <NumField label="Opacity" unit="" step={0.05} min={0.05} max={1} value={el.opacity ?? 1} onChange={(v) => set({ opacity: v }, 'opacity')} disabled={d} />
-          </Row>
-        </Section>
-      )}
-
-      {el.type === 'logo' && (
-        <Section title="Logo">
-          <SelectField label="Fit" value={el.fit || 'contain'} disabled={d} onChange={(v) => set({ fit: v })} options={[{ value: 'contain', label: 'Fit inside' }, { value: 'cover', label: 'Fill (crop)' }]} />
-          <Segmented value={el.style?.align || 'left'} disabled={d} onChange={(v) => onStyle({ align: v })} options={[
-            { value: 'left', label: 'Left', icon: <FormatAlignLeft fontSize="small" /> },
-            { value: 'center', label: 'Centre', icon: <FormatAlignCenter fontSize="small" /> },
-            { value: 'right', label: 'Right', icon: <FormatAlignRight fontSize="small" /> },
-          ]} />
-          <Typography variant="caption" color="text.secondary">Upload or change the logo in Logo & Branding — every template uses it.</Typography>
-        </Section>
+      {picture && (
+        <>
+          <PictureSource el={el} companyLogo={companyLogo} disabled={d} set={(p) => set(p)} onOpenUploads={onOpenUploads}
+            onFitBox={(size) => set(fitBoxToPicture(el, size.width, size.height))} />
+          {el.type === 'logo' && (
+            <Segmented value={el.style?.align || 'left'} disabled={d} onChange={(v) => onStyle({ align: v })} options={[
+              { value: 'left', label: 'Left in the box', icon: <FormatAlignLeft fontSize="small" /> },
+              { value: 'center', label: 'Centre of the box', icon: <FormatAlignCenter fontSize="small" /> },
+              { value: 'right', label: 'Right in the box', icon: <FormatAlignRight fontSize="small" /> },
+            ]} />
+          )}
+          <Box sx={{ mt: 1.5 }}><LookEditor look={el.look} disabled={d} onChange={(look, key) => set({ look }, key ? `look:${key}` : undefined)} /></Box>
+        </>
       )}
 
       {el.type === 'line' && (
@@ -407,8 +411,14 @@ export default function ElementProperties({
         </Section>
       )}
 
+      <EffectsEditor
+        style={el.style || {}} onStyle={onStyle} disabled={d}
+        opacity={picture ? el.opacity ?? 1 : el.style?.opacity ?? 1}
+        onOpacity={(v) => (picture ? set({ opacity: v }, 'opacity') : onStyle({ opacity: v < 1 ? v : undefined }))}
+      />
+
       {!['line'].includes(el.type) && (
-        <Section title="Box appearance">
+        <Section title="Background & border">
           <AppearanceEditor style={el.style || {}} onStyle={onStyle} disabled={d} />
         </Section>
       )}

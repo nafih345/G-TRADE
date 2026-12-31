@@ -19,6 +19,9 @@ import {
   FIELD_BY_ID, COLUMN_BY_KEY, TOTALS_ROW_BY_KEY, fieldText, rawField, formatMoney, formatNumber,
   formatDate, fmtWithCurrency, tokensIn,
 } from './billFields.js';
+import { preparedImage } from './imageLook.js';
+import { effectiveDpi, PRINT_DPI_GOOD, PICTURE_TYPES, rotatedBounds } from './elementGeometry.js';
+import { pictureSize, isAssetRef } from './assetStore.js';
 import { normalizeConfig, effectiveTheme, elementTitle, BANDS } from './billLayout.js';
 import { unitWord } from '../utils/lensUnits.js';
 import { printReadyScript } from '../utils/printReady.js';
@@ -93,6 +96,7 @@ function styleCss(st = {}, ctx, { scale = 1 } = {}) {
   if (st.letterSpacing) out.push(`letter-spacing:${st.letterSpacing}pt`);
   if (st.padding) out.push(`padding:${mm(st.padding)}`);
   if (st.radius) out.push(`border-radius:${mm(st.radius)}`);
+  if (st.opacity !== undefined && st.opacity < 1) out.push(`opacity:${num(st.opacity, 1)}`);
   if (st.borderWidth) {
     const b = `${st.borderWidth}pt ${st.borderStyle || 'solid'} ${st.borderColor || ctx.theme.border}`;
     const sides = st.borderSides || 'all';
@@ -103,6 +107,34 @@ function styleCss(st = {}, ctx, { scale = 1 } = {}) {
     (map[sides] || ['border']).forEach((p) => out.push(`${p}:${b}`));
   }
   return out.join(';');
+}
+
+const hex2 = (o) => Math.round(Math.min(1, Math.max(0, num(o, 0.35))) * 255).toString(16).padStart(2, '0');
+/** 'x y blur colour' of a style.shadow (mm + #rrggbbaa), or ''. */
+function shadowCss(sh) {
+  if (!sh || !(num(sh.opacity, 0.35) > 0)) return '';
+  const c = /^#[0-9a-fA-F]{6}/.test(sh.color || '') ? sh.color.slice(0, 7) : '#000000';
+  return `${mm(num(sh.x))} ${mm(num(sh.y))} ${mm(num(sh.blur))} ${c}${hex2(sh.opacity)}`;
+}
+
+const FITS = { cover: 'cover', fill: 'fill' };
+/**
+ * A logo / picture filling its box. The picture is the original or its coloured copy (imageLook.js);
+ * there is no size limit other than the box. The shadow is a copy behind it that carries the CSS
+ * filter, because Chrome prints filtered content at screen resolution and the picture itself must
+ * stay sharp.
+ */
+function pictureHtml(el, src, ctx, position = 'center') {
+  const url = preparedImage(src, el.look, { preview: ctx.editor });
+  if (!url) {
+    if (isAssetRef(src)) ctx.warn?.({ level: 'warning', elementId: el.id, message: `The picture of “${elementTitle(el)}” is not loaded. Check the connection or choose it again from Uploads.` });
+    return placeholder(ctx, '[Picture not loaded]');
+  }
+  const css = `object-fit:${FITS[el.fit] || 'contain'};object-position:${position}`;
+  const shadow = shadowCss(el.style?.shadow);
+  const under = shadow ? `<img class="bd-pic" aria-hidden="true" src="${esc(url)}" alt="" style="${css};filter:drop-shadow(${shadow})"/>` : '';
+  const opacity = num(el.opacity, 1) < 1 ? ` style="opacity:${num(el.opacity, 1)}"` : '';
+  return `<div class="bd-pic-box"${opacity}>${under}<img class="bd-pic${el.type === 'logo' ? ' bd-logo-img' : ''}" src="${esc(url)}" alt="" style="${css}"/></div>`;
 }
 
 const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' };
@@ -243,7 +275,8 @@ const RENDER = {
 
   logo(el, ctx) {
     const c = ctx.model.company || {};
-    const src = c.logoDataUrl;
+    // A template may carry its own logo; otherwise the store's.
+    const src = el.src || c.logoDataUrl;
     // Store-level alignment (Store & Clinic Profile) overrides the element's own.
     const align = c.logoAlign || el.style?.align || 'left';
     const justify = { left: 'flex-start', center: 'center', right: 'flex-end' }[align] || 'flex-start';
@@ -256,13 +289,12 @@ const RENDER = {
       return `<div class="bd-logo-box" style="justify-content:${justify}"><div class="bd-logo-text" style="text-align:${align};font-size:${r2(size)}pt;color:${ctx.theme.primary}">${esc(c.name)}</div></div>`;
     }
     const pos = { left: 'left center', center: 'center', right: 'right center' }[align] || 'left center';
-    const fit = el.fit === 'cover' ? 'cover' : 'contain';
-    return `<div class="bd-logo-box" style="justify-content:${justify}"><img class="bd-logo-img" src="${esc(src)}" alt="" style="object-fit:${fit};object-position:${pos}"/></div>`;
+    return pictureHtml(el, src, ctx, pos);
   },
 
   image(el, ctx) {
     if (!el.src) return ctx.editor ? '<div class="bd-ph-box">IMAGE<br/><small>Upload in properties</small></div>' : '';
-    return `<img src="${esc(el.src)}" alt="" style="width:100%;height:100%;object-fit:${el.fit === 'cover' ? 'cover' : 'contain'};opacity:${num(el.opacity, 1)}"/>`;
+    return pictureHtml(el, el.src, ctx);
   },
 
   totals(el, ctx) {
@@ -395,7 +427,7 @@ const RENDER = {
 
   signature(el, ctx) {
     const co = el.showCompany !== false && ctx.model.company?.name ? `<div class="bd-sign-co">For ${esc(ctx.model.company.name)}</div>` : '<div></div>';
-    const img = el.src ? `<img src="${esc(el.src)}" alt="" style="max-height:55%;max-width:100%;object-fit:contain;align-self:center"/>` : '';
+    const img = el.src ? `<img src="${esc(preparedImage(el.src, null))}" alt="" style="max-height:55%;max-width:100%;object-fit:contain;align-self:center"/>` : '';
     const line = `<div class="bd-sign-label"${el.showLine !== false ? ` style="border-top:0.6pt solid ${ctx.theme.text}"` : ''}>${lbl(ctx, el.label || '')}</div>`;
     return `<div class="bd-sign">${co}${img}${line}</div>`;
   },
@@ -433,6 +465,10 @@ function elementBox(el, ctx, scale = 1) {
     `left:${mm(el.x)}`, `top:${mm(el.y)}`, `width:${mm(el.w)}`, `height:${mm(el.h)}`,
     `justify-content:${VALIGN[st.valign || 'top']}`,
     styleCss(st, ctx, { scale }),
+    num(el.rotation) ? `transform:rotate(${r2(num(el.rotation))}deg)` : '',
+    // Pictures shadow their own outline (pictureHtml); every other element shadows its box.
+    st.shadow && !PICTURE_TYPES.includes(el.type) ? `box-shadow:${shadowCss(st.shadow) || 'none'}` : '',
+    st.shadow && PICTURE_TYPES.includes(el.type) ? 'overflow:visible' : '',
   ].filter(Boolean).join(';');
   return `<div class="bd-el bd-${el.type}${nowrap}" data-el="${esc(el.id)}" style="${css}"><div class="bd-in">${inner}</div></div>`;
 }
@@ -459,6 +495,7 @@ function cellValue(col, item, index, ctx, table, cols) {
   const decimals = col.decimals ?? fmt.decimals;
   const has = (k) => cols.some((c) => c.key === k);
   switch (col.key) {
+    case 'modelNo': return esc(item.modelNo || '');
     case 'slno': return String(index + 1);
     case 'name': {
       let html = `<div class="bd-item-name">${esc(item.name)}</div>`;
@@ -583,7 +620,9 @@ ${BILL_I18N_CSS}
 .bd-root .bd-logo>.bd-in,.bd-root .bd-image>.bd-in,.bd-root .bd-signature>.bd-in{height:100%}
 .bd-root img{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .bd-root .bd-logo-box{display:flex;align-items:center;width:100%;height:100%;overflow:hidden}
-.bd-root .bd-logo-img{display:block;flex:none;width:min(100%,160px);height:min(100%,70px);max-width:160px;max-height:70px;object-fit:contain;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.bd-root .bd-pic-box{position:relative;width:100%;height:100%}
+.bd-root .bd-pic{position:absolute;inset:0;display:block;width:100%;height:100%}
+.bd-root .bd-page-pic{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:fill}
 .bd-root .bd-logo-text{width:100%;font-weight:800;line-height:1.15;overflow:hidden;overflow-wrap:anywhere}
 .bd-root .bd-muted{color:${t.muted}}
 .bd-root .bd-title{font-weight:700;color:${t.primary};margin-bottom:0.6mm;font-size:1.02em}
@@ -683,12 +722,14 @@ export function createDomMeasurer(css, widthMm) {
   const toMm = (px) => px / PX_PER_MM;
   return {
     isolated: !!isolated,
-    table(html) {
+    table(html, _rows, _cols, tableW) {
+      box.style.width = `${tableW || widthMm}mm`;
       box.innerHTML = html;
       const head = box.querySelector('thead');
       const rows = [...box.querySelectorAll('tbody > tr')];
       const out = { thead: head ? toMm(head.getBoundingClientRect().height) : 0, rows: rows.map((r) => toMm(r.getBoundingClientRect().height)) };
       box.innerHTML = '';
+      box.style.width = `${widthMm}mm`;
       return out;
     },
     /** Height (mm) of a flow block — its own bottom margin included (that is the gap below it). */
@@ -734,13 +775,13 @@ export function createDomMeasurer(css, widthMm) {
 export function createEstimateMeasurer(theme, table, contentW) {
   const lineMm = (pt, lh) => pt * PT_TO_MM * lh;
   return {
-    table(_html, rows = [], cols = []) {
+    table(_html, rows = [], cols = [], tableW = contentW) {
       const hs = table.headerStyle?.fontSize || theme.fontSize;
       const bs = table.bodyStyle?.fontSize || theme.fontSize;
       const pad = num(table.rowPadding, 1.6) * 2;
       const totalW = cols.reduce((s, c) => s + num(c.width, 10), 0) || 1;
       const nameCol = cols.find((c) => c.key === 'name');
-      const nameW = nameCol ? (num(nameCol.width, 10) / totalW) * contentW - 2.6 : contentW;
+      const nameW = nameCol ? (num(nameCol.width, 10) / totalW) * tableW - 2.6 : tableW;
       const charsPerLine = Math.max(4, nameW / (bs * PT_TO_MM * 0.52));
       return {
         thead: lineMm(hs, 1.3) * (billLanguage().mode === 'BILINGUAL' ? 2.1 : 1) + pad,
@@ -847,6 +888,13 @@ export function paginate({ contentH, thermal, hH, hS, hF, items, mt, mb, thead, 
   return { pages };
 }
 
+/** Where the items table sits across the page: {left, width} mm inside the margins. */
+export function itemsBox(items, contentW) {
+  const left = Math.min(Math.max(0, num(items?.left)), Math.max(0, contentW - 10));
+  const w = num(items?.width);
+  return { left: r2(left), width: r2(w >= 10 ? Math.min(w, contentW - left) : contentW - left) };
+}
+
 /** Whether some element other than the logo already prints the store name. */
 function printsCompanyName(cfg) {
   return Object.values(cfg.bands || {}).some((band) => (band?.elements || []).some((el) => {
@@ -878,7 +926,7 @@ export function layoutBill(template, model, opts = {}) {
     label: (t) => lbl(ctx, t), thermal: g.thermal, wide: g.contentW >= 150, editor: !!opts.editor,
   }) : [];
   // Sales Orders / Invoices: the Prescription box, drawn above the items on the first page.
-  const rxHtml = clinicalOn ? '' : modelPrescriptionBox(model, { thermal: g.thermal, label: (t) => lbl(ctx, t) });
+  const rxHtml = clinicalOn || cfg.page.showRxBox === false ? '' : modelPrescriptionBox(model, { thermal: g.thermal, label: (t) => lbl(ctx, t) });
   const css = billCss(cfg, theme) + (rxHtml ? prescriptionBoxCss('.bd-root', { thermal: g.thermal }) : '')
     + (clinicalOn ? clinicalCss('.bd-root', clinicalCfg, theme, { thermal: g.thermal }) : '');
   const itemsOn = !clinicalOn && bands.items.visible !== false && visibleColumns(table, model).length > 0;
@@ -897,7 +945,7 @@ export function layoutBill(template, model, opts = {}) {
     clinicalHeights = clinical.map((b) => r2(measurer.block ? measurer.block(b.html) : estimateBlockMm(b.html, theme)));
     if (itemsOn) {
       const html = tableHtml(model, items, 0, table, ctx, { totalRow: table.totalRow });
-      measured = measurer.table(html, items.length ? items : [{ name: table.emptyText || '' }], visibleColumns(table, model));
+      measured = measurer.table(html, items.length ? items : [{ name: table.emptyText || '' }], visibleColumns(table, model), itemsBox(bands.items, g.contentW).width);
       if (table.totalRow && measured.rows.length > items.length) {
         // The total row rides on the last page: fold its height into the last item row.
         const extra = measured.rows.pop();
@@ -928,6 +976,14 @@ export function layoutBill(template, model, opts = {}) {
     const band = bands[b];
     (band.elements || []).forEach((el) => {
       if (el.hidden) return;
+      const src = el.type === 'logo' ? el.src || model.company?.logoDataUrl : el.type === 'image' ? el.src : '';
+      const px = src ? pictureSize(src) : null;
+      const dpi = px ? effectiveDpi(px.width, px.height, el.w, el.h, el.fit) : null;
+      if (dpi && dpi < PRINT_DPI_GOOD) warn({ level: 'info', elementId: el.id, message: `“${elementTitle(el)}” is enlarged to ${dpi} dots per inch and may print soft. ${PRINT_DPI_GOOD} or more prints sharply: use a larger original, or make it smaller.` });
+      // A cover patch hides part of an imported page on purpose, wherever that part is.
+      if (el.cover) return;
+      const o = rotatedBounds(el);
+      if (o.x < -g.margins.left - 0.6 || o.x + o.w > g.contentW + g.margins.right + 0.6) warn({ level: 'warning', elementId: el.id, message: `“${elementTitle(el)}” runs off the page and will be cut.` });
       if (el.y + el.h > band.height + 0.6 || el.y < -0.6) warn({ level: 'warning', elementId: el.id, message: `“${elementTitle(el)}” sticks out of the ${b === 'footer' ? 'page footer' : b} section — it may overlap the items table.` });
       if (el.x < -0.6 || el.x + el.w > g.contentW + 0.6) warn({ level: 'warning', elementId: el.id, message: `“${elementTitle(el)}” is outside the printable width (inside the margins).` });
     });
@@ -938,6 +994,11 @@ export function layoutBill(template, model, opts = {}) {
   if (!g.thermal && hH + hS + hF + rxH + (itemsOn ? measured.thead + (measured.rows[0] || 5) : 0) + (clinicalOn ? (clinicalHeights[0] || 0) : 0) > g.contentH) {
     warn({ level: 'error', message: `Header + summary + footer (${r2(hH + hS + hF)} mm) leave no room for items on a ${r2(g.contentH)} mm page — make the sections shorter or use a larger paper size.` });
   }
+
+  // What an imported design can still print of the business it came from.
+  if (cfg.page.bgImage?.src) warn({ level: 'info', message: 'The page background is a picture of the imported file. Anything still visible in it, such as an old company name, prints on every bill. Use “Cover area” to hide it.' });
+  const fixed = BANDS.flatMap((b) => bands[b].elements || []).filter((el) => el.imported && el.type === 'text' && !el.hidden && !tokensIn(el.text).length);
+  if (fixed.length) warn({ level: 'info', elementId: fixed[0].id, message: `${fixed.length} imported text(s) print the same on every bill, starting with ${elementTitle(fixed[0])}. Replace them with an ERP field, edit them, or delete them.` });
 
   const { pages, height } = paginate({
     contentH: g.contentH, thermal: g.thermal, hH, hS, hF, items: itemsOn || clinicalOn,
@@ -964,6 +1025,7 @@ export function renderBillPages(template, model, layout, opts = {}) {
   const cfg = normalizeConfig(template.config);
   const ctxBase = { model, fmt: cfg.format, theme, editor: !!opts.editor, warn: opts.warn || null, scale: 1, nameElsewhere: printsCompanyName(cfg), thermal: pageGeometry(template).thermal };
   const bands = cfg.bands;
+  const tableBox = itemsBox(bands.items, g.contentW);
   const bandHtml = (name, top, pageNo) => {
     const band = bands[name];
     const ctx = { ...ctxBase, pageNo, pageCount: pages.length };
@@ -975,6 +1037,10 @@ export function renderBillPages(template, model, layout, opts = {}) {
   const out = pages.map((p, idx) => {
     const pageNo = idx + 1;
     const parts = [];
+    const pic = cfg.page.bgImage;
+    const picUrl = pic?.src && (pic.pages !== 'first' || idx === 0) ? preparedImage(pic.src, null) : '';
+    const under = picUrl ? `<img class="bd-page-pic" src="${esc(picUrl)}" alt=""${num(pic.opacity, 1) < 1 ? ` style="opacity:${num(pic.opacity, 1)}"` : ''}/>` : '';
+    if (pic?.src && !picUrl && isAssetRef(pic.src) && pic.pages !== 'first') ctxBase.warn?.({ level: 'warning', message: 'The page background picture is not loaded.' });
     if (p.showHeader && bands.header.height > 0) parts.push(bandHtml('header', 0, pageNo));
     if (layout.rxHtml && p.rxTop !== null && p.rxTop !== undefined) {
       parts.push(`<div class="bd-rx" data-band="prescription" style="top:${mm(p.rxTop)}">${layout.rxHtml}</div>`);
@@ -992,11 +1058,11 @@ export function renderBillPages(template, model, layout, opts = {}) {
       });
       const more = opts.editor && layout.truncatedRows > 0 && last
         ? `<div class="bd-more">+ ${layout.truncatedRows} more item row(s) — see Preview for the full document</div>` : '';
-      parts.push(`<div class="bd-items" data-band="items" style="top:${mm(p.table.top)}">${html}${more}</div>`);
+      parts.push(`<div class="bd-items" data-band="items" style="top:${mm(p.table.top)};left:${mm(tableBox.left)};width:${mm(tableBox.width)}">${html}${more}</div>`);
     }
     if (p.summaryTop !== null && p.summaryTop !== undefined && bands.summary.height > 0) parts.push(bandHtml('summary', p.summaryTop, pageNo));
     if (bands.footer.height > 0) parts.push(bandHtml('footer', p.footerTop, pageNo));
-    return `<div class="bd-page" data-page="${pageNo}" style="width:${mm(g.pageW)};height:${mm(g.pageH)}"><div class="bd-content" style="left:${mm(g.margins.left)};top:${mm(g.margins.top)};width:${mm(g.contentW)};height:${mm(g.contentH)}">${parts.join('')}</div></div>`;
+    return `<div class="bd-page" data-page="${pageNo}" style="width:${mm(g.pageW)};height:${mm(g.pageH)}">${under}<div class="bd-content" style="left:${mm(g.margins.left)};top:${mm(g.margins.top)};width:${mm(g.contentW)};height:${mm(g.contentH)}">${parts.join('')}</div></div>`;
   });
   return { css: layout.css, pages: out };
 }

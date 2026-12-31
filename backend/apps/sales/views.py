@@ -134,6 +134,9 @@ class InvoiceItemSerializer(ModelSerializer):
     category_name = SerializerMethodField()
     # What the Orders list / Sales dashboard call this line: colour + name ("Sky Blue Frame").
     display_name = SerializerMethodField()
+    # Printed by the bill designer's "Model No" column. Imported products keep it in extra_data;
+    # for the others the SKU is the model number (see import_engine).
+    model_no = SerializerMethodField()
 
     class Meta:
         model = InvoiceItem
@@ -161,6 +164,14 @@ class InvoiceItemSerializer(ModelSerializer):
         if product is None:
             return None
         return (product.category.name if product.category_id and product.category else None) or product.category_name
+
+    def get_model_no(self, it):
+        product = self._product(it)
+        if product is None:
+            return None
+        extra = product.extra_data if isinstance(product.extra_data, dict) else {}
+        return next((str(extra[k]).strip() for k in ('model_no', 'modelNo', 'model_number')
+                     if extra.get(k) not in (None, '')), '') or product.sku or None
 
     def get_display_name(self, it):
         return _item_display_name(it) or None

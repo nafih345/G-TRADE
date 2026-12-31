@@ -83,6 +83,7 @@ function sampleItems(itemCount, purchase, longNames) {
       description: '',
       brand: src.brand,
       sku: src.sku,
+      modelNo: src.sku.split('-')[0],
       barcode: `890123450${String(1000 + i).slice(-4)}`,
       hsn: src.hsn,
       variant: [src.size, src.color].filter(Boolean).join(' / '),

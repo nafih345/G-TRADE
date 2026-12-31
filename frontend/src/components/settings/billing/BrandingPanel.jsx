@@ -2,30 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Box, Card, Typography, Button, Stack, TextField, Grid, Alert, Avatar, Chip,
 } from '@mui/material';
+import { rasterLogo } from '../../../utils/logoFile';
 import { CloudUpload as UploadIcon, Delete as DeleteIcon, Save as SaveIcon } from '@mui/icons-material';
-
-// Downscale an uploaded image to a data URL small enough to store on the settings row
-// and embed in every printed bill.
-function fileToDataUrl(file, maxDim = 320) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = reject;
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = reject;
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/png'));
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export default function BrandingPanel({ settings, onSave, saving, canDesign = true }) {
   const [logo, setLogo] = useState('');
@@ -48,9 +26,10 @@ export default function BrandingPanel({ settings, onSave, saving, canDesign = tr
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      setLogo(await fileToDataUrl(file));
-    } catch {
-      /* ignore */
+      setError('');
+      setLogo(await rasterLogo(file));
+    } catch (err) {
+      setError(err.message || 'The logo could not be read.');
     }
     e.target.value = '';
   };
@@ -98,7 +77,7 @@ export default function BrandingPanel({ settings, onSave, saving, canDesign = tr
             </Avatar>
             <Button component="label" size="small" variant="outlined" startIcon={<UploadIcon />}>
               {logo ? 'Replace logo' : 'Upload logo'}
-              <input hidden type="file" accept="image/*" onChange={handleFile} />
+              <input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={handleFile} />
             </Button>
             {logo && (
               <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => setLogo('')}>

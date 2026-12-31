@@ -126,6 +126,48 @@ class DocumentTemplateAssignment(BaseUUIDModel):
         return f"{self.document_type} -> {self.template_id}"
 
 
+class BranchTemplateAssignment(BaseUUIDModel):
+    """One branch's own template for a document type. Used before the company-wide choice
+    (DocumentTemplateAssignment / the single template); no row = the branch follows the company."""
+
+    branch = models.ForeignKey('company.Branch', on_delete=models.CASCADE, related_name='bill_template_assignments')
+    document_type = models.CharField(max_length=40)
+    template = models.ForeignKey(BillTemplate, on_delete=models.CASCADE, related_name='branch_assignments')
+
+    class Meta:
+        ordering = ['document_type']
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'branch', 'document_type'], name='uniq_branch_bill_template'),
+        ]
+
+
+class BillAsset(BaseUUIDModel):
+    """A file uploaded in the bill designer: a logo, a picture, an imported page background, or the
+    original invoice file a design was imported from. Templates refer to it as `asset:<id>`.
+
+    The bytes live in the database, like the store logo (BillingSettings.logo_data_url) and for the
+    same reasons: one tenant's rows only, included in every backup of the client, present after a
+    server move. They are never changed after upload; colour and gradient settings are stored in the
+    template and applied when it is drawn. Validation: assets.py."""
+
+    KINDS = ('logo', 'image', 'background', 'original')
+    kind = models.CharField(max_length=12, default='image')
+    name = models.CharField(max_length=150, blank=True, default='')
+    content_type = models.CharField(max_length=40)
+    size = models.PositiveIntegerField(default=0)
+    width = models.PositiveIntegerField(default=0)   # pixels; 0 for a PDF
+    height = models.PositiveIntegerField(default=0)
+    sha256 = models.CharField(max_length=64, db_index=True)
+    data = models.BinaryField(editable=False)
+    uploaded_by_name = models.CharField(max_length=150, blank=True, default='')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.kind}: {self.name} ({self.size} bytes)"
+
+
 class BillingSettings(BaseUUIDModel):
     """Singleton row holding designer-wide options + shared branding. Use load()."""
 

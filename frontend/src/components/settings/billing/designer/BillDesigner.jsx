@@ -14,7 +14,7 @@ import {
   FlipToFront, FlipToBack, Save, SaveAs, MoreVert, Add, DriveFileRenameOutline, History, RestartAlt,
   Visibility, Print, Close, Lock, LockOpen, AlignHorizontalLeft, ErrorOutline, WarningAmber, InfoOutlined,
   FormatAlignCenter, AlignHorizontalRight, AlignVerticalTop, AlignVerticalCenter, AlignVerticalBottom,
-  ViewColumn, Keyboard, MedicalServices,
+  ViewColumn, Keyboard, MedicalServices, PictureAsPdf, KeyboardArrowUp, KeyboardArrowDown, SquareFoot, PublishedWithChanges,
 } from '@mui/icons-material';
 import BillCanvas, { ITEMS_ID, CLINICAL_ID } from './BillCanvas';
 import BillPalette from './BillPalette';
@@ -23,6 +23,7 @@ import ItemsTableEditor from './ItemsTableEditor';
 import ClinicalBlockEditor from './ClinicalBlockEditor';
 import PageSettings from './PageSettings';
 import PreviewSource from './PreviewSource';
+import ApplyTemplateDialog from './ApplyTemplateDialog';
 import { NamePrompt, VersionsDialog } from './DesignerDialogs';
 import BillPreview from '../../../../billing/BillPreview';
 import {
@@ -30,13 +31,16 @@ import {
   findElement, elementTitle, ELEMENT_LIBRARY, r2,
 } from '../../../../billing/billLayout';
 import {
-  layoutBill, renderBillPages, pageGeometry, renderVisualBillHtml, PX_PER_MM,
+  layoutBill, renderBillPages, pageGeometry, PX_PER_MM,
 } from '../../../../billing/renderBillLayout';
 import { compatibleDocTypes, FIELD_BY_ID, canonicalDocType } from '../../../../billing/billFields';
 import { sampleBillModel } from '../../../../billing/sampleModels';
 import { toBillModel, resolveCompany } from '../../../../billing/documentAdapters';
 import { loadBillingContext, invalidateBillingContext } from '../../../../billing/billingContext';
-import { openPrintWindow } from '../../../../billing/printBill';
+import { openPrintWindow, openPendingPrintWindow, renderTemplateHtml } from '../../../../billing/printBill';
+import { billHtmlToPdf, pdfName } from '../../../../billing/billPdf';
+import { imagesReady, prepareImages } from '../../../../billing/billAssets';
+import { downloadFile } from '../../../../utils/whatsappPdfShare';
 import {
   createTemplate, updateTemplate, renameTemplate, restoreTemplateDefault, restoreTemplateVersion, fetchTemplate, apiError,
 } from '../../../../billing/billingApi';
@@ -94,7 +98,7 @@ function measureKey(t, modelKey, designRows) {
     cfg.bands.items, BANDS.map((b) => [cfg.bands[b].height, strip(cfg.bands[b].elements)]), modelKey, designRows]);
 }
 
-export default function BillDesigner({ open, template, settings = {}, canDesign = true, onClose, onSaved, onSaveTheme }) {
+export default function BillDesigner({ open, template, settings = {}, canDesign = true, onClose, onSaved, onSaveTheme, templates = [], onOpenTemplate, onImport }) {
   const [draft, setDraftState] = useState(null);
   const draftRef = useRef(null);
   const [savedJson, setSavedJson] = useState('');
@@ -104,9 +108,13 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
   const lastPush = useRef({ key: null, t: 0 });
   const [, forceHistory] = useState(0);
   const [selection, setSelection] = useState([]);
-  const [leftTab, setLeftTab] = useState('elements');
+  const [leftTab, setLeftTab] = useState('text');
   const [zoom, setZoom] = useState(1);
   const [showGrid, setShowGrid] = useState(false);
+  const [showRulers, setShowRulers] = useState(true);
+  const [userGuides, setUserGuides] = useState([]);
+  const [picturesTick, setPicturesTick] = useState(0);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [snap, setSnap] = useState(true);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState('');
@@ -137,6 +145,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
     setSelection([]);
     setConflict('');
     if (!keepPreview) {
+      setUserGuides([]);
       const compat = compatibleDocTypes(d.config);
       const first = (t.used_by || []).map(canonicalDocType).find((x) => compat.includes(x)) || compat[0] || 'SALES_INVOICE';
       setPreview((p) => ({ ...p, docType: first, doc: null, mode: 'sample' }));
@@ -207,13 +216,23 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
   }, [preview, company, ctx, settings]);
   const modelKey = preview.mode === 'real' && preview.doc ? `real:${preview.doc.id}` : `sample:${preview.docType}:${preview.itemCount}:${preview.longNames}:${JSON.stringify(company)}`;
 
+  // Uploaded pictures and their coloured copies are made outside the (synchronous) renderer; redraw
+  // when they are ready. Preview quality here, full quality when printing.
+  const pictureKey = draft ? JSON.stringify([draft.config.page.bgImage?.src, BANDS.map((b) => draft.config.bands[b].elements.filter((e) => e.src || e.type === 'logo').map((e) => [e.src, e.look, e.hidden]))]) : '';
+  useEffect(() => {
+    if (!open || !draftRef.current) return undefined;
+    let alive = true;
+    prepareImages(draftRef.current.config, company.logoDataUrl, { preview: true }).then(() => { if (alive) setPicturesTick((n) => n + 1); });
+    return () => { alive = false; };
+  }, [pictureKey, company.logoDataUrl, open]);
+
   // Design view: page 1 with as many sample rows (≤3) as let every section fit on it.
   const layoutCache = useRef({ key: '', value: null });
   const design = useMemo(() => {
     if (!draft) return null;
     const n = Math.min(3, model.items.length);
     for (let rows = n; rows >= 0; rows -= 1) {
-      const key = measureKey(draft, modelKey, rows);
+      const key = `${picturesTick}|${measureKey(draft, modelKey, rows)}`;
       let lay = layoutCache.current.key === key ? layoutCache.current.value : null;
       if (!lay) {
         lay = layoutBill(draft, model, { designRows: rows, editor: true, branding: settings });
@@ -222,13 +241,14 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
       if (lay.pages.length === 1 || rows === 0) return lay;
     }
     return null;
-  }, [draft, model, modelKey, settings]);
+  }, [draft, model, modelKey, settings, picturesTick]);
 
   const rendered = useMemo(() => {
     if (!draft || !design) return { html: '', css: '' };
     const out = renderBillPages(draft, model, design, { editor: true });
     return { html: out.pages[0] || '', css: out.css };
-  }, [draft, model, design]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, model, design, picturesTick]);
 
   const bandRects = useMemo(() => {
     if (!design || !draft) return {};
@@ -260,7 +280,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
       }
     }, 350);
     return () => clearTimeout(t);
-  }, [draft, model, settings, open]);
+  }, [draft, model, settings, open, picturesTick]);
 
   const warnings = useMemo(() => {
     const list = [...(design?.warnings || [])];
@@ -285,7 +305,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
     const t = draftRef.current;
     if (!box || !t) return;
     const g = pageGeometry(t);
-    const zw = (box.clientWidth - 96) / (g.pageW * PX_PER_MM);
+    const zw = (box.clientWidth - 150) / (g.pageW * PX_PER_MM);
     const zh = (box.clientHeight - 48) / ((g.pageH || g.pageW * 2) * PX_PER_MM);
     const z = mode === 'page' ? Math.min(zw, zh) : zw;
     setZoom(Math.max(0.3, Math.min(3, Math.round(z * 100) / 100)));
@@ -309,6 +329,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
     if (sel) return sel.band;
     if (payload.kind === 'field') return payload.field.startsWith('totals.') || payload.field.startsWith('payment.') || payload.field.startsWith('receipt.') ? 'summary' : 'header';
     const lib = ELEMENT_LIBRARY.find((e) => e.type === payload.type);
+    if (payload.type === 'image') return 'header';
     if (payload.type === 'pageNumber' || payload.preset?.text === 'Thank you for your business!') return 'footer';
     return DEFAULT_BAND_FOR_GROUP[lib?.group] || 'summary';
   };
@@ -335,7 +356,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
     const g = pageGeometry(t);
     const b = band || targetBandFor(payload);
     const el = buildElement(payload);
-    el.w = Math.min(el.w, g.contentW);
+    if (el.w > g.contentW) { if (el.type === 'image') el.h = r2((el.h * g.contentW) / el.w); el.w = g.contentW; }
     if (x !== undefined) {
       el.x = r2(Math.max(0, Math.min(g.contentW - el.w, x - el.w / 2)));
       el.y = r2(Math.max(0, y - el.h / 2));
@@ -429,7 +450,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
     setAlignAnchor(null);
     const W = pageGeometry(draftRef.current).contentW;
     if (mode === 'dist-x' || mode === 'dist-y') mapAll((els) => distributeElements(els, selection, mode === 'dist-x' ? 'x' : 'y'));
-    else mapAll((els) => alignElements(els, selection, mode, W));
+    else mapAll((els, b) => alignElements(els, selection, mode, W, draftRef.current.config.bands[b]?.height || 0));
   };
 
   const toggleLock = () => {
@@ -486,6 +507,8 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
     if (k === '?' ) { setDialog('keys'); return; }
     if (e.key === 'Escape') { setSelection([]); return; }
     if (!selection.length) return;
+    if (ctrl && (e.key === ']' || e.key === '[')) { e.preventDefault(); reorder(selection, e.key === ']' ? 'up' : 'down'); return; }
+    if (ctrl && k === 'l') { e.preventDefault(); toggleLock(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
     const step = e.shiftKey ? 2 : e.altKey ? 0.1 : 0.5;
     const d = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] }[k];
@@ -574,9 +597,38 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
   };
 
   // ---- preview / print -----------------------------------------------------------------
-  const printTest = () => {
-    const { html } = renderVisualBillHtml(draftRef.current, model, { autoPrint: true, branding: settings });
-    if (!openPrintWindow(html, draftRef.current)) notify('Pop-up blocked — allow pop-ups to print.', 'warning');
+  const printTest = async () => {
+    const t = draftRef.current;
+    // The window must open inside the click; pictures may still have to be made in full quality.
+    const win = imagesReady(t.config, model.company?.logoDataUrl) ? null : openPendingPrintWindow({ narrow: pageGeometry(t).thermal });
+    try {
+      const { html } = await renderTemplateHtml(t, model, { autoPrint: true, branding: settings });
+      if (!openPrintWindow(html, t, win)) notify('Pop-up blocked. Allow pop-ups for this site to print.', 'warning');
+    } catch (e) {
+      try { win?.close(); } catch { /* already closed */ }
+      notify(e.message || 'The page could not be prepared for printing.', 'error');
+    }
+  };
+
+  const downloadPdf = async () => {
+    if (pdfBusy) return;
+    setPdfBusy(true);
+    try {
+      const t = draftRef.current;
+      const { html, geometry: g } = await renderTemplateHtml(t, model, { branding: settings });
+      const file = await billHtmlToPdf(html, { fileName: pdfName(`${t.name} ${model.document?.number || ''}`.trim()), title: t.name, geometry: g });
+      downloadFile(file, file.name);
+      notify('PDF downloaded. For a PDF with selectable text, use Print and choose “Save as PDF”.', 'success');
+    } catch (e) { notify(e.message || 'The PDF could not be made.', 'error'); } finally { setPdfBusy(false); }
+  };
+
+  const openOther = (t) => {
+    if (dirty && !readOnly && !window.confirm('You have unsaved changes to this template. Open another one without saving?')) return;
+    onOpenTemplate?.(t);
+  };
+  const startImport = () => {
+    if (dirty && !readOnly && !window.confirm('You have unsaved changes to this template. Leave it without saving to import an invoice?')) return;
+    onImport?.();
   };
 
   // ---- UI --------------------------------------------------------------------------------
@@ -603,8 +655,12 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
               {draft.is_default && <Chip size="small" color="primary" label="Default" />}
               <Box sx={{ flex: 1 }} />
               <Button size="small" variant="outlined" startIcon={<Visibility />} onClick={() => setDialog('preview')} data-testid="open-preview">Preview</Button>
-              <Button size="small" variant="outlined" startIcon={<Print />} onClick={printTest} data-testid="print-test">Print test</Button>
-              <Button size="small" variant="outlined" startIcon={<SaveAs />} onClick={() => setDialog('saveas')} disabled={readOnly || busy}>Save as new</Button>
+              <Button size="small" variant="outlined" startIcon={pdfBusy ? <CircularProgress size={14} /> : <PictureAsPdf />} disabled={pdfBusy} onClick={downloadPdf} data-testid="download-pdf">Download PDF</Button>
+              <Button size="small" variant="outlined" startIcon={<Print />} onClick={printTest} data-testid="print-test">Print</Button>
+              <Tooltip title={dirty || !draft.id ? 'Save the template first' : 'Print your invoices with this template'}><span>
+                <Button size="small" variant="outlined" startIcon={<PublishedWithChanges />} disabled={readOnly || busy || dirty || !draft.id} onClick={() => setDialog('apply')} data-testid="apply-template">Apply to invoices</Button>
+              </span></Tooltip>
+              <Button size="small" variant="outlined" startIcon={<SaveAs />} onClick={() => setDialog('saveas')} disabled={readOnly || busy} data-testid="designer-saveas">Save as</Button>
               <Button size="small" variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <Save />} onClick={handleSave}
                 disabled={readOnly || busy || (!!draft.id && !dirty)} data-testid="designer-save">
                 Save
@@ -621,9 +677,9 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
             </Alert>
           )}
 
-          <Box sx={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: { xs: '1fr', md: '250px minmax(0,1fr) 340px' } }}>
+          <Box sx={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: { xs: '1fr', md: '290px minmax(0,1fr) 340px' } }}>
             {/* Left */}
-            <Paper square variant="outlined" sx={{ p: 1.25, overflowY: 'auto', borderTop: 0 }}>
+            <Paper square variant="outlined" sx={{ overflow: 'hidden', borderTop: 0, minHeight: 0 }}>
               <BillPalette
                 tab={leftTab} onTab={setLeftTab} readOnly={readOnly}
                 onAdd={(p) => addElement(p)} onInsertToken={insertToken}
@@ -631,6 +687,9 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
                 targetDocTypes={compatible.length ? compatible : undefined}
                 config={draft.config} selection={selection} onSelect={setSelection}
                 onElementPatch={(id, patch) => updateElement(id, patch)} onReorder={reorder}
+                templates={templates} currentId={draft.id} onOpenTemplate={openOther} onImport={startImport}
+                onSelectTable={() => setSelection([ITEMS_ID])}
+                selectedPicture={!!sel1 && ['logo', 'image'].includes(sel1.el.type)} onUsePicture={(src) => updateElement(sel1.el.id, { src })}
               />
             </Paper>
 
@@ -647,10 +706,13 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
                 <Tooltip title="Fit whole page"><IconButton size="small" onClick={() => fitZoom('page')}><Fullscreen fontSize="small" /></IconButton></Tooltip>
                 <Divider orientation="vertical" flexItem sx={{ mx: 0.5 }} />
                 <Tooltip title="Grid (10 mm, 1 mm when zoomed in)"><ToggleButton size="small" value="grid" selected={showGrid} onChange={() => setShowGrid((v) => !v)} sx={{ p: 0.5 }}><GridOn fontSize="small" /></ToggleButton></Tooltip>
+                <Tooltip title="Rulers and guide lines"><ToggleButton size="small" value="rulers" selected={showRulers} onChange={() => setShowRulers((v) => !v)} sx={{ p: 0.5, ml: 0.5 }} data-testid="toggle-rulers"><SquareFoot fontSize="small" /></ToggleButton></Tooltip>
                 <Tooltip title="Snap to grid & alignment guides (hold Alt for fine moves)"><ToggleButton size="small" value="snap" selected={snap} onChange={() => setSnap((v) => !v)} sx={{ p: 0.5, ml: 0.5 }}><Straighten fontSize="small" /></ToggleButton></Tooltip>
                 <Divider orientation="vertical" flexItem sx={{ mx: 0.5 }} />
                 <Button size="small" startIcon={<Add />} onClick={(e) => setAddAnchor(e.currentTarget)} disabled={readOnly} data-testid="add-element">Add element</Button>
                 <Tooltip title="Duplicate (Ctrl+D)"><span><IconButton size="small" onClick={duplicateSelected} disabled={readOnly || !selection.filter((s) => s !== ITEMS_ID).length}><ContentCopy fontSize="small" /></IconButton></span></Tooltip>
+                <Tooltip title="Forward one step (Ctrl+])"><span><IconButton size="small" onClick={() => reorder(selection, 'up')} disabled={readOnly || !selection.length}><KeyboardArrowUp fontSize="small" /></IconButton></span></Tooltip>
+                <Tooltip title="Backward one step (Ctrl+[)"><span><IconButton size="small" onClick={() => reorder(selection, 'down')} disabled={readOnly || !selection.length}><KeyboardArrowDown fontSize="small" /></IconButton></span></Tooltip>
                 <Tooltip title="Bring to front"><span><IconButton size="small" onClick={() => reorder(selection, 'front')} disabled={readOnly || !selection.length}><FlipToFront fontSize="small" /></IconButton></span></Tooltip>
                 <Tooltip title="Send to back"><span><IconButton size="small" onClick={() => reorder(selection, 'back')} disabled={readOnly || !selection.length}><FlipToBack fontSize="small" /></IconButton></span></Tooltip>
                 <Tooltip title="Align / distribute"><span><IconButton size="small" onClick={(e) => setAlignAnchor(e.currentTarget)} disabled={readOnly || !selection.filter((s) => s !== ITEMS_ID).length}><AlignHorizontalLeft fontSize="small" /></IconButton></span></Tooltip>
@@ -665,7 +727,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
                 <PreviewSource value={preview} onChange={setPreview} docTypes={compatible.length ? compatible : ['SALES_INVOICE']} />
               </Paper>
 
-              <Box ref={canvasBoxRef} sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 3, pl: 9, bgcolor: '#e2e8f0' }}>
+              <Box ref={canvasBoxRef} sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 4, pl: 14, bgcolor: '#e2e8f0' }}>
                 {design && geometry && (
                   <Box sx={{ display: 'flex', justifyContent: 'center', minWidth: 'fit-content' }}>
                     <BillCanvas
@@ -673,7 +735,9 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
                       zoom={zoom} showGrid={showGrid} snap={snap} selection={selection}
                       onSelect={(ids) => setSelection(ids)} onLiveChange={liveChange} onCommitChange={commitDrag}
                       onDropNew={(payload, band, x, y) => addElement(payload, band, x, y)}
-                      problemIds={problemIds} onMoveToBand={moveToBand}
+                      problemIds={problemIds} onMoveToBand={moveToBand} readOnly={readOnly}
+                      showRulers={showRulers} userGuides={userGuides} onUserGuides={setUserGuides}
+                      onTextEdit={(id, text) => updateElement(id, { text })}
                     />
                   </Box>
                 )}
@@ -717,7 +781,8 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
                   key={sel1.el.id} el={sel1.el} band={sel1.band} readOnly={readOnly} docTypes={compatible}
                   onPatch={(patch, key) => updateElement(sel1.el.id, patch, key)}
                   onStyle={(patch) => updateStyle(sel1.el.id, patch)}
-                  onDelete={deleteSelected} textInputRef={textInputRef}
+                  onDelete={deleteSelected} textInputRef={textInputRef} companyLogo={company.logoDataUrl}
+                  onAlign={align} onOrder={(dir) => reorder([sel1.el.id], dir)} onOpenUploads={() => setLeftTab('uploads')}
                   onMoveToBand={(to) => moveToBand([sel1.el.id], sel1.band, to)}
                 />
               ) : multi ? (
@@ -771,6 +836,8 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
           <NamePrompt open={dialog === 'saveas'} title="Save as a new template" initial={draft.name ? `${draft.name}${draft.id ? ' (Copy)' : ''}` : ''} confirmLabel="Save" onClose={() => setDialog(null)} onConfirm={handleSaveAs} />
           <NamePrompt open={dialog === 'rename'} title="Rename template" initial={draft.name} confirmLabel="Rename" onClose={() => setDialog(null)} onConfirm={handleRename} />
           <VersionsDialog open={dialog === 'versions'} template={draft} onClose={() => setDialog(null)} onRestore={handleRestoreVersion} />
+          <ApplyTemplateDialog open={dialog === 'apply'} template={draft} currentType={['SALES_INVOICE', 'WHOLESALE_BILL'].includes(preview.docType) ? preview.docType : undefined}
+            onClose={() => setDialog(null)} onApplied={() => { setDialog(null); invalidateBillingContext(); onSaved?.(draft); }} />
           <Dialog open={dialog === 'preview'} onClose={() => setDialog(null)} maxWidth="lg" fullWidth>
             <Stack direction="row" alignItems="center" sx={{ px: 2, py: 1, borderBottom: '1px solid', borderColor: 'divider' }} spacing={1}>
               <Typography fontWeight={800} sx={{ flex: 1 }}>Print preview — {draft.name}</Typography>
@@ -785,7 +852,7 @@ export default function BillDesigner({ open, template, settings = {}, canDesign 
           <Dialog open={dialog === 'keys'} onClose={() => setDialog(null)} maxWidth="xs" fullWidth>
             <Box sx={{ p: 2 }}>
               <Typography fontWeight={800} sx={{ mb: 1 }}>Keyboard shortcuts</Typography>
-              {[['Ctrl+S', 'Save'], ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+D', 'Duplicate'], ['Ctrl+C / Ctrl+V', 'Copy / paste'], ['Ctrl+A', 'Select all'], ['Del', 'Delete (asks for core sections)'], ['Arrows', 'Nudge 0.5 mm (Shift 2 mm, Alt 0.1 mm)'], ['Shift+click', 'Add to selection'], ['Esc', 'Deselect / page settings'], ['Alt while dragging', 'Fine positioning']].map(([k, v]) => (
+              {[['Ctrl+S', 'Save'], ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+D', 'Duplicate'], ['Ctrl+C / Ctrl+V', 'Copy / paste'], ['Ctrl+A', 'Select all'], ['Del', 'Delete (asks for core sections)'], ['Arrows', 'Nudge 0.5 mm (Shift 2 mm, Alt 0.1 mm)'], ['Shift+click', 'Add to selection'], ['Esc', 'Deselect / page settings'], ['Alt while dragging', 'Fine positioning'], ['Shift while resizing', 'Keep or free the proportions'], ['Shift while turning', 'Steps of 15°'], ['Ctrl+] / Ctrl+[', 'Forward / backward'], ['Ctrl+L', 'Lock / unlock'], ['Double-click a text', 'Type on the page']].map(([k, v]) => (
                 <Stack key={k} direction="row" justifyContent="space-between" sx={{ py: 0.3 }}><Typography variant="body2" sx={{ fontFamily: 'monospace' }}>{k}</Typography><Typography variant="body2" color="text.secondary">{v}</Typography></Stack>
               ))}
             </Box>

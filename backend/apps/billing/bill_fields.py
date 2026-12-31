@@ -8,7 +8,7 @@ catalog with labels and formatting; keep the two id lists in step — tests/test
 checks they match).
 
 `validate_config()` is a whitelist: unknown keys are dropped, numbers clamped, colours and
-fonts restricted, images limited to small raster data URLs, so nothing but layout data can
+fonts restricted, images limited to small raster data URLs or stored BillAsset ids, so nothing but layout data can
 be persisted. `compatible_document_types()` derives which document types a template can be
 assigned to from the fields it uses.
 """
@@ -73,11 +73,19 @@ EXAM_FIELDS = ['exam.number', 'exam.date', 'exam.time', 'exam.type', 'exam.exami
                'exam.observations', 'exam.notes', 'exam.recommendations', 'exam.advice', 'exam.nextReview',
                'exam.complaints']
 FIELD_SCOPES.update({fid: CLINICAL_FAMILY for fid in PATIENT_FIELDS + EXAM_FIELDS})
+# The document's own prescription (Sales Orders / Invoices and every Rx print). Blank when the
+# document has none; the values are the ones the Prescription box prints.
+RX_TYPES = {'SALES_INVOICE', 'ORDER_BILL', 'LENS_ORDER', 'ORDER_RX'} | CLINICAL_FAMILY
+RX_FIELDS = [f'rx.{eye}{part}' for eye in ('re', 'le')
+             for part in ('Sph', 'Cyl', 'Axis', 'Add', 'Va', 'Pd', 'Prism', 'Base')] \
+    + ['rx.pd', 'rx.distancePd', 'rx.nearPd', 'rx.lens', 'rx.frame', 'rx.doctor', 'rx.date', 'rx.nextReview',
+       'rx.remarks', 'rx.notes']
+FIELD_SCOPES.update({fid: RX_TYPES for fid in RX_FIELDS})
 FIELD_IDS = set(FIELD_SCOPES)
 
 # Items-table columns -> document types that carry them (None = every type with items).
 COLUMN_SCOPES = {
-    'slno': None, 'name': None, 'description': None, 'sku': None, 'barcode': None, 'hsn': None,
+    'slno': None, 'name': None, 'description': None, 'modelNo': None, 'sku': None, 'barcode': None, 'hsn': None,
     'variant': None, 'size': None, 'color': None, 'brand': None, 'qty': None, 'unit': None,
     'rate': None, 'discount': None, 'discountPercent': None, 'taxPercent': None, 'taxAmount': None,
     'total': None,
@@ -125,6 +133,9 @@ MAX_TEXT = 4000
 MAX_IMAGE_BYTES = 400_000
 COLOR_RE = re.compile(r'^(#[0-9a-fA-F]{3,8}|transparent)$')
 IMAGE_RE = re.compile(r'^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$')
+# A template image is either inline (above) or a reference to a stored BillAsset row.
+ASSET_RE = re.compile(r'^asset:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+LOOK_MODES = {'original', 'solid', 'tint', 'linear', 'radial'}
 TOKEN_RE = re.compile(r'\{\{\s*([a-zA-Z]+\.[a-zA-Z]+)\s*\}\}')
 
 
@@ -181,6 +192,8 @@ def _image(v):
     s = _str(v, MAX_IMAGE_BYTES * 2)
     if not s:
         return ''
+    if ASSET_RE.match(s):
+        return s
     if not IMAGE_RE.match(s) or len(s) > MAX_IMAGE_BYTES * 4 // 3 + 64:
         raise LayoutError('Images must be PNG, JPEG, WebP or GIF and smaller than 400 KB.')
     return s
@@ -188,6 +201,47 @@ def _image(v):
 
 def _field(v):
     return v if v in FIELD_IDS else ''
+
+
+def _shadow(raw):
+    """{x, y, blur (mm), color, opacity} or None."""
+    if not isinstance(raw, dict):
+        return None
+    return {
+        'x': _num(raw.get('x'), -20, 20, 0.6), 'y': _num(raw.get('y'), -20, 20, 0.6),
+        'blur': _num(raw.get('blur'), 0, 20, 1), 'color': _color(raw.get('color'), '#000000'),
+        'opacity': _num(raw.get('opacity'), 0, 1, 0.35),
+    }
+
+
+def _look(raw):
+    """Non-destructive colour settings of a logo / image, or None. The picture itself is never
+    changed: the renderer derives the coloured copy from the original plus these numbers."""
+    if not isinstance(raw, dict):
+        return None
+    out = {'mode': _choice(raw.get('mode'), LOOK_MODES, 'original')}
+    if out['mode'] != 'original':
+        out['strength'] = _num(raw.get('strength'), 0, 1, 1)
+    if out['mode'] in ('solid', 'tint'):
+        out['color'] = _color(raw.get('color'), '#1d4ed8')
+    if out['mode'] in ('linear', 'radial'):
+        stops = []
+        for st in (raw.get('stops') if isinstance(raw.get('stops'), list) else [])[:8]:
+            if isinstance(st, dict):
+                stops.append({'at': _num(st.get('at'), 0, 100, 0), 'color': _color(st.get('color'), '#000000')})
+        if len(stops) < 2:
+            stops = [{'at': 0, 'color': '#1d4ed8'}, {'at': 100, 'color': '#7c3aed'}]
+        out['stops'] = stops
+        out['angle'] = _num(raw.get('angle'), 0, 360, 90)
+    for k in ('brightness', 'contrast', 'saturation'):
+        if k in raw and _num(raw[k], 0, 3, 1) != 1:
+            out[k] = _num(raw[k], 0, 3, 1)
+    if _num(raw.get('grayscale'), 0, 1, 0):
+        out['grayscale'] = _num(raw.get('grayscale'), 0, 1, 0)
+    if _bool(raw.get('removeBg')):
+        out['removeBg'] = True
+        out['tolerance'] = _num(raw.get('tolerance'), 0, 100, 12)
+    return None if out == {'mode': 'original'} else out
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +281,11 @@ def _style(raw):
         out['borderSides'] = _choice(raw['borderSides'], {'all', 'top', 'bottom', 'tb', 'lr', 'left', 'right', 'none'}, 'all')
     if 'radius' in raw:
         out['radius'] = _num(raw['radius'], 0, 20, 0)
+    if 'opacity' in raw:
+        out['opacity'] = _num(raw['opacity'], 0, 1, 1)
+    shadow = _shadow(raw.get('shadow'))
+    if shadow:
+        out['shadow'] = shadow
     return out
 
 
@@ -251,6 +310,16 @@ def _element(raw, band):
         'style': _style(raw.get('style')),
     }
     for k in ('hidden', 'locked', 'protected'):
+        if _bool(raw.get(k)):
+            el[k] = True
+    rotation = _num(raw.get('rotation'), -180, 180, 0)
+    if rotation:
+        el['rotation'] = rotation
+    # Proportions are kept by default for pictures and free for everything else; only the choice
+    # that differs from that default is stored.
+    if raw.get('lockAspect') in (True, False):
+        el['lockAspect'] = raw['lockAspect']
+    for k in ('imported', 'cover'):
         if _bool(raw.get(k)):
             el[k] = True
     if raw.get('name'):
@@ -297,12 +366,20 @@ def _element(raw, band):
         el['title'] = _str(raw.get('title'), 80)
         el['variant'] = _choice(raw.get('variant'), {'billing', 'shipping'}, 'billing')
         el['show'] = _show(raw.get('show'), ['title', 'name', 'code', 'phone', 'email', 'address', 'gstin'])
-    elif etype in ('logo',):
-        el['fit'] = _choice(raw.get('fit'), {'contain', 'cover'}, 'contain')
-    elif etype == 'image':
-        el['src'] = _image(raw.get('src'))
-        el['fit'] = _choice(raw.get('fit'), {'contain', 'cover'}, 'contain')
-        el['opacity'] = _num(raw.get('opacity'), 0.05, 1, 1)
+    elif etype in ('logo', 'image'):
+        el['fit'] = _choice(raw.get('fit'), {'contain', 'cover', 'fill'}, 'contain')
+        if etype == 'image':
+            el['src'] = _image(raw.get('src'))
+            el['opacity'] = _num(raw.get('opacity'), 0.05, 1, 1)
+        else:
+            # Blank = the store's own logo; set = a logo used by this template only.
+            if raw.get('src'):
+                el['src'] = _image(raw.get('src'))
+            if 'opacity' in raw and _num(raw['opacity'], 0.05, 1, 1) != 1:
+                el['opacity'] = _num(raw['opacity'], 0.05, 1, 1)
+        look = _look(raw.get('look'))
+        if look:
+            el['look'] = look
     elif etype == 'totals':
         rows = []
         for r in (raw.get('rows') or [])[:20]:
@@ -457,6 +534,43 @@ def _clinical(raw):
     }
 
 
+def _page_picture(raw):
+    """page.bgImage: a stored picture behind the whole page (an imported invoice / letterhead)."""
+    if not isinstance(raw, dict):
+        return None
+    src = _image(raw.get('src'))
+    if not src:
+        return None
+    return {'src': src, 'pages': _choice(raw.get('pages'), {'all', 'first'}, 'all'),
+            'opacity': _num(raw.get('opacity'), 0.05, 1, 1)}
+
+
+def _page_source(raw):
+    """page.source: which uploaded file the design was imported from (kept unchanged)."""
+    if not isinstance(raw, dict) or not ASSET_RE.match(_str(raw.get('asset'), 60)):
+        return None
+    return {'asset': raw['asset'], 'name': _str(raw.get('name'), 120), 'page': _int(raw.get('page'), 1, 500, 1),
+            'mode': _choice(raw.get('mode'), {'background', 'text'}, 'background')}
+
+
+def asset_ids(config):
+    """Ids of the BillAsset rows a schema-2 config refers to."""
+    out = set()
+    if not isinstance(config, dict) or config.get('schema') != 2:
+        return out
+
+    def add(v):
+        if isinstance(v, str) and ASSET_RE.match(v):
+            out.add(v[6:])
+    page = config.get('page') or {}
+    add((page.get('bgImage') or {}).get('src'))
+    add((page.get('source') or {}).get('asset'))
+    for name in BANDS:
+        for el in ((config.get('bands') or {}).get(name) or {}).get('elements') or []:
+            add(el.get('src'))
+    return out
+
+
 def validate_config(raw):
     """Return a cleaned schema-2 config, or raise LayoutError. Schema-1 (legacy section
     toggles) configs pass through unchanged — the legacy renderer owns their shape."""
@@ -493,6 +607,13 @@ def validate_config(raw):
         'summaryAt': _choice(page_raw.get('summaryAt'), {'after-items', 'page-bottom'}, 'after-items'),
         'background': _color(page_raw.get('background'), ''),
     }
+    picture, source = _page_picture(page_raw.get('bgImage')), _page_source(page_raw.get('source'))
+    if picture:
+        page['bgImage'] = picture
+    if source:
+        page['source'] = source
+    if page_raw.get('showRxBox') is False:
+        page['showRxBox'] = False
     bands_raw = raw.get('bands') if isinstance(raw.get('bands'), dict) else {}
     items_raw = bands_raw.get('items') if isinstance(bands_raw.get('items'), dict) else {}
     bands = {name: _band(bands_raw.get(name), name) for name in BANDS}
@@ -502,6 +623,11 @@ def validate_config(raw):
         'marginBottom': _num(items_raw.get('marginBottom'), 0, 100, 3),
         'table': _table(items_raw.get('table')),
     }
+    # Table narrower than the printable width (absent = full width, from the left margin).
+    if _num(items_raw.get('left'), 0, 1000, 0):
+        bands['items']['left'] = _num(items_raw.get('left'), 0, 1000, 0)
+    if _num(items_raw.get('width'), 0, 1000, 0) >= 10:
+        bands['items']['width'] = _num(items_raw.get('width'), 0, 1000, 0)
     clinical = _clinical(bands_raw.get('clinical'))
     if clinical is not None:
         bands['clinical'] = clinical

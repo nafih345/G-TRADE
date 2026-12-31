@@ -7,7 +7,7 @@ import {
   Add as AddIcon, MoreVert as MoreIcon, Star as StarIcon, StarBorder as StarBorderIcon, ContentCopy as DuplicateIcon,
   Edit as EditIcon, Visibility as PreviewIcon, Delete as DeleteIcon, Close as CloseIcon, ToggleOn as ActiveIcon,
   ToggleOff as InactiveIcon, DriveFileRenameOutline as RenameIcon, AssignmentTurnedIn as AssignIcon,
-  RestartAlt as RestoreIcon, RestoreFromTrash as TrashIcon, History as HistoryIcon,
+  RestartAlt as RestoreIcon, RestoreFromTrash as TrashIcon, History as HistoryIcon, UploadFile as ImportIcon, PublishedWithChanges as ApplyIcon,
 } from '@mui/icons-material';
 import { useBillTemplates } from '../../../billing/useBillTemplates';
 import {
@@ -23,6 +23,8 @@ import { blankConfig } from '../../../billing/billLayout';
 import { pageGeometry } from '../../../billing/renderBillLayout';
 import { compatibleDocTypes, canonicalDocType } from '../../../billing/billFields';
 import BillDesigner from './designer/BillDesigner';
+import ImportInvoiceDialog from './designer/ImportInvoiceDialog';
+import ApplyTemplateDialog from './designer/ApplyTemplateDialog';
 import {
   NamePrompt, NewTemplateDialog, RestoreDefaultsDialog, AssignDialog, DeletedDialog, VersionsDialog,
 } from './designer/DesignerDialogs';
@@ -80,6 +82,7 @@ function TemplateCard({ tpl, onAction, company, canDesign }) {
         <MenuItem onClick={() => act('duplicate')} disabled={!canDesign}><ListItemIcon><DuplicateIcon fontSize="small" /></ListItemIcon><ListItemText>Duplicate</ListItemText></MenuItem>
         <MenuItem onClick={() => act('rename')} disabled={!canDesign}><ListItemIcon><RenameIcon fontSize="small" /></ListItemIcon><ListItemText>Rename</ListItemText></MenuItem>
         <MenuItem onClick={() => act('assign')} disabled={!canDesign}><ListItemIcon><AssignIcon fontSize="small" /></ListItemIcon><ListItemText>Assign to document type…</ListItemText></MenuItem>
+        <MenuItem onClick={() => act('apply')} disabled={!canDesign}><ListItemIcon><ApplyIcon fontSize="small" /></ListItemIcon><ListItemText>Apply to invoices…</ListItemText></MenuItem>
         {!tpl.is_default && <MenuItem onClick={() => act('set-default')} disabled={!canDesign}><ListItemIcon><StarBorderIcon fontSize="small" /></ListItemIcon><ListItemText>Set as default</ListItemText></MenuItem>}
         <MenuItem onClick={() => act('versions')}><ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon><ListItemText>Version history</ListItemText></MenuItem>
         {tpl.preset_key && <MenuItem onClick={() => act('restore-default')} disabled={!canDesign}><ListItemIcon><RestoreIcon fontSize="small" /></ListItemIcon><ListItemText>Restore starter layout</ListItemText></MenuItem>}
@@ -128,6 +131,7 @@ export default function BillDesignerDashboard() {
     else if (action === 'duplicate') { const c = await run(() => duplicateTemplate(tpl.id), `Duplicated “${tpl.name}”.`); if (c) setEditing(c); }
     else if (action === 'rename') setDialog({ kind: 'rename', tpl });
     else if (action === 'assign') setDialog({ kind: 'assign', tpl });
+    else if (action === 'apply') setDialog({ kind: 'apply', tpl });
     else if (action === 'versions') setDialog({ kind: 'versions', tpl });
     else if (action === 'set-default') await run(() => bt.setDefaultTemplate.mutateAsync(tpl.id), `“${tpl.name}” is now the default template.`);
     else if (action === 'activate') await run(() => bt.activateTemplate.mutateAsync(tpl.id));
@@ -182,10 +186,11 @@ export default function BillDesignerDashboard() {
               <Typography variant="h6" fontWeight={800}>Bill Templates ({bt.templates.length})</Typography>
               <Typography variant="body2" color="text.secondary">Design layouts visually; every value prints from the real transaction.</Typography>
             </Box>
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
               <Button variant="outlined" onClick={() => setDiagnosticsOpen(true)} data-testid="print-diagnostics">Print diagnostics</Button>
               <Tooltip title="Restore deleted templates"><span><Button startIcon={<TrashIcon />} onClick={() => setDialog({ kind: 'deleted' })} disabled={!canDesign}>Deleted</Button></span></Tooltip>
               <Button variant="outlined" startIcon={<RestoreIcon />} onClick={() => setDialog({ kind: 'restore' })} disabled={!canDesign} data-testid="restore-defaults">Restore defaults</Button>
+              <Button variant="outlined" startIcon={<ImportIcon />} onClick={() => setDialog({ kind: 'import' })} disabled={!canDesign || !bt.isBackendLive} data-testid="import-invoice">Import existing invoice</Button>
               <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({ kind: 'new' })} disabled={!canDesign} sx={{ fontWeight: 800 }} data-testid="create-template">Create Template</Button>
             </Stack>
           </Stack>
@@ -217,7 +222,13 @@ export default function BillDesignerDashboard() {
         onClose={() => { setEditing(null); refresh(); }}
         onSaved={(saved) => { if (saved) { refresh(); } }}
         onSaveTheme={saveTheme}
+        templates={bt.templates} onOpenTemplate={setEditing} onImport={() => { setEditing(null); setDialog({ kind: 'import' }); }}
       />
+      <ImportInvoiceDialog
+        open={dialog?.kind === 'import'} onClose={() => setDialog(null)} existingNames={bt.templates.map((t) => t.name)}
+        onCreated={(t) => { setDialog(null); refresh(); notify(`“${t.name}” created. Check it, then use “Apply to invoices”.`, 'success'); setEditing(t); }}
+      />
+      <ApplyTemplateDialog open={dialog?.kind === 'apply'} template={dialog?.tpl} onClose={() => setDialog(null)} onApplied={() => { setDialog(null); refresh(); }} />
 
       <Dialog open={!!previewing} onClose={() => setPreviewing(null)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
         <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

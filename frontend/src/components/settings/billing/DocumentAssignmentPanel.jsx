@@ -4,8 +4,9 @@ import {
   FormControlLabel, Switch, Alert, Chip, ListSubheader,
 } from '@mui/material';
 import { Save as SaveIcon, AutoFixHigh } from '@mui/icons-material';
-import { DOCUMENT_TYPES, apiError } from '../../../billing/billingApi';
+import { DOCUMENT_TYPES, apiError, clearBranchAssignment, fetchBranchAssignments } from '../../../billing/billingApi';
 import { incompatibilityReason, canonicalDocType } from '../../../billing/billFields';
+import { invalidateBillingContext } from '../../../billing/billingContext';
 
 // Document type -> template. Only templates that can print a document type are offered for
 // it (incompatible ones are listed disabled with the reason), and the backend re-checks.
@@ -18,6 +19,16 @@ export default function DocumentAssignmentPanel({
   const [singleTpl, setSingleTpl] = useState('');
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [branchRows, setBranchRows] = useState([]);
+
+  useEffect(() => { fetchBranchAssignments().then((r) => setBranchRows(Array.isArray(r) ? r : [])).catch(() => setBranchRows([])); }, [assignments]);
+  const removeBranchRow = async (row) => {
+    try {
+      await clearBranchAssignment(row.id);
+      setBranchRows((l) => l.filter((x) => x.id !== row.id));
+      invalidateBillingContext();
+    } catch (e) { setMsg({ severity: 'error', text: apiError(e, 'It could not be removed.') }); }
+  };
 
   useEffect(() => {
     const m = {};
@@ -129,6 +140,18 @@ export default function DocumentAssignmentPanel({
           })}
         </TableBody>
       </Table>
+      {branchRows.length > 0 && (
+        <Box sx={{ mt: 3 }}>
+          <Typography fontWeight={800}>Branches with their own template</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>These come before the choices above. Remove one to use the company-wide template there again.</Typography>
+          <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}>
+            {branchRows.map((r) => (
+              <Chip key={r.id} label={`${r.branch_name} · ${(DOCUMENT_TYPES.find((d) => d.key === canonicalDocType(r.document_type)) || {}).label || r.document_type}: ${r.template_name}`}
+                onDelete={canDesign ? () => removeBranchRow(r) : undefined} data-testid="branch-assignment" />
+            ))}
+          </Stack>
+        </Box>
+      )}
       {dirty && <Typography variant="caption" color="warning.main" sx={{ mt: 1, display: 'block' }}>Unsaved changes</Typography>}
     </Card>
   );

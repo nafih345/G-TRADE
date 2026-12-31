@@ -119,6 +119,13 @@ export default function ItemsTableEditor({ items, onItems, onTable, readOnly, do
         <Toggle label="Total quantity row" checked={!!table.totalRow} disabled={d} onChange={(v) => onTable({ totalRow: v })} />
       </Section>
 
+      <Section title="Place on the page">
+        <Row>
+          <NumField label="From the left" step={0.5} min={0} max={300} value={items.left ?? 0} onChange={(v) => onItems({ left: v || undefined }, 'left')} disabled={d} testId="items-left" />
+          <NumField label="Width (0 = full)" step={0.5} min={0} max={1000} value={items.width ?? 0} onChange={(v) => onItems({ width: v || undefined }, 'width')} disabled={d} testId="items-width" />
+        </Row>
+      </Section>
+
       <Section title="Pages">
         <Toggle label="Repeat the header row on every page" checked={table.repeatHeader !== false} disabled={d} onChange={(v) => onTable({ repeatHeader: v })} />
         <Toggle label="Rule the table down to the totals (fill page)" checked={!!table.fillPage} disabled={d} onChange={(v) => onTable({ fillPage: v })} />

@@ -20,6 +20,8 @@ export const CLINICAL_FAMILY = ['PRESCRIPTION', ...EYE_TEST_FAMILY];
 export const RETURN_TYPES = ['SALES_RETURN', 'PURCHASE_RETURN'];
 // Optical orders: print the order's lifecycle status (Draft … Completed).
 export const ORDER_TYPES = ['ORDER_BILL', 'LENS_ORDER', 'ORDER_RX'];
+// Documents that carry their own prescription (mirror of bill_fields.RX_TYPES).
+export const RX_DOC_TYPES = ['SALES_INVOICE', 'ORDER_BILL', 'LENS_ORDER', 'ORDER_RX', ...CLINICAL_FAMILY];
 export const ALL_DOC_TYPES = [...SALES_FAMILY, ...PURCHASE_FAMILY, ...RECEIPT_FAMILY, ...CLINICAL_FAMILY];
 export const ITEM_DOC_TYPES = ALL_DOC_TYPES.filter((d) => !RECEIPT_FAMILY.includes(d) && !CLINICAL_FAMILY.includes(d));
 
@@ -48,7 +50,7 @@ const f = (id, label, group, kind = 'text', scope = null, extra = {}) => ({ id, 
 // so a country change shows at once without rebuilding the catalog.
 const liveTaxLabel = (obj, fn) => Object.defineProperty(obj, 'label', { get: fn, enumerable: true, configurable: true });
 
-export const FIELD_GROUPS = ['Company', 'Document', 'Customer / Supplier', 'Patient', 'Examination', 'Totals', 'Payment', 'Receipt', 'Return'];
+export const FIELD_GROUPS = ['Company', 'Document', 'Customer / Supplier', 'Prescription', 'Patient', 'Examination', 'Totals', 'Payment', 'Receipt', 'Return'];
 
 export const BILL_FIELDS = [
   f('company.name', 'Store name', 'Company'),
@@ -122,6 +124,34 @@ export const BILL_FIELDS = [
   f('return.originalInvoice', 'Original bill number', 'Return', 'text', RETURN_TYPES),
   f('return.action', 'Return action / status', 'Return', 'text', RETURN_TYPES),
 
+  // The document's own prescription: the same values the Prescription box prints.
+  f('rx.reSph', 'RE SPH', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.reCyl', 'RE CYL', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.reAxis', 'RE Axis', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.reAdd', 'RE ADD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.reVa', 'RE VA', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.rePd', 'RE PD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.rePrism', 'RE Prism', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.reBase', 'RE Base', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.leSph', 'LE SPH', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.leCyl', 'LE CYL', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.leAxis', 'LE Axis', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.leAdd', 'LE ADD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.leVa', 'LE VA', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.lePd', 'LE PD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.lePrism', 'LE Prism', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.leBase', 'LE Base', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.pd', 'PD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.distancePd', 'Distance PD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.nearPd', 'Near PD', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.lens', 'Lens details', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.frame', 'Frame details', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.doctor', 'Prescribed by', 'Prescription', 'text', RX_DOC_TYPES),
+  f('rx.date', 'Prescription date', 'Prescription', 'date', RX_DOC_TYPES),
+  f('rx.nextReview', 'Next review date (Rx)', 'Prescription', 'date', RX_DOC_TYPES),
+  f('rx.remarks', 'Prescription remarks', 'Prescription', 'multiline', RX_DOC_TYPES),
+  f('rx.notes', 'Prescription notes', 'Prescription', 'multiline', RX_DOC_TYPES),
+
   // Eye Test / Clinical Examination / Prescription prints (blank when the visit has no value).
   f('patient.name', 'Patient name', 'Patient', 'text', CLINICAL_FAMILY),
   f('patient.id', 'Patient ID', 'Patient', 'text', CLINICAL_FAMILY),
@@ -157,6 +187,7 @@ export const ITEM_COLUMNS = [
   c('name', 'Item / Description', 'text', 'left', 34),
   c('description', 'Description', 'text', 'left', 20),
   c('brand', 'Brand', 'text', 'left', 10),
+  c('modelNo', 'Model No', 'text', 'left', 11),
   c('sku', 'SKU / Code', 'text', 'left', 11),
   c('barcode', 'Barcode', 'text', 'left', 12),
   c('hsn', 'HSN', 'text', 'center', 8),
@@ -252,6 +283,12 @@ export function rawField(model, id) {
       return key === 'amount' ? finite(m.receipt?.amount) : (m.receipt?.[key] ?? null);
     case 'return':
       return m.return?.[key] ?? null;
+    case 'rx': {
+      const rx = m.prescription;
+      if (!rx) return null;
+      const eye = /^(re|le)([A-Z][a-z]+)$/.exec(key);
+      return (eye ? rx[eye[1]]?.[eye[2].toLowerCase()] : rx[key]) || null;
+    }
     case 'patient': {
       const p = m.patient || {};
       if (key === 'ageGender') {

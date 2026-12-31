@@ -91,10 +91,12 @@ export const ELEMENT_LIBRARY = [
   { type: 'text', label: 'Footer text', group: 'Text', w: 120, h: 5, preset: { text: 'Thank you for your business!', style: { fontSize: 7.5, align: 'center' } } },
   { type: 'pageNumber', label: 'Page number', group: 'Text', w: 40, h: 5, hint: 'Page X of Y' },
   { type: 'signature', label: 'Authorised signature', group: 'Sign-off', w: 60, h: 18 },
+  { type: 'image', label: 'Picture', group: 'Header', w: 40, h: 30, hint: 'Upload a PNG, JPG, WebP or GIF, or pick one from Uploads' },
   { type: 'image', label: 'Stamp / image', group: 'Sign-off', w: 26, h: 26, hint: 'Upload a stamp, seal or signature image' },
   { type: 'line', label: 'Divider line', group: 'Shapes', w: 120, h: 1 },
   { type: 'line', label: 'Vertical line', group: 'Shapes', w: 1, h: 30, preset: { orientation: 'v' } },
   { type: 'box', label: 'Box / background', group: 'Shapes', w: 80, h: 30 },
+  { type: 'box', label: 'Cover area', group: 'Shapes', w: 60, h: 15, hint: 'A plain patch that hides part of an imported page, such as an old logo', preset: { name: 'Cover', cover: true, style: { bg: '#ffffff', borderWidth: 0, radius: 0 } } },
 ];
 
 let idSeq = 0;
@@ -320,14 +322,16 @@ export function snapBox(box, { others = [], W, H, grid = 1, snapGrid = true, thr
   return { x: r2(x), y: r2(y), guides };
 }
 
-export function alignElements(elements, ids, mode, W) {
+/** One element aligns to its section (W × H mm); several align to each other. */
+export function alignElements(elements, ids, mode, W, H = 0) {
   const sel = elements.filter((e) => ids.includes(e.id) && !e.locked);
   if (!sel.length) return elements;
   const single = sel.length === 1;
   const minX = single ? 0 : Math.min(...sel.map((e) => e.x));
   const maxX = single ? W : Math.max(...sel.map((e) => e.x + e.w));
-  const minY = Math.min(...sel.map((e) => e.y));
-  const maxY = Math.max(...sel.map((e) => e.y + e.h));
+  const toBand = single && H > 0;
+  const minY = toBand ? 0 : Math.min(...sel.map((e) => e.y));
+  const maxY = toBand ? H : Math.max(...sel.map((e) => e.y + e.h));
   return elements.map((e) => {
     if (!sel.includes(e)) return e;
     switch (mode) {

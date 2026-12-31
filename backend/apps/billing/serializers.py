@@ -4,15 +4,25 @@ from rest_framework import serializers
 from .bill_fields import (
     PAPER_SIZES, LayoutError, compatible_document_types, incompatibility_reason, validate_config, _color,
 )
-from .models import BillTemplate, DocumentTemplateAssignment, BillingSettings, DOCUMENT_TYPES
+from .models import (
+    BillTemplate, BranchTemplateAssignment, DocumentTemplateAssignment, BillingSettings, DOCUMENT_TYPES,
+)
 
 DOC_LABELS = dict(DOCUMENT_TYPES)
+
+
+def assigned_types(tpl):
+    """Document types that print with `tpl` now, company-wide or in some branch."""
+    return sorted({a.document_type for a in tpl.assignments.all()}
+                  | {a.document_type for a in tpl.branch_assignments.all()})
 
 
 class BillTemplateSerializer(serializers.ModelSerializer):
     used_by = serializers.SerializerMethodField()
     compatible_types = serializers.SerializerMethodField()
     schema = serializers.SerializerMethodField()
+    # How many branches print something with this template by their own choice.
+    branch_uses = serializers.SerializerMethodField()
     # Sent back on update: the version the client edited (optimistic lock, see views).
     expected_version = serializers.IntegerField(write_only=True, required=False)
 
@@ -22,7 +32,7 @@ class BillTemplateSerializer(serializers.ModelSerializer):
             'id', 'name', 'template_type', 'description',
             'paper_size', 'orientation', 'custom_width_mm', 'custom_height_mm',
             'margins', 'config', 'is_active', 'is_default', 'is_preset',
-            'thumbnail', 'used_by', 'compatible_types', 'schema',
+            'thumbnail', 'used_by', 'compatible_types', 'schema', 'branch_uses',
             'version', 'preset_key', 'updated_by_name', 'expected_version',
             'created_at', 'updated_at',
         )
@@ -33,6 +43,9 @@ class BillTemplateSerializer(serializers.ModelSerializer):
 
     def get_used_by(self, obj):
         return [a.document_type for a in obj.assignments.all()]
+
+    def get_branch_uses(self, obj):
+        return len(obj.branch_assignments.all())
 
     def get_compatible_types(self, obj):
         return compatible_document_types(obj.config)
@@ -73,10 +86,15 @@ class BillTemplateSerializer(serializers.ModelSerializer):
         return out
 
     def validate_config(self, value):
+        from .assets import missing_assets
         try:
-            return validate_config(value)
+            clean = validate_config(value)
         except LayoutError as e:
             raise serializers.ValidationError(str(e))
+        if missing_assets(clean):
+            raise serializers.ValidationError('A picture used by this design is no longer in Uploads. '
+                                              'Remove it or upload it again, then save.')
+        return clean
 
     def validate(self, attrs):
         attrs.pop('expected_version', None)
@@ -92,10 +110,10 @@ class BillTemplateSerializer(serializers.ModelSerializer):
         # otherwise a layout edit would silently break those documents' printing.
         if self.instance is not None and 'config' in attrs:
             problems = []
-            for a in self.instance.assignments.all():
-                reason = incompatibility_reason(attrs['config'], a.document_type)
+            for dt in assigned_types(self.instance):
+                reason = incompatibility_reason(attrs['config'], dt)
                 if reason:
-                    problems.append(f"{DOC_LABELS.get(a.document_type, a.document_type)}: {reason}")
+                    problems.append(f"{DOC_LABELS.get(dt, dt)}: {reason}")
             if problems:
                 raise serializers.ValidationError({'config': [
                     'This template is assigned to documents it could no longer print — ' + '; '.join(problems)
@@ -116,10 +134,15 @@ class BillTemplateVersionSerializer(serializers.Serializer):
 class DocumentTemplateAssignmentSerializer(serializers.ModelSerializer):
     template_name = serializers.CharField(source='template.name', read_only=True, default='')
     label = serializers.SerializerMethodField()
+    # The active branch's own template for this document type (null = follows the company).
+    branch_template = serializers.SerializerMethodField()
 
     class Meta:
         model = DocumentTemplateAssignment
-        fields = ('id', 'document_type', 'label', 'template', 'template_name')
+        fields = ('id', 'document_type', 'label', 'template', 'template_name', 'branch_template')
+
+    def get_branch_template(self, obj):
+        return (self.context.get('branch_templates') or {}).get(obj.document_type)
 
     def get_label(self, obj):
         return DOC_LABELS.get(obj.document_type, obj.document_type)
@@ -131,6 +154,19 @@ class DocumentTemplateAssignmentSerializer(serializers.ModelSerializer):
             data['template'] = None
             data['template_name'] = ''
         return data
+
+
+class BranchTemplateAssignmentSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source='branch.name', read_only=True)
+    template_name = serializers.CharField(source='template.name', read_only=True)
+    label = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BranchTemplateAssignment
+        fields = ('id', 'branch', 'branch_name', 'document_type', 'label', 'template', 'template_name')
+
+    def get_label(self, obj):
+        return DOC_LABELS.get(obj.document_type, obj.document_type)
 
 
 MAX_LOGO_CHARS = 1_500_000  # same cap as the Store Profile upload

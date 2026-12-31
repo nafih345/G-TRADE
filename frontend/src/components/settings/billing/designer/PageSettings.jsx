@@ -4,6 +4,8 @@ import {
   Box, Stack, TextField, Typography, Chip, Button, Tooltip, Alert,
 } from '@mui/material';
 import { Palette, Save } from '@mui/icons-material';
+import { RangeField } from './PictureEditor';
+import { sourceData } from '../../../../billing/imageLook';
 import { NumField, ColorField, SelectField, Toggle, Section, Row } from './controls';
 import {
   PAPER_SIZES, FONT_FAMILIES, THEMES, THEME_KEYS, BAND_LABELS,
@@ -89,6 +91,22 @@ export default function PageSettings({
           options={[{ value: 'after-items', label: 'Right after the items' }, { value: 'page-bottom', label: 'Bottom of the last page' }]} />
         <ColorField label="Page background" value={cfg.page.background} onChange={(v) => setPage({ background: v })} disabled={d} />
       </Section>
+
+      {(cfg.page.bgImage?.src || cfg.page.source) && (
+        <Section title="Imported page">
+          {cfg.page.source && <Typography variant="caption" color="text.secondary">From {cfg.page.source.name || 'an imported file'}{cfg.page.source.page > 1 ? `, page ${cfg.page.source.page}` : ''}. The original file is kept unchanged.</Typography>}
+          {cfg.page.bgImage?.src && (
+            <>
+              {sourceData(cfg.page.bgImage.src) && <Box component="img" src={sourceData(cfg.page.bgImage.src)} alt="Page background" sx={{ width: 90, border: '1px solid #e2e8f0' }} />}
+              <SelectField label="Background picture on" value={cfg.page.bgImage.pages || 'all'} disabled={d} onChange={(v) => setPage({ bgImage: { ...cfg.page.bgImage, pages: v } })}
+                options={[{ value: 'all', label: 'Every page' }, { value: 'first', label: 'First page only' }]} />
+              <RangeField label="Background opacity" value={cfg.page.bgImage.opacity ?? 1} min={0.05} max={1} step={0.05} disabled={d}
+                onChange={(v) => onConfig((c) => ({ ...c, page: { ...c.page, bgImage: { ...c.page.bgImage, opacity: v } } }), 'bgop')} />
+              <Button size="small" color="error" disabled={d} onClick={() => setPage({ bgImage: undefined })} data-testid="remove-bg">Remove the background picture</Button>
+            </>
+          )}
+        </Section>
+      )}
 
       <Section title="Colour theme">
         <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5}>

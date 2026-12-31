@@ -83,6 +83,19 @@ export function assignTemplate(id, documentTypes, replace = true) {
   return axios.post(`${BASE}/templates/${id}/assign/`, { document_types: documentTypes, replace }).then(r => r.data);
 }
 
+/** Print chosen invoices with a template: {all_invoices|document_types, branches, dry_run}. */
+export function applyTemplate(id, payload) {
+  return axios.post(`${BASE}/templates/${id}/apply/`, payload).then(r => r.data);
+}
+
+export function fetchBranchAssignments() {
+  return axios.get(`${BASE}/assignments/branches/`).then(r => r.data);
+}
+
+export function clearBranchAssignment(id) {
+  return axios.delete(`${BASE}/assignments/branches/${id}/`);
+}
+
 export function restoreTemplateDefault(id) {
   return axios.post(`${BASE}/templates/${id}/restore-default/`).then(r => r.data);
 }

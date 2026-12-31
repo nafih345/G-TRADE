@@ -6,9 +6,15 @@
 //    sibling edges / centres, with pink guides);
 //  * dragging an element into another section moves it there;
 //  * the section boundaries (header bottom, summary bottom, footer top) drag to resize;
+//  * the round handle above an element turns it (Shift: steps of 15 degrees);
+//  * pictures keep their proportions while resizing unless unlocked (Shift inverts);
+//  * double-click a text to type on the page;
 //  * the items table is a fixed block — click it to edit columns and styling.
 import React, { useMemo, useRef, useState } from 'react';
 import { Box, Typography } from '@mui/material';
+import Rulers from './Rulers';
+import { resizeBox, isAspectLocked, pointerAngle } from '../../../../billing/elementGeometry';
+import { itemsBox } from '../../../../billing/renderBillLayout';
 import { snapBox, r2, round, BAND_LABELS } from '../../../../billing/billLayout';
 import { PX_PER_MM } from '../../../../billing/renderBillLayout';
 
@@ -21,6 +27,7 @@ export const CLINICAL_ID = '__clinical';
 export default function BillCanvas({
   template, pageHtml, css, geometry, bandRects, zoom, showGrid, snap,
   selection, onSelect, onLiveChange, onCommitChange, onDropNew, problemIds, onMoveToBand,
+  showRulers = true, userGuides = [], onUserGuides, onTextEdit, readOnly = false,
 }) {
   const g = geometry;
   const k = PX_PER_MM * zoom;
@@ -28,6 +35,7 @@ export default function BillCanvas({
   const [guides, setGuides] = useState([]);
   const drag = useRef(null);
   const overlayRef = useRef(null);
+  const [editing, setEditing] = useState(null); // {id, text}
   const ox = g.margins.left;
   const oy = g.margins.top;
 
@@ -50,6 +58,17 @@ export default function BillCanvas({
     window.removeEventListener('pointerup', onUp);
   };
 
+  // Guide lines as zero-size boxes in a section's own coordinates, for snapBox.
+  const guideBoxes = (band) => userGuides.map((u) => (u.axis === 'x'
+    ? { x: u.at - ox, y: -1e6, w: 0, h: 0 }
+    : { x: -1e6, y: u.at - oy - (bandRects[band]?.top || 0), w: 0, h: 0 }));
+
+  const finishText = () => {
+    if (!editing) return;
+    onTextEdit?.(editing.id, editing.text);
+    setEditing(null);
+  };
+
   // ---- element drag / resize ---------------------------------------------------
   const startDrag = (e, el, band, handle) => {
     if (e.button !== 0) return;
@@ -64,20 +83,25 @@ export default function BillCanvas({
       onSelect(selection.filter((id) => id !== el.id));
       return;
     }
-    if (el.locked) return;
+    if (el.locked || readOnly) return;
     const movable = ids.filter((id) => id !== ITEMS_ID);
     const origin = {};
+    let centre = null;
+    if (handle === 'rotate') {
+      const box = overlayRef.current.getBoundingClientRect();
+      centre = { x: box.left + (ox + el.x + el.w / 2) * k, y: box.top + (oy + (bandRects[band]?.top || 0) + el.y + el.h / 2) * k };
+    }
     ['header', 'summary', 'footer'].forEach((b) => elementsOf(b).forEach((x) => {
       if (movable.includes(x.id)) origin[x.id] = { ...x, band: b };
     }));
-    drag.current = { kind: 'el', handle, id: el.id, band, ids: movable, startX: e.clientX, startY: e.clientY, origin, before: template, moved: false };
+    drag.current = { kind: 'el', handle, id: el.id, band, ids: movable, startX: e.clientX, startY: e.clientY, origin, before: template, moved: false, centre };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
 
   // ---- band boundary drag ---------------------------------------------------------
   const startBandDrag = (e, band) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || readOnly) return;
     e.stopPropagation();
     e.preventDefault();
     drag.current = { kind: 'band', band, startY: e.clientY, startH: cfg.bands[band].height, before: template, moved: false };
@@ -85,9 +109,28 @@ export default function BillCanvas({
     window.addEventListener('pointerup', onUp);
   };
 
+  // ---- guide lines -------------------------------------------------------------------
+  // axis 'x' = a vertical line at x mm of the page, 'y' = a horizontal line. index -1 = a new one.
+  const startGuide = (e, axis, index = -1) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    drag.current = { kind: 'guide', axis, index, list: userGuides };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const onMove = (e) => {
     const d = drag.current;
     if (!d) return;
+    if (d.kind === 'guide') {
+      const box = overlayRef.current.getBoundingClientRect();
+      const at = r2(round(d.axis === 'x' ? (e.clientX - box.left) / k : (e.clientY - box.top) / k, e.altKey ? 0.1 : 0.5));
+      const inside = at >= 0 && at <= (d.axis === 'x' ? g.pageW : g.pageH);
+      const rest = d.index >= 0 ? d.list.filter((_, i) => i !== d.index) : d.list;
+      onUserGuides?.(inside ? [...rest, { axis: d.axis, at }] : rest);
+      return;
+    }
     const dx = (e.clientX - (d.startX ?? e.clientX)) / k;
     const dy = (e.clientY - d.startY) / k;
     if (!d.moved && Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) return;
@@ -106,21 +149,21 @@ export default function BillCanvas({
     const others = elementsOf(d.band).filter((x) => !d.ids.includes(x.id) && !x.hidden);
     const patch = {};
     let gl = [];
-    if (!d.handle) {
+    if (d.handle === 'rotate') {
+      patch[d.id] = { rotation: pointerAngle(d.centre.x, d.centre.y, e.clientX, e.clientY, e.shiftKey ? 15 : 1) || undefined };
+    } else if (!d.handle) {
       const raw = { x: o.x + dx, y: o.y + dy, w: o.w, h: o.h };
-      const s = snap ? snapBox(raw, { others, W: g.contentW, H: bandH, grid: e.altKey ? 0.1 : 0.5 }) : { x: r2(raw.x), y: r2(raw.y), guides: [] };
+      const s = snap ? snapBox(raw, { others: [...others, ...guideBoxes(d.band)], W: g.contentW, H: bandH, grid: e.altKey ? 0.1 : 0.5 }) : { x: r2(raw.x), y: r2(raw.y), guides: [] };
       gl = s.guides.map((x) => ({ ...x, band: d.band }));
       Object.values(d.origin).forEach((src) => {
         if (!src.locked) patch[src.id] = { x: r2(src.x + (s.x - o.x)), y: r2(src.y + (s.y - o.y)) };
       });
     } else {
-      let { x, y, w, h } = o;
-      const q = (v) => (snap && !e.altKey ? round(v, 0.5) : r2(v));
-      if (d.handle.includes('e')) w = Math.max(MIN, q(o.x + o.w + dx) - o.x);
-      if (d.handle.includes('s')) h = Math.max(o.type === 'line' ? 0.3 : MIN, q(o.y + o.h + dy) - o.y);
-      if (d.handle.includes('w')) { const nx = Math.min(q(o.x + dx), o.x + o.w - MIN); w = o.x + o.w - nx; x = nx; }
-      if (d.handle.includes('n')) { const ny = Math.min(q(o.y + dy), o.y + o.h - MIN); h = o.y + o.h - ny; y = ny; }
-      patch[d.id] = { x: r2(x), y: r2(y), w: r2(w), h: r2(h) };
+      // Pictures and QR codes keep their proportions; Shift does the opposite of the setting.
+      const lock = e.shiftKey ? !isAspectLocked(o) : isAspectLocked(o);
+      patch[d.id] = resizeBox(o, d.handle, dx, dy, {
+        lock, min: MIN, minH: o.type === 'line' ? 0.3 : MIN, snap: snap && !e.altKey ? (v) => round(v, 0.5) : null,
+      });
     }
     setGuides(gl);
     onLiveChange((t) => {
@@ -137,7 +180,7 @@ export default function BillCanvas({
     const d = drag.current;
     drag.current = null;
     setGuides([]);
-    if (!d?.moved) return;
+    if (d?.kind === 'guide' || !d?.moved) return;
     onCommitChange(d.before);
     if (d.kind === 'el' && !d.handle && overlayRef.current) {
       // Dropped over a different section? Move the dragged element(s) there.
@@ -217,19 +260,24 @@ export default function BillCanvas({
           data-el={el.id}
           data-testid={`el-${el.id}`}
           onPointerDown={(e) => startDrag(e, el, band, null)}
-          onDoubleClick={(e) => { e.stopPropagation(); onSelect([el.id], { focusProps: true }); }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onSelect([el.id]);
+            if (el.type === 'text' && !el.locked && !readOnly) setEditing({ id: el.id, text: el.text || '' });
+          }}
           sx={{
             position: 'absolute',
             left: px(ox + el.x), top: px(oy + r.top + el.y), width: Math.max(4, px(el.w)), height: Math.max(4, px(el.h)),
-            cursor: el.locked ? 'default' : 'move', zIndex: 2,
+            cursor: el.locked ? 'default' : 'move', zIndex: single ? 3 : 2,
+            transform: el.rotation ? `rotate(${el.rotation}deg)` : 'none',
             outline: selected ? '1.5px solid #2563eb' : problem ? '1.5px dashed #dc2626' : '1px dashed transparent',
             bgcolor: selected ? 'rgba(37,99,235,0.07)' : 'transparent',
             '&:hover': { outline: selected ? '1.5px solid #2563eb' : '1px dashed #60a5fa' },
           }}
         >
-          {single && !el.locked && HANDLES.map((hd) => (
+          {single && !el.locked && !readOnly && HANDLES.map((hd) => (
             <Box
-              key={hd}
+              key={hd} data-testid={`handle-${hd}`}
               onPointerDown={(e) => startDrag(e, el, band, hd)}
               sx={{
                 position: 'absolute', width: 8, height: 8, bgcolor: '#fff', border: '1.5px solid #2563eb', borderRadius: '2px',
@@ -239,6 +287,29 @@ export default function BillCanvas({
               }}
             />
           ))}
+          {single && !el.locked && !readOnly && (
+            <Box
+              data-testid="handle-rotate" title="Turn (Shift: steps of 15°)"
+              onPointerDown={(e) => startDrag(e, el, band, 'rotate')}
+              sx={{
+                position: 'absolute', left: 'calc(50% - 6px)', top: -26, width: 12, height: 12, borderRadius: '50%', bgcolor: '#fff', border: '1.5px solid #2563eb', cursor: 'grab',
+                '&::after': { content: '""', position: 'absolute', left: 4, top: 11, height: 10, borderLeft: '1.5px solid #2563eb', pointerEvents: 'none' },
+              }}
+            />
+          )}
+          {editing?.id === el.id && (
+            <Box
+              component="textarea" autoFocus value={editing.text} data-testid="inline-text"
+              onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+              onChange={(e) => setEditing({ id: el.id, text: e.target.value })} onBlur={finishText}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') setEditing(null); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) finishText(); }}
+              sx={{
+                position: 'absolute', inset: -2, width: 'calc(100% + 4px)', height: 'calc(100% + 4px)', minHeight: 26, minWidth: 120, zIndex: 6, boxSizing: 'border-box', resize: 'none',
+                border: '2px solid #2563eb', bgcolor: '#fff', p: 0.25, outline: 'none', fontFamily: el.style?.fontFamily || 'inherit',
+                fontSize: `${((el.style?.fontSize || cfg.theme.fontSize || 9) * zoom * 96) / 72}px`, fontWeight: el.style?.fontWeight || 400, textAlign: el.style?.align || 'left', lineHeight: 1.2,
+              }}
+            />
+          )}
           {el.locked && selected && <Box sx={{ position: 'absolute', right: 1, top: 1, fontSize: 10, lineHeight: 1 }}>🔒</Box>}
         </Box>
       );
@@ -246,6 +317,7 @@ export default function BillCanvas({
   };
 
   const items = bandRects.items;
+  const tableBox = itemsBox(cfg.bands.items, g.contentW);
   const itemsSelected = selection.includes(ITEMS_ID);
   const clinical = bandRects.clinical;
   const clinicalSelected = selection.includes(CLINICAL_ID);
@@ -253,6 +325,7 @@ export default function BillCanvas({
   return (
     <Box sx={{ position: 'relative', width: px(g.pageW), height: px(g.pageH), flex: '0 0 auto', boxShadow: '0 2px 14px rgba(15,23,42,0.22)', bgcolor: '#fff' }}>
       <style>{css}</style>
+      {showRulers && <Rulers pageW={g.pageW} pageH={g.pageH} k={k} onStartGuide={startGuide} />}
       <Box
         className="bd-root"
         sx={{ position: 'absolute', top: 0, left: 0, transform: `scale(${zoom})`, transformOrigin: '0 0', pointerEvents: 'none' }}
@@ -275,7 +348,7 @@ export default function BillCanvas({
             onPointerDown={(e) => { e.stopPropagation(); onSelect([ITEMS_ID]); }}
             title="Items table — click to edit columns and styling"
             sx={{
-              position: 'absolute', left: px(ox), width: px(g.contentW), top: px(oy + items.top), height: Math.max(6, px(items.height)),
+              position: 'absolute', left: px(ox + tableBox.left), width: px(tableBox.width), top: px(oy + items.top), height: Math.max(6, px(items.height)),
               cursor: 'pointer', zIndex: 1,
               outline: itemsSelected ? '2px solid #7c3aed' : '1px dashed rgba(124,58,237,0.45)',
               bgcolor: itemsSelected ? 'rgba(124,58,237,0.05)' : 'transparent',
@@ -306,6 +379,15 @@ export default function BillCanvas({
           </Box>
         )}
         {['header', 'summary', 'footer'].map(elementBoxes)}
+        {userGuides.map((u, i) => (
+          <Box
+            // eslint-disable-next-line react/no-array-index-key
+            key={`ug${i}`} data-testid="user-guide" title={`${u.at} mm. Drag off the page to remove.`} onPointerDown={(e) => startGuide(e, u.axis, i)}
+            sx={u.axis === 'x'
+              ? { position: 'absolute', top: 0, bottom: 0, left: px(u.at) - 3, width: 7, cursor: 'col-resize', zIndex: 4, '&::after': { content: '""', position: 'absolute', left: 3, top: 0, bottom: 0, borderLeft: '1px solid #06b6d4' } }
+              : { position: 'absolute', left: 0, right: 0, top: px(u.at) - 3, height: 7, cursor: 'row-resize', zIndex: 4, '&::after': { content: '""', position: 'absolute', top: 3, left: 0, right: 0, borderTop: '1px solid #06b6d4' } }}
+          />
+        ))}
         {guides.map((gd, i) => {
           const r = bandRects[gd.band] || { top: 0, height: 0 };
           return (

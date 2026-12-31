@@ -215,6 +215,7 @@ function salesLine(it) {
     name: str(it.display_name, it.name, it.item, it.product, it.productName, it.product_name, it.description) || 'Item',
     description: str(it.description) !== str(it.display_name, it.name, it.item) ? str(it.description) : '',
     brand: str(it.brand),
+    modelNo: [it.modelNo, it.model_no, it.model_number].map((v) => str(v).trim()).find((v) => v && !/^[-–—]+$/.test(v)) || '',
     sku: str(it.sku, it.product_code, it.code),
     barcode: str(it.barcode),
     hsn: str(it.hsn, it.hsn_code, it.hsnCode),
@@ -479,6 +480,7 @@ function adaptWholesale(doc, documentType) {
       name: str(it.name, it.product) || 'Item',
       description: '',
       brand: str(it.brand),
+      modelNo: str(it.modelNo, it.model_no),
       sku: str(it.code, it.sku),
       barcode: str(it.barcode),
       hsn: str(it.hsn),
@@ -775,6 +777,14 @@ function prescriptionExtras(model, doc, rx) {
   };
 }
 
+/** The frames on the bill, by name (their category says "frame"), for the "Frame details" field. */
+function frameNames(doc) {
+  const lines = (Array.isArray(doc.items) ? doc.items : [])
+    .filter((it) => /\bframes?\b/i.test(str(it.category_name, it.categoryName, it.category, it.product_mode, it.productMode)))
+    .map((it) => str(it.display_name, it.name, it.item, it.product_name)).filter(Boolean);
+  return [...new Set(lines)].join(', ') || (typeof doc.frame === 'string' ? doc.frame : '');
+}
+
 const ADAPTERS = {
   SALES_INVOICE: adaptSalesLike,
   ORDER_BILL: adaptSalesLike,
@@ -814,6 +824,7 @@ export function toBillModel(rawDoc, documentType = 'SALES_INVOICE', ctx = {}) {
   if (!fromExam) {
     const hidden = !!(rawDoc && rawDoc[HIDE_PRESCRIPTION_FLAG]) && !DETAILED_RX_TYPES.includes(type);
     model.prescription = !hidden && wantsPrescriptionBox(type, rawDoc || {}) ? prescriptionFromDoc(rawDoc || {}) : null;
+    if (model.prescription) model.prescription.frame = frameNames(rawDoc || {});
   }
   model.isSample = false;
   return model;

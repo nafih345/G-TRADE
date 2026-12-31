@@ -356,16 +356,17 @@ test('logo: branch logo beats store logo; switched off prints none; store alignm
   assert.equal(resolveCompany({ company, branding: { logo_align: 'bogus' } }).logoAlign, '');
 });
 
-test('visual logo: capped, print-colour exact, aligned by the store setting', () => {
+test('visual logo: fills its box with no size limit, print-colour exact, aligned by the store setting', () => {
   const cfg = blankConfig();
   cfg.bands.header.elements = [{ ...createElement('logo'), id: 'lg', x: 0, y: 0, w: 120, h: 40 }];
   const model = sampleBillModel('SALES_INVOICE');
   model.company = { ...model.company, logoDataUrl: STORE_LOGO, logoAlign: 'right' };
   const { html } = renderVisualBillHtml(A4(cfg), model, opts);
   assert.ok(html.includes(`src="${STORE_LOGO}"`));
-  assert.match(html, /\.bd-logo-img\{[^}]*max-width:160px;max-height:70px/);
+  assert.ok(!/max-(width|height):\d+px/.test(html), 'no fixed pixel limit on the logo');
+  assert.match(html, /width:120mm;height:40mm/);
   assert.match(html, /print-color-adjust:exact/);
-  assert.ok(html.includes('justify-content:flex-end'), 'store alignment overrides the element');
+  assert.match(html, /object-position:right/, 'store alignment overrides the element');
 });
 
 test('visual logo: with no logo the store name prints in its place, unless printed elsewhere', () => {

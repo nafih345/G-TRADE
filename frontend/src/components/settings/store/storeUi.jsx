@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Card, Typography } from '@mui/material';
+import { shrinkToLimit } from '../../../utils/logoFile';
 
 // Shared look for the Store & Clinic Profile page.
 export const GREEN = '#16a34a';
@@ -55,7 +56,7 @@ const RASTER = ['image/png', 'image/jpeg'];
 const MAX_RASTER_BYTES = 5 * 1024 * 1024;
 const MAX_SVG_BYTES = 300 * 1024;
 const MAX_DATA_URL = 1_500_000; // server limit (apps/company/store_profile.py)
-export const LOGO_HINT = 'PNG, JPG or SVG · 512 × 512 px recommended · up to 5 MB (SVG 300 KB)';
+export const LOGO_HINT = 'PNG, JPG or SVG · 1000 px or larger prints best · up to 5 MB (SVG 300 KB)';
 
 const readAsDataUrl = (file) => new Promise((resolve, reject) => {
   const r = new FileReader();
@@ -91,16 +92,10 @@ export async function prepareLogo(file) {
 
   if (file.size > MAX_RASTER_BYTES) throw new Error('Image is too large — use a file under 5 MB.');
   const img = await loadImage(await readAsDataUrl(file));
-  const scale = Math.min(1, 512 / Math.max(img.width, img.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(img.width * scale));
-  canvas.height = Math.max(1, Math.round(img.height * scale));
-  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-  const jpeg = file.type === 'image/jpeg' || /\.jpe?g$/.test(name);
-  const dataUrl = canvas.toDataURL(jpeg ? 'image/jpeg' : 'image/png', 0.9);
-  if (dataUrl.length > MAX_DATA_URL) throw new Error('Image is too detailed to store — try a simpler or smaller logo.');
+  // Keep the resolution (a logo may be printed large); step down only to fit the storage limit.
+  const dataUrl = shrinkToLimit(img, file.type === 'image/jpeg' || /\.jpe?g$/.test(name) ? 'image/jpeg' : 'image/png', MAX_DATA_URL);
   const warning = Math.max(img.width, img.height) < 200
-    ? `Low resolution (${img.width} × ${img.height} px) — it may print blurry. 512 × 512 px is recommended.`
+    ? `Low resolution (${img.width} × ${img.height} px) — it may print blurry. 1000 px or larger is recommended.`
     : '';
   return { dataUrl, warning };
 }
