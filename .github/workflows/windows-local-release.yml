@@ -19,7 +19,7 @@ on:
     inputs:
       baseline_ref:
         description: 'Commit of the previous release to rehearse the upgrade from'
-        default: 'e2acf82693b597202d7b3aae81261ab9adc9ffe0'
+        default: '8fca170df15dd378fb54a2a8a8fd2ab0402d9659'
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ permissions:
 # full run whose backend/frontend suites (unchanged source) are still going.
 
 env:
-  BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'e2acf82693b597202d7b3aae81261ab9adc9ffe0' }}
+  BASELINE_REF: ${{ github.event.inputs.baseline_ref || '8fca170df15dd378fb54a2a8a8fd2ab0402d9659' }}
   PG_VERSION: '17.10'
   PYTHONUTF8: '1'
   PYTHONIOENCODING: 'utf-8'
@@ -149,7 +149,8 @@ jobs:
         working-directory: src/windows/desktop
         run: |
           npm test *>&1 | Tee-Object ../../../evidence/desktop_unit.log
-          if ($LASTEXITCODE) { throw "desktop tests exit $LASTEXITCODE" }
+          $rc = $LASTEXITCODE
+          if ($rc) { python ../tests/ci_report_failures.py ../../../evidence/desktop_unit.log; throw "desktop tests exit $rc" }
       - name: Desktop print self-test (packaged app)
         if: matrix.target == 'new'
         id: print_selftest
@@ -160,7 +161,7 @@ jobs:
           Copy-Item $out evidence/print_selftest.json -ErrorAction SilentlyContinue
           $r = Get-Content $out -Raw | ConvertFrom-Json
           "exit $($p.ExitCode) ok=$($r.ok) docs=$(@($r.docs).Count) failures=$(@($r.failures).Count)"
-          $r.failures
+          $r.failures | ForEach-Object { "::error title=Print self-test::$(($_ | ConvertTo-Json -Compress -Depth 5))" }
           if (-not $r.ok) { throw 'print self-test failed' }
       - name: Windows suite (GTRADE_E2E=1, staged build, NON-elevated token)
         if: matrix.target == 'new'
@@ -205,6 +206,7 @@ jobs:
           Copy-Item "$w\token.txt" evidence/windows_suite_token.txt
           Select-String -Path "$w\suite.log" -Pattern '^(Ran |OK|FAILED|ERROR: |FAIL: )' | ForEach-Object { $_.Line }
           $rc = [int](Get-Content "$w\exit.txt").Trim()
+          python src/windows/tests/ci_report_failures.py "$w\suite.log"
           if ($rc) { throw "windows suite exit $rc" }
       - name: Elevated service self-test (disposable GTradeST-* services)
         if: matrix.target == 'new'
@@ -218,6 +220,7 @@ jobs:
           python -m tests.elevated_service_selftest *>&1 | Tee-Object ../../evidence/elevated_selftest.log
           $rc = $LASTEXITCODE
           Copy-Item out/selftest/*.json ../../evidence/ -ErrorAction SilentlyContinue
+          python tests/ci_report_failures.py ../../evidence/elevated_selftest.log
           if ($rc) { throw "elevated self-test exit $rc" }
       - name: Upload evidence
         if: always()
@@ -288,6 +291,9 @@ jobs:
           python windows/tests/run_local_django_tests.py @args_ *> backend_${{ matrix.suite }}.log
           $rc = $LASTEXITCODE
           Select-String -Path backend_${{ matrix.suite }}.log -Pattern '^Ran \d+ tests|^OK|^FAILED' | ForEach-Object { $_.Line }
+          # Under settings_local the cloud-only / one-client-licence tests are expected to fail (reviewed list).
+          $known = @(); if ('${{ matrix.suite }}' -eq 'local') { $known = @('--known', 'windows/tests/known_local_settings_failures.txt') }
+          python windows/tests/ci_report_failures.py backend_${{ matrix.suite }}.log @known
           if ($rc) { throw "suite exit $rc" }
       - name: Failure list
         if: always()
@@ -347,12 +353,17 @@ jobs:
           path: fe-logs/
 
   rehearsal:
-    name: installer upgrade rehearsal (real services)
+    name: installer upgrade rehearsal (${{ matrix.from }})
     needs: build
     # Runs when both installers were uploaded, even if a verification step of the build job failed.
     if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # normal = what the live PC is; rolled-back = after an update that was undone (runs from the ProgramData copy)
+        from: [normal, rolled-back]
     defaults:
       run:
         shell: pwsh
@@ -379,16 +390,21 @@ jobs:
           "new:      $($new.Name) $((Get-FileHash $new.FullName).Hash)"
           $steps = @(
             @('preflight'), @('install', '--exe', $base.FullName), @('seed'), @('snapshot', '--out', 'out/ci_rehearsal/before.json'),
-            @('rolled-back-state'),  # the live PC: runs 1.0.5 from ProgramData rollback, Program Files holds a failed version
+            @('rolled-back-state'),
             @('upgrade', '--exe', $new.FullName), @('verify', '--before', 'out/ci_rehearsal/before.json', '--out', 'out/ci_rehearsal/after.json'),
             @('backup-restore'), @('failed-update'), @('restart'),
             @('upgrade', '--exe', $new.FullName), @('verify', '--before', 'out/ci_rehearsal/before.json', '--out', 'out/ci_rehearsal/after_repeat.json'),
             @('uninstall')
           )
           foreach ($s in $steps) {
+            if ($s[0] -eq 'rolled-back-state' -and '${{ matrix.from }}' -ne 'rolled-back') { continue }
             "===== $($s -join ' ')"
             python -m tests.ci_installer_rehearsal @s
-            if ($LASTEXITCODE) { throw "rehearsal phase $($s[0]) failed" }
+            if ($LASTEXITCODE) {
+              $f = Get-Content "out/ci_rehearsal/FAILED_$($s[0]).json" -Raw -ErrorAction SilentlyContinue
+              "::error title=Rehearsal phase $($s[0])::$("$f".Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))"
+              throw "rehearsal phase $($s[0]) failed"
+            }
           }
       - name: Collect installer + service logs
         if: always()
@@ -399,6 +415,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: evidence-rehearsal
+          name: evidence-rehearsal-${{ matrix.from }}
           retention-days: 1
           path: windows/out/ci_rehearsal/
