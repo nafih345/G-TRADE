@@ -13,7 +13,7 @@ import { CloudUpload as UploadIcon } from '@mui/icons-material';
 import { parseOpeningFile } from '../../purchasing/stock/stockApi';
 import { apiErrorMessage } from '../../../utils/apiError';
 import { notify } from '../../../utils/notify';
-import { OS_FIELDS, fieldLabel, initialMapping, mappingProblems, setMapping } from './openingStockGrid';
+import { OS_FIELDS, initialMapping, mappingProblems, setMapping } from './openingStockGrid';
 
 const MODE_EXTRA = '__extra__';
 const MODE_IGNORE = '__ignore__';
@@ -149,7 +149,7 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
                           <TextField select size="small" fullWidth value={value} error={ignoredWithData || (m.mode === 'field' && !m.field)}
                             inputProps={{ 'aria-label': `Map ${m.header}` }}
                             onChange={(e) => choose(m.index, e.target.value)} SelectProps={{ displayEmpty: true }}>
-                            {fields.map((f) => <MenuItem key={f.key} value={f.key}>{f.label}{f.locked ? ' *' : ''}</MenuItem>)}
+                            {fields.map((f) => <MenuItem key={f.key} value={f.key}>{f.label}</MenuItem>)}
                             <MenuItem value={MODE_EXTRA}><em>Keep as extra information</em></MenuItem>
                             <MenuItem value={MODE_IGNORE}><em>Ignore this column</em></MenuItem>
                           </TextField>
@@ -160,10 +160,14 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
                 </TableBody>
               </Table>
             </TableContainer>
-            {problems.missingRequired.length > 0 && (
+            {problems.noIdentifier && (
+              <Alert severity="warning" sx={{ mt: 1.5 }}>
+                No column is mapped to Product Name, Barcode or SKU. Every row needs one of them to say which product it is.
+              </Alert>
+            )}
+            {problems.noQuantity && (
               <Alert severity="info" sx={{ mt: 1.5 }}>
-                No column is mapped to {problems.missingRequired.map(fieldLabel).join(' / ')} — the column is added to the grid so you
-                can fill it in (rows matched to an existing product by barcode or SKU don't need a name).
+                No column is mapped to Stock Quantity. Rows without a quantity are saved with 0 and add no stock.
               </Alert>
             )}
             {problems.ignoredWithData.length > 0 && (

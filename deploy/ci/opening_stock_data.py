@@ -85,11 +85,14 @@ def verify(data):
         'units': 10, 'value': '2900.00', 'ledger': 10, 'costs': ['150.00', '500.00'], 'journal': ['2900.00'], 'on hand': 10})
     for number in (NOT_REBUILT, FLAGGED, OTHER_CLIENT):
         check(f'{number}: nothing changed', records(ids[number]) == data['locked'][number], True)
-    new = Batches.filter(tenant_id=get(GOOD).tenant_id).exclude(pk__in=ids.values())
-    check('one new entry', new.count(), 1)
-    if new.count() == 1:
+    new = Batches.filter(tenant_id=get(GOOD).tenant_id).exclude(pk__in=ids.values()).order_by('batch_number')
+    check('two new entries', new.count(), 2)
+    if new.count() == 2:
         check('new entry', state(new[0]), {'units': 5, 'value': '700.00', 'ledger': 5, 'costs': ['100.00', '200.00'],
                                            'journal': ['700.00'], 'on hand': 5})
+        # An imported sheet: one row of 4 units, one with a blank Stock Quantity (kept, no stock moved).
+        check('imported entry', {**state(new[1]), 'items': new[1].product_count}, {
+            'units': 4, 'value': '0.00', 'ledger': 4, 'costs': ['0.00'], 'journal': [], 'on hand': 4, 'items': 2})
     for f in failed:
         print(f'::error title=Opening Stock data after the browser test::{f}')
     sys.exit(bool(failed))

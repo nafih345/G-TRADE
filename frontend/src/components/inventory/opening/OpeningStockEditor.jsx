@@ -21,8 +21,8 @@ import OpeningStockImportDialog from './OpeningStockImportDialog';
 import {
   addRows, applyDefaults, buildCatalog, cleanPrefs, clientErrors, duplicateRow, emptyPrefs, extraHeadersOf,
   fieldLabel, gridTotals, hasData, importCatalog, newRid, parseClipboard, pasteBlock, payloadRows,
-  prefsFromColumns, remapRows, removeRows, resolveColumns, resultsByRid, rowsFromSheet, setCell, sourceColumns,
-  MAX_ROWS,
+  prefsFromColumns, remapRows, removeRows, requiredColumns, resolveColumns, resultsByRid, rowsFromSheet, setCell, sourceColumns,
+  MAX_ROWS, NO_DEFAULT_KEYS,
 } from './openingStockGrid';
 import {
   exportOpeningGrid, fetchOpeningEntry, newClientToken, saveOpeningDraft, saveOpeningStock, updateOpeningEntry,
@@ -43,6 +43,7 @@ const writePrefs = (p) => {
     else localStorage.removeItem(layoutStorageKey(PREFS_SCREEN));
   } catch { /* storage blocked: the layout just isn't remembered */ }
 };
+const userHidden = () => readPrefs().layout?.hidden || [];
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -110,7 +111,9 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     // An Excel session's column order belongs to that file: only Required / defaults are kept then.
     writePrefs(session.kind === 'import' ? { ...saved, required: prefs.required, defaults: prefs.defaults } : prefs);
     setLayoutDirty(false);
-    notify('Column layout saved — it opens like this next time.');
+    notify(session.kind === 'import'
+      ? 'Required and default settings saved. An imported sheet shows its own columns; set your usual columns in a new entry.'
+      : 'Column layout saved — it opens like this next time.');
   };
   const restoreDefault = () => {
     writePrefs(null);
@@ -135,7 +138,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       if (data.method === 'IMPORT' && src.length) {
         const mapping = src.map((c, i) => ({ index: c.index ?? i, header: c.header, mode: c.mode || 'extra', field: c.field || '', filled: 0 }));
         setSession({ kind: 'import', file_name: data.file_name, mapping, sheet: null });
-        const base = importCatalog(mapping, { canViewCost }).layout;
+        const base = importCatalog(mapping, { canViewCost, userHidden: userHidden() }).layout;
         setPrefs(cleanPrefs({ ...readPrefs(), layout: data.column_layout?.order ? data.column_layout : base }));
       } else {
         setSession({ kind: 'manual' });
@@ -318,7 +321,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   };
 
   // -------------------------------------------------------------------------- server calls
-  const requiredKeys = columns.filter((c) => c.required && !c.locked).map((c) => c.key);
+  const requiredKeys = requiredColumns(columns).map((c) => c.key);
   const columnLayout = () => ({ ...(prefs.layout || {}), required: prefs.required, defaults: prefs.defaults });
   const body = () => ({
     rows: payloadRows(rows, defaults, { canViewCost }),
@@ -360,11 +363,11 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     const payload = body();
     if (!payload.rows.length && !isPosted) { notify('Type or import at least one item first.'); return; }
     if (Object.keys(clientErrs).length) {
-      notify(`${Object.keys(clientErrs).length} row(s) are missing required values — see the list under the grid.`);
+      notify(`${Object.keys(clientErrs).length} row(s) need fixing — see the list under the grid.`);
       return;
     }
     const verb = isPosted ? 'Update' : 'Save';
-    if (!window.confirm(`${verb} opening stock: ${totals.products} item(s), ${totals.qty.toLocaleString('en-IN')} units${canViewCost ? `, ${formatCurrency(totals.value)} at purchase price` : ''}?${isPosted ? '\nOnly the changes are applied to stock.' : ''}`)) return;
+    if (!window.confirm(`${verb} opening stock: ${totals.products} item(s), ${totals.qty.toLocaleString('en-IN')} units${canViewCost ? `, ${formatCurrency(totals.value)} at purchase price` : ''}?${totals.noQuantity ? `\n${totals.noQuantity} item(s) have no Stock Quantity: they are saved with 0 and add no stock.` : ''}${isPosted ? '\nOnly the changes are applied to stock.' : ''}`)) return;
     setBusy('save');
     try {
       if (isPosted) {
@@ -427,7 +430,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     if (rows.some((r) => hasData(r, defaults)) && !window.confirm('Replace the rows in the grid with the rows of this file?')) return;
     const imported = rowsFromSheet(sheet, mapping);
     setSession({ kind: 'import', file_name, sheet, mapping });
-    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost }).layout }));
+    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost, userHidden: userHidden() }).layout }));
     setRows(imported.length ? imported : addRows([], 1));
     setResults({}); setSummary(null); setView('all'); setSelected(new Set());
     setImportOpen(false);
@@ -436,7 +439,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   };
   const applyRemap = ({ mapping }) => {
     setSession((s) => ({ ...s, mapping }));
-    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost }).layout }));
+    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost, userHidden: userHidden() }).layout }));
     setRows((rs) => remapRows(rs, mapping));
     setResults({}); setSummary(null);
     setRemapOpen(false);
@@ -538,6 +541,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
             <Chip size="small" variant="outlined" label={`Barcode 2 values ${summary.barcode_2}`} />
             {autoBarcode && <Chip size="small" color="info" variant="outlined" label={`Barcodes to generate ${summary.generated_barcodes}`} />}
             <Chip size="small" color={summary.missing_required ? 'error' : 'default'} variant="outlined" label={`Missing required ${summary.missing_required}`} />
+            {summary.no_quantity > 0 && <Chip size="small" color="warning" variant="outlined" label={`No stock quantity ${summary.no_quantity}`} />}
             {summary.no_cost > 0 && canViewCost && <Chip size="small" color="warning" variant="outlined" label={`No purchase price ${summary.no_cost}`} />}
           </>}
           {!summary && <Typography variant="caption" color="text.secondary">Click Validate to check every row against the product master.</Typography>}
@@ -593,7 +597,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
           </Alert>
         )}
         {warnCount > 0 && !issueList.length && (
-          <Alert severity="info" sx={{ mt: 1.5 }}>{warnCount} row(s) have notes (existing product, possible duplicate, no purchase price…) — hover the row number to read them. They can be saved.</Alert>
+          <Alert severity="info" sx={{ mt: 1.5 }}>{warnCount} row(s) have notes (existing product, possible duplicate, no stock quantity, no purchase price…) — hover the row number to read them. They can be saved.</Alert>
         )}
       </Box>
 
@@ -632,13 +636,13 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
         footer={<Button size="small" variant="contained" disableElevation startIcon={<SaveIcon />} onClick={saveLayout} data-testid="os-save-layout">Save My Layout</Button>}
         renderExtra={(f) => (
           <Stack direction="row" spacing={0.5} alignItems="center">
-            <Tooltip title={f.locked ? 'Always required' : 'Required: rows with data must fill this column'}>
+            <Tooltip title="Required: rows with data must fill this column while it is shown">
               <FormControlLabel sx={{ mr: 0 }} label={<Typography variant="caption">Req.</Typography>}
-                control={<Checkbox size="small" sx={{ p: 0.25 }} checked={Boolean(f.required)} disabled={f.locked || f.key === 'quantity'}
+                control={<Checkbox size="small" sx={{ p: 0.25 }} checked={Boolean(f.required)} disabled={!f.visible}
                   onChange={(e) => changeColumns(columns.map((c) => (c.key === f.key ? { ...c, required: e.target.checked } : c)))}
                   inputProps={{ 'aria-label': `${f.label} required` }} />} />
             </Tooltip>
-            {!f.locked && !f.code && (
+            {!f.code && !NO_DEFAULT_KEYS.includes(f.key) && (
               <TextField size="small" placeholder="Default" value={f.defaultValue || ''} sx={{ width: 92, '& input': { py: 0.4, fontSize: 12 } }}
                 inputProps={{ 'aria-label': `${f.label} default value`, maxLength: 150 }}
                 onChange={(e) => changeColumns(columns.map((c) => (c.key === f.key ? { ...c, defaultValue: e.target.value } : c)))} />

@@ -1,4 +1,4 @@
-"""Opening Stock redesign: the user's Excel structure (Product Name | Purchase Quantity | Sale Price |
+"""Opening Stock redesign: the user's Excel structure (Product Name | Stock Quantity | Sale Price |
 Model Number | Color | Barcode 1 | Barcode 2) kept as it is, product matching, automatic Barcode 1,
 drafts, editing by difference (never re-posting the whole quantity), warehouse-wise stock, export,
 and the ledger / valuation / journal / report figures after each step."""
@@ -20,7 +20,7 @@ from apps.products.models import BarcodeHistory, Product
 
 URL = '/api/inventory/opening-stock/'
 D = Decimal
-USER_HEADERS = ['Product Name', 'Purchase Quantity', 'Sale Price', 'Model Number', 'Color', 'Barcode 1', 'Barcode 2']
+USER_HEADERS = ['Product Name', 'Stock Quantity', 'Sale Price', 'Model Number', 'Color', 'Barcode 1', 'Barcode 2']
 
 
 def row(name, qty, sale='', model='', color='', b1='', b2='', **kw):
@@ -108,14 +108,14 @@ class OpeningStockEntryTests(APITestCase):
         p = Product.objects.get(name='Frame Z')
         self.assertEqual((p.barcode, p.secondary_barcode), ('000123', '0099'))
         out = self.client.post(URL + 'export/', {'columns': [{'key': 'name', 'label': 'Product Name'},
-                                                             {'key': 'quantity', 'label': 'Purchase Quantity'},
+                                                             {'key': 'quantity', 'label': 'Stock Quantity'},
                                                              {'key': 'barcode', 'label': 'Barcode 1'},
                                                              {'key': 'secondary_barcode', 'label': 'Barcode 2'}],
                                                  'rows': [{'name': 'Frame Z', 'quantity': '2', 'barcode': '000123',
                                                            'secondary_barcode': ''}]}, format='json')
         self.assertEqual(out.status_code, 200)
         ws = load_workbook(io.BytesIO(out.content)).active
-        self.assertEqual([c.value for c in ws[1]], ['Product Name', 'Purchase Quantity', 'Barcode 1', 'Barcode 2'])
+        self.assertEqual([c.value for c in ws[1]], ['Product Name', 'Stock Quantity', 'Barcode 1', 'Barcode 2'])
         self.assertEqual(ws['C2'].value, '000123')
         self.assertEqual(ws['C2'].number_format, '@')
         self.assertEqual(ws['B2'].value, 2)
@@ -127,6 +127,74 @@ class OpeningStockEntryTests(APITestCase):
         self.assertEqual((m['name'], m['quantity'], m['sale_price'], m['model_no'], m['color'], m['barcode']),
                          (0, 1, 2, 3, 4, 5))
         self.assertNotIn(6, m.values())  # "Shape" has no field: the user keeps it as extra info or maps it
+
+    def test_sheets_with_the_old_quantity_heading_still_map(self):
+        for heading in ('Purchase Quantity', 'Purchase Qty', 'Stock Quantity', 'Stock Qty'):
+            sheet = self.parse(workbook(['Barcode 1', heading, 'Purchase Price'], [['X1', 3, 10]]))
+            self.assertEqual(sheet['suggested_mapping'], {'barcode': 0, 'quantity': 1, 'cost_price': 2}, heading)
+        labels = {f['key']: f['label'] for f in self.client.get(URL + 'meta/').data['fields']}
+        self.assertEqual((labels['quantity'], labels['cost_price']), ('Stock Quantity', 'Purchase Price'))
+
+    # -- optional columns -------------------------------------------------------------------
+    def test_product_is_found_by_barcode_or_sku_without_a_name(self):
+        a = Product.objects.create(name='Coded', sku='C-1', barcode='EAN-1', stock=0)
+        b = Product.objects.create(name='Skued', sku='S-1', stock=0)
+        res = self.save([{'barcode': 'EAN-1', 'quantity': 4}, {'sku': 'S-1', 'quantity': 2}])
+        self.assertEqual(res.status_code, 201, res.content)
+        for p, qty in ((a, 4), (b, 2)):
+            p.refresh_from_db()
+            self.assertEqual((p.stock, BranchStock.objects.get(product=p, branch=self.branch).quantity), (qty, qty))
+        self.assertEqual(Product.objects.count(), 2)
+
+    def test_unknown_code_without_a_name_posts_nothing(self):
+        Product.objects.create(name='Coded', sku='C-1', barcode='EAN-1', stock=0)
+        res = self.save([{'barcode': 'EAN-1', 'quantity': 4}, {'barcode': 'EAN-X', 'quantity': 2},
+                         {'sku': 'NOPE', 'quantity': 1}, {'quantity': 5}])
+        self.assertEqual(res.status_code, 400)
+        errs = [r['errors'] for r in res.data['results']]
+        self.assertEqual([set(e) for e in errs], [set(), {'barcode'}, {'sku'}, {'name'}])
+        self.assertIn('No product has Barcode 1 EAN-X', errs[1]['barcode'])
+        self.assertEqual((Product.objects.count(), Product.objects.get().stock), (1, 0))
+        self.assertFalse(StockLedger.objects.exists() or OpeningStockBatch.objects.exists())
+
+    def test_blank_quantity_keeps_the_item_and_moves_no_stock(self):
+        old = Product.objects.create(name='Coded', sku='C-1', barcode='EAN-1', stock=0)
+        adjust_branch_stock(old, self.branch, 6)
+        res = self.save([{'barcode': 'EAN-1'}, {'name': 'Frame N', 'quantity': '', 'cost_price': '90'},
+                         {'name': 'Frame Q', 'quantity': 3, 'cost_price': '10'}])
+        self.assertEqual(res.status_code, 201, res.content)
+        batch = OpeningStockBatch.objects.get()
+        self.assertEqual((batch.product_count, batch.total_quantity, batch.total_value), (3, 3, D('30.00')))
+        old.refresh_from_db()
+        new = Product.objects.get(name='Frame N')
+        self.assertEqual((old.stock, new.stock, new.opening_stock), (6, 0, 0))
+        self.assertFalse(StockLedger.objects.filter(reference_id=batch.pk, product__in=[old, new]).exists())
+        self.assertEqual(self.detail(batch.pk)['review_required'], '')
+        # The quantity can be filled in later: the entry then moves the difference.
+        rows = self.edit_rows(batch.pk)
+        rows[1]['quantity'] = '5'
+        self.assertEqual(self.put(batch.pk, {'rows': rows, 'revision': 0}).status_code, 200)
+        new.refresh_from_db()
+        self.assertEqual(new.stock, 5)
+
+    def test_blank_quantity_on_a_saved_row_is_refused(self):
+        self.save([row('Frame A', 10)])
+        batch = OpeningStockBatch.objects.get()
+        rows = self.edit_rows(batch.pk)
+        rows[0]['quantity'] = ''
+        res = self.put(batch.pk, {'rows': rows, 'revision': 0})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Enter 0', res.data['results'][0]['errors']['quantity'])
+        self.assertEqual(Product.objects.get().stock, 10)
+        rows[0]['quantity'] = '0'  # typed: taken back out on purpose
+        self.assertEqual(self.put(batch.pk, {'rows': rows, 'revision': 0}).status_code, 200)
+        self.assertEqual(Product.objects.get().stock, 0)
+
+    def test_user_can_still_require_name_and_quantity(self):
+        Product.objects.create(name='Coded', sku='C-1', barcode='EAN-1', stock=0)
+        res = self.client.post(URL + 'validate/', {'rows': [{'barcode': 'EAN-1'}],
+                                                   'required': ['name', 'quantity']}, format='json')
+        self.assertEqual(set(res.data['results'][0]['errors']), {'name', 'quantity'})
 
     # -- import rows ------------------------------------------------------------------------
     def test_imported_rows_store_every_value(self):
@@ -155,13 +223,15 @@ class OpeningStockEntryTests(APITestCase):
             row('Frame E', 1),
         ], 'required': ['sale_price']}, format='json')
         r = res.data['results']
-        self.assertIn('quantity', r[0]['errors'])
+        self.assertEqual(r[0]['errors'], {})  # a blank quantity is 0, with a note
+        self.assertIn('No Stock Quantity: saved with 0, no stock is added.', r[0]['warnings'])
         self.assertIn('name', r[1]['errors'])
         self.assertIn('quantity', r[2]['errors'])
         self.assertIn('sale_price', r[3]['errors'])
         self.assertIn('required', r[4]['errors']['sale_price'])  # user-required column left blank
-        self.assertEqual(res.data['summary']['invalid'], 5)
-        self.assertEqual(res.data['summary']['missing_required'], 4)  # rows 1, 2, 3, 5
+        self.assertEqual(res.data['summary']['invalid'], 4)
+        self.assertEqual(res.data['summary']['missing_required'], 3)  # rows 2, 3, 5
+        self.assertEqual(res.data['summary']['no_quantity'], 1)
 
     def test_duplicate_products_and_barcodes_inside_the_sheet(self):
         res = self.client.post(URL + 'validate/', {'rows': [

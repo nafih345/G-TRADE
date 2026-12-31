@@ -23,6 +23,11 @@ stock_source=OPENING_STOCK. A product can be in only one live Opening Stock entr
 the same sheet again cannot post its stock twice — the second time every row says which entry
 already holds it.
 
+No column is compulsory on screen; a row is checked by what it can be resolved to. It needs a Product
+Name (a new product) or a Barcode / SKU a product already has: an unknown code without a name is
+refused, never guessed. A blank Stock Quantity on a new row is 0: the item is kept in the entry and no
+stock moves. On a row already saved it is refused, because 0 there would take its stock back out.
+
 Posting is one transaction: OpeningStockBatch (OS-000001) + new products + OpeningStockLine per
 row + one StockLedger 'IN' per product (source_type OPENING_STOCK, reference = the entry). An edit
 moves stock only by each row's difference (10 → 15 = +5, 10 → 7 = −3, removed row = −10) as
@@ -76,7 +81,7 @@ FIELD_SPECS = [
     ('product_type', 'Product Type', 'text', 150),
     ('model_no', 'Model Number', 'text', 150),
     ('sku', 'SKU', 'text', 150),
-    ('quantity', 'Purchase Quantity', 'int', None),
+    ('quantity', 'Stock Quantity', 'int', None),
     ('cost_price', 'Purchase Price', 'money', None),
     ('sale_price', 'Sale Price', 'money', None),
     ('mrp', 'MRP', 'money', None),
@@ -96,7 +101,7 @@ TEXT_FIELDS = {k: n for k, _, kind, n in FIELD_SPECS if kind == 'text'}
 MONEY_FIELDS = ('cost_price', 'sale_price', 'mrp')
 CODE_FIELDS = ('barcode', 'secondary_barcode')
 # Fields the user may mark "required" in Customize Columns (on top of the system's own rules).
-REQUIRABLE = set(FIELDS) - {'quantity'}
+REQUIRABLE = set(FIELDS)
 
 # Header → field suggestions for the column mapper; the user confirms or changes every one.
 # Order matters only inside a field; exact matches are claimed before looser ones.
@@ -111,8 +116,9 @@ HEADER_ALIASES = {
     'category': ['product category', 'category', 'group', 'item group'],
     'product_type': ['product type', 'type', 'sub category', 'subcategory', 'frame type', 'lens type'],
     'brand': ['brand', 'make', 'company', 'manufacturer'],
-    'quantity': ['purchase quantity', 'purchase qty', 'qty', 'quantity', 'opening stock', 'opening qty', 'stock',
-                 'closing stock', 'balance', 'qty on hand'],
+    # 'purchase quantity' is what this column was called in sheets exported before it was renamed.
+    'quantity': ['stock quantity', 'stock qty', 'purchase quantity', 'purchase qty', 'qty', 'quantity',
+                 'opening stock', 'opening qty', 'stock', 'closing stock', 'balance', 'qty on hand'],
     'cost_price': ['purchase price', 'cost price', 'cost', 'purchase rate', 'cp', 'landing cost', 'buying price', 'rate'],
     'sale_price': ['sale price', 'sales price', 'selling price', 'sp', 'retail price', 'price', 'sale rate',
                    'selling rate'],
@@ -247,9 +253,15 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
             row[key] = _clean_text(raw.get(key))
             if len(row[key]) > limit:
                 errors[key] = f'At most {limit} characters.'
-        row['quantity'] = _parse_int(_number_text(raw.get('quantity')), 'quantity', errors, minimum=1)
-        if 'quantity' in errors and errors['quantity'] == 'Required.':
-            errors['quantity'] = 'Quantity is required.'
+        quantity = _number_text(raw.get('quantity'))
+        if quantity:
+            row['quantity'] = _parse_int(quantity, 'quantity', errors)
+        else:
+            row['quantity'] = 0
+            if raw.get('line_id'):
+                errors['quantity'] = "Stock Quantity is blank. Enter 0 to take this item's opening stock back out."
+            elif 'quantity' in required:
+                errors['quantity'] = 'Stock Quantity is required (set in Customize Columns).'
         for key in MONEY_FIELDS:
             text = _number_text(raw.get(key))
             row[key] = _parse_money(text, key, errors) if text else None
@@ -259,6 +271,8 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
         row['product'] = None
         row['created'] = True
         for f in required:
+            if f == 'name' and row['line'] is not None:
+                continue  # a saved row keeps its product
             if f not in errors and not row[f] and row[f] != 0:
                 errors[f] = f'{FIELD_LABELS[f]} is required (set in Customize Columns).'
         if raw.get('line_id') and row['line'] is None:
@@ -386,7 +400,12 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
         else:
             res['match'] = {'kind': 'new'}
             if not row['name']:
-                errs.setdefault('name', 'Product name is required for a new product.')
+                code = next((f for f in (*CODE_FIELDS, 'sku') if row[f]), None)
+                if code is None:
+                    errs.setdefault('name', 'A Product Name, Barcode or SKU is required to identify the product.')
+                elif not errs:
+                    errs[code] = (f'No product has {FIELD_LABELS[code]} {row[code]}. Correct it, or enter a Product '
+                                  f'Name to add it as a new product.')
         # Codes repeated inside the sheet (Barcode 1 and Barcode 2 share one space).
         for f in CODE_FIELDS:
             code = row[f]
@@ -415,6 +434,8 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
                 res['duplicate'] = True
             else:
                 seen_sig[sig] = res
+        if not row['quantity'] and 'quantity' not in errs:
+            res['warnings'].append('No Stock Quantity: saved with 0, no stock is added.')
         if row['cost_price'] is None and not (row['line'] is not None and not row['cost_given']):
             res['warnings'].append('No purchase price: valued at 0 in opening stock.')
         if row['mrp'] is not None and row['sale_price'] is not None and row['mrp'] and row['sale_price'] > row['mrp']:
@@ -449,6 +470,7 @@ def summarize(clean, results):
     counts['barcode_2'] = sum(1 for c in clean if c['secondary_barcode'])
     counts['generated_barcodes'] = sum(1 for r in results if r.get('generated_barcode'))
     counts['missing_required'] = sum(1 for r in results if any('required' in m.lower() for m in r['errors'].values()))
+    counts['no_quantity'] = sum(1 for c, r in zip(clean, results) if not c['quantity'] and 'quantity' not in r['errors'])
     counts['no_cost'] = sum(1 for c in clean if c['cost_price'] is None)
     ok = [(c, r) for c, r in zip(clean, results) if r['status'] != 'error']
     counts['total_quantity'] = sum(c['quantity'] or 0 for c, _ in ok)

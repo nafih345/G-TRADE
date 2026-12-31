@@ -167,7 +167,7 @@ try {
   await editorShows(GOOD, 'Editing');
   await showCost();
   check('rebuilt entry shows the cost it was posted at, not today’s 620', await page(costs), { Ray: 500, Blue: 150 });
-  await page(`$type($cell($row('Ray'), 'Purchase Quantity'), '5');`);
+  await page(`$type($cell($row('Ray'), 'Stock Quantity'), '5');`);
   await waitFor('new total', `$t('os-total-qty').textContent === '11'`);
   await shot('3-editing');
   await page(`$press($t('os-save'));`);
@@ -194,7 +194,7 @@ try {
   await waitFor('empty entry', `$t('os-number')?.textContent.startsWith('New') && $cell(0, 'Product Name')`);
   await showCost();
   for (const [r, name, qty, cost, code] of [[0, 'Browser One', 3, 100, barcode], [1, 'Browser Two', 2, 200, 'BROWSER-2']]) {
-    await page(`for (const [l, v] of ${JSON.stringify([['Product Name', name], ['Purchase Quantity', qty], ['Purchase Price', cost], ['Barcode 1', code]])}) $type($cell(${r}, l), String(v));`);
+    await page(`for (const [l, v] of ${JSON.stringify([['Product Name', name], ['Stock Quantity', qty], ['Purchase Price', cost], ['Barcode 1', code]])}) $type($cell(${r}, l), String(v));`);
   }
   await page(`$press($t('os-save-draft'));`);
   await waitFor('draft', `$t('os-number')?.textContent.startsWith('Draft') && location.hash.includes('entry=') && $cell(0, 'Product Name')?.value === 'Browser One'`);
@@ -214,6 +214,75 @@ try {
   await waitFor('five entries', `$t('os-entries')?.querySelectorAll('tbody tr').length === 5`);
   check('the posted draft is the only new entry and can be edited', await page(`const rows = (await $api('GET', '${LIST}')).data.filter((b) => !${JSON.stringify(Object.values(entries))}.includes(b.id));
     return [rows.length, rows[0].status, rows[0].total_quantity, Number(rows[0].total_value), rows[0].review_required, $t('os-edit-' + rows[0].batch_number).disabled];`), [1, 'POSTED', 5, 700, '', false]);
+
+  step = 'customize columns';
+  const NQ = `return ['Product Name', 'Stock Quantity'].map((h) => $heads().includes(h));`;
+  const toggle = async (key) => {
+    await page(`document.querySelector('[data-testid="field-layout-${key}"] input[type=checkbox]').click();`);
+    await sleep(250);
+  };
+  const saveLayout = async () => {
+    await page(`$press($t('os-save-layout')); document.querySelector('.MuiPopover-root .MuiBackdrop-root').click();`);
+    await sleep(500);
+  };
+  const newEntry = async () => { await open(''); await waitFor('new entry', `$t('os-number')?.textContent.startsWith('New') && $cell(0, 'Barcode 1')`); };
+  await newEntry();
+  check('no Purchase Quantity on the screen', await page(`return $t('os-editor').innerText.includes('Purchase Quantity');`), false);
+  await page(`$press($t('os-columns'));`);
+  await waitFor('column list', `$t('field-layout-name')`);
+  check('every column can be unticked', await page(`return [...document.querySelectorAll('[data-testid^="field-layout-"] input[aria-label^="Show "]')].filter((i) => i.disabled).length;`), 0);
+  await toggle('name');
+  check('Product Name hidden', await page(NQ), [false, true]);
+  await toggle('quantity');
+  check('Stock Quantity hidden', await page(NQ), [false, false]);
+  await shot('6-both-hidden');
+  await saveLayout();
+  await newEntry();
+  check('both still hidden after reopening', await page(NQ), [false, false]);
+  await page(`$press($t('os-columns'));`);
+  await waitFor('column list', `$t('field-layout-name')`);
+  await toggle('quantity');
+  check('only Stock Quantity shown again', await page(NQ), [false, true]);
+  await toggle('name');
+  check('both shown again', await page(NQ), [true, true]);
+  await toggle('name');
+  await saveLayout();
+  await newEntry();
+  check('Product Name hidden, Stock Quantity shown after reopening', await page(NQ), [false, true]);
+
+  step = 'import an old sheet with blank cells, Product Name hidden';
+  const csv = path.join(profile, 'old-sheet.csv');
+  fs.writeFileSync(csv, 'Barcode 1,Purchase Quantity,Color,Product Name,Remarks\nIMP-1,4,,Import One,keep me\nIMP-2,,Red,Import Two,\nIMP-X,9,,,\n');
+  await page(`$press($t('os-import'));`);
+  await waitFor('file chooser', `$t('os-import-file')`);
+  await send('DOM.enable');
+  const { root } = await send('DOM.getDocument');
+  const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-testid=os-import-file]' });
+  await send('DOM.setFileInputFiles', { nodeId, files: [csv] });
+  await waitFor('mapping', `$t('os-import-apply') && !$t('os-import-apply').disabled`);
+  await page(`$press($t('os-import-apply'));`);
+  await waitFor('imported rows', `$cell(0, 'Barcode 1')?.value === 'IMP-1'`);
+  check('the old heading opens as Stock Quantity, other columns kept', await page(`return $heads().filter((h) => ['Barcode 1', 'Stock Quantity', 'Purchase Quantity', 'Color', 'Product Name', 'Remarks'].includes(h));`), ['Barcode 1', 'Stock Quantity', 'Color', 'Product Name', 'Remarks']);
+  await page(`$press($t('os-validate'));`);
+  await waitFor('row errors', `$t('os-issues')`);
+  check('an unknown barcode without a name is named by its row', /Row 3: Barcode 1: No product has Barcode 1 IMP-X/.test(await page(`return $t('os-issues').textContent;`)));
+  await shot('7-import');
+  await page(`$press([...document.querySelectorAll('[data-testid=os-summary] button')].find((b) => b.textContent.includes('Remove invalid')));`);
+  await sleep(400);
+  await page(`const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.$file = b; return make.call(URL, b); };
+    $press([...document.querySelectorAll('[data-testid=os-editor] button')].find((b) => b.textContent === 'Export Excel'));`);
+  await waitFor('exported file', `window.$file`);
+  check('the exported file says Stock Quantity and keeps the values', await page(`const f = new FormData(); f.append('file', $file, 'out.xlsx');
+    const r = await fetch('${LIST}parse/', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('access_token') }, body: f });
+    const s = (await r.json()).sheets[0]; return [s.headers.slice(0, 5), s.rows.map((x) => x.cells.slice(0, 5))];`),
+  [['Barcode 1', 'Stock Quantity', 'Color', 'Product Name', 'Remarks'], [['IMP-1', '4', '', 'Import One', 'keep me'], ['IMP-2', '', 'Red', 'Import Two', '']]]);
+  await page(`$press($t('os-save'));`);
+  await waitFor('import posted', `/^OS-\\d+$/.test($t('os-number')?.textContent) && $chip() === 'Posted'`);
+  check('the blank quantity was pointed out before saving', /1 item\(s\) have no Stock Quantity/.test(await page(`return $asked.at(-1);`)));
+  const imported = await page(`const id = new URLSearchParams(location.hash.split('?')[1]).get('entry'); const e = (await $api('GET', '${LIST}' + id + '/')).data;
+    return e.rows.map((r) => [r.barcode, r.quantity, r.on_hand]);`);
+  check('4 units for the filled row, no stock for the blank one', imported, [['IMP-1', '4', 4], ['IMP-2', '0', 0]]);
+  check('nothing was created for the unknown barcode', /No product has/.test(await page(`const r = await $api('POST', '${LIST}validate/', { rows: [{ barcode: 'IMP-X', quantity: 1 }] }); return r.data.results[0].errors.barcode;`)));
 
   step = 'end';
   check('no script errors and no server errors', problems, []);

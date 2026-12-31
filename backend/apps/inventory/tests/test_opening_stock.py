@@ -78,8 +78,8 @@ class OpeningStockTests(APITestCase):
         self.assertEqual(res.status_code, 400)
         errors = [r['errors'] for r in res.data['results']]
         self.assertEqual(errors[0], {})
-        # Purchase price is optional now (valued at 0 with a warning); name + quantity are not.
-        self.assertEqual(set(errors[1]), {'name', 'quantity'})
+        # Quantity and purchase price are optional (0, with a warning); something to identify the product is not.
+        self.assertEqual(set(errors[1]), {'name'})
         self.assertIn('No purchase price: valued at 0 in opening stock.', res.data['results'][1]['warnings'])
         self.assertIn('cost_price', errors[2])
         self.assertFalse(Product.objects.exists())

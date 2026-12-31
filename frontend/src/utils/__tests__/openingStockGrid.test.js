@@ -8,7 +8,7 @@ import {
   setCell, setColumnDefault, setColumnRequired, setColumnVisible, setMapping, sourceColumns,
 } from '../../components/inventory/opening/openingStockGrid.js';
 
-const USER_HEADERS = ['Product Name', 'Purchase Quantity', 'Sale Price', 'Model Number', 'Color', 'Barcode 1', 'Barcode 2'];
+const USER_HEADERS = ['Product Name', 'Stock Quantity', 'Sale Price', 'Model Number', 'Color', 'Barcode 1', 'Barcode 2'];
 const userSheet = (rows) => ({
   headers: USER_HEADERS,
   rows: rows.map((cells, i) => ({ row_number: i + 2, cells })),
@@ -72,13 +72,13 @@ test('client checks: required columns and whole quantities, blank rows ignored',
   const rows = [{ _rid: 'a', name: 'X', quantity: '2' }, { _rid: 'b', quantity: '1.5', sale_price: '9' }, { _rid: 'c' }];
   const errs = clientErrors(rows, cols);
   assert.deepEqual(Object.keys(errs.a), ['sale_price']);
-  assert.deepEqual(Object.keys(errs.b).sort(), ['name', 'quantity']);
+  assert.deepEqual(Object.keys(errs.b).sort(), ['name', 'quantity']); // nothing says which product it is
   assert.equal(errs.c, undefined);
 });
 
 test('totals count only rows with data', () => {
   const t = gridTotals([{ _rid: 'a', name: 'X', quantity: '2', cost_price: '100' }, { _rid: 'b', name: 'Y', quantity: '3' }, { _rid: 'c' }]);
-  assert.deepEqual(t, { rows: 3, products: 2, qty: 5, value: 200 });
+  assert.deepEqual(t, { rows: 3, products: 2, qty: 5, noQuantity: 0, value: 200 });
 });
 
 // ------------------------------------------------------------------ column customization
@@ -86,7 +86,8 @@ test('default layout is the shop sheet; purchase price starts off', () => {
   const cols = resolveColumns(buildCatalog(), null);
   assert.deepEqual(visibleKeys(cols), ['name', 'quantity', 'sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode']);
   assert.equal(cols.find((c) => c.key === 'cost_price').visible, false);
-  assert.ok(cols.find((c) => c.key === 'name').required);
+  assert.equal(cols.find((c) => c.key === 'quantity').label, 'Stock Quantity');
+  assert.ok(!cols.some((c) => c.required || c.locked)); // nothing is compulsory
 });
 
 test('enable / disable, reorder, required and defaults round-trip through saved prefs', () => {
@@ -105,16 +106,50 @@ test('enable / disable, reorder, required and defaults round-trip through saved 
   assert.equal(again.find((c) => c.key === 'secondary_barcode').visible, false);
 });
 
-test('required system columns cannot be disabled or un-required', () => {
+test('Product Name and Stock Quantity are switched on and off independently and stay that way', () => {
   let cols = resolveColumns(buildCatalog(), null);
+  const reopen = () => resolveColumns(buildCatalog(), cleanPrefs(JSON.parse(JSON.stringify(prefsFromColumns(cols, null)))));
   cols = setColumnVisible(cols, 'name', false);
+  assert.deepEqual(visibleKeys(reopen()).slice(0, 2), ['quantity', 'sale_price']);
   cols = setColumnVisible(cols, 'quantity', false);
-  cols = setColumnRequired(cols, 'quantity', false);
-  assert.ok(cols.find((c) => c.key === 'name').visible);
-  assert.ok(cols.find((c) => c.key === 'quantity').visible && cols.find((c) => c.key === 'quantity').required);
-  // Even a hand-edited saved layout can't hide them.
-  const forced = resolveColumns(buildCatalog(), cleanPrefs({ layout: { order: [], hidden: ['name', 'quantity'], shown: [] } }));
-  assert.ok(forced.find((c) => c.key === 'name').visible && forced.find((c) => c.key === 'quantity').visible);
+  assert.deepEqual(visibleKeys(reopen()), ['sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode']);
+  cols = setColumnVisible(cols, 'name', true);
+  assert.deepEqual(visibleKeys(reopen()).slice(0, 2), ['name', 'sale_price']);
+  cols = setColumnVisible(cols, 'quantity', true);
+  assert.deepEqual(visibleKeys(reopen()).slice(0, 2), ['name', 'quantity']);
+});
+
+test('with both hidden, a barcode is enough; a row that identifies nothing is refused', () => {
+  let cols = resolveColumns(buildCatalog(), { required: ['name', 'quantity'] });
+  assert.deepEqual(Object.keys(clientErrors([{ _rid: 'a', barcode: 'B1' }], cols).a), ['name', 'quantity']);
+  cols = setColumnVisible(setColumnVisible(cols, 'name', false), 'quantity', false); // hiding lifts "Required"
+  const errs = clientErrors([{ _rid: 'a', barcode: 'B1' }, { _rid: 'b', sku: 'S1' }, { _rid: 'c', color: 'Red' }], cols);
+  assert.deepEqual(Object.keys(errs), ['c']);
+  assert.equal(gridTotals([{ _rid: 'a', barcode: 'B1' }]).noQuantity, 1);
+});
+
+test('a blank quantity is refused on a saved row, and neither column can carry a default', () => {
+  const cols = resolveColumns(buildCatalog(), null);
+  const errs = clientErrors([{ _rid: 'a', line_id: 'L1', name: 'X', quantity: '' }, { _rid: 'b', line_id: 'L2', name: 'Y', quantity: '0' }], cols);
+  assert.deepEqual(Object.keys(errs), ['a']);
+  assert.match(errs.a.quantity, /Enter 0/);
+  assert.deepEqual(cleanPrefs({ defaults: { name: 'N', quantity: '5', color: 'Red' } }).defaults, { color: 'Red' });
+});
+
+test('an old sheet headed Purchase Quantity opens as Stock Quantity', () => {
+  const sheet = { ...userSheet([['A', '1', '', '', '', '', '']]), headers: ['Product Name', 'Purchase Quantity', ...USER_HEADERS.slice(2)] };
+  const cols = resolveColumns(importCatalog(initialMapping(sheet)).catalog, null);
+  assert.equal(cols.find((c) => c.key === 'quantity').label, 'Stock Quantity');
+});
+
+test('a sheet without a name column does not bring back a column the user hid', () => {
+  const sheet = { headers: ['Barcode', 'Qty'], rows: [], suggested_mapping: { barcode: 0, quantity: 1 }, filled_counts: [0, 0] };
+  const shown = (userHidden) => {
+    const { catalog, layout } = importCatalog(initialMapping(sheet), { userHidden });
+    return visibleKeys(resolveColumns(catalog, { layout }));
+  };
+  assert.deepEqual(shown([]), ['barcode', 'quantity', 'name']);
+  assert.deepEqual(shown(['name']), ['barcode', 'quantity']);
 });
 
 test('a disabled column keeps its data and still saves it', () => {
@@ -146,7 +181,7 @@ test('the user sheet maps itself and keeps order, headings and blank barcode col
     ['Frame A', '10', '1500', 'MOD-001', 'Black']);
   assert.equal(rows[0].barcode, '');
   assert.equal(rows[0].secondary_barcode, '');
-  assert.equal(mappingProblems(mapping).missingRequired.length, 0);
+  assert.deepEqual([mappingProblems(mapping).noIdentifier, mappingProblems(mapping).noQuantity], [false, false]);
 });
 
 test('existing barcodes and leading zeros come through untouched', () => {
@@ -165,7 +200,7 @@ test('other headings: unmatched columns are kept as extra info, remapped without
   };
   let mapping = initialMapping(sheet);
   assert.deepEqual(mapping.map((m) => m.mode), ['extra', 'field', 'extra', 'extra']);
-  assert.deepEqual(mappingProblems(mapping).missingRequired, ['name']);
+  assert.equal(mappingProblems(mapping).noIdentifier, true);
   let rows = rowsFromSheet(sheet, mapping);
   assert.equal(rows[0]['extra:Product Description'], 'Frame A');
   rows = setCell(rows, rows[0]._rid, 'extra:Shape', 'Oval'); // edited in the preview

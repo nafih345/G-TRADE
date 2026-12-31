@@ -8,11 +8,11 @@ export const EXTRA_PREFIX = 'extra:';
 export const MAX_ROWS = 5000;
 
 // Same keys as the server's FIELD_SPECS. Default order and visibility follow the shop's usual sheet:
-// Product Name | Purchase Quantity | Sale Price | Model Number | Color | Barcode 1 | Barcode 2.
-// `locked` columns can't be hidden (an entry without them can't be saved).
+// Product Name | Stock Quantity | Sale Price | Model Number | Color | Barcode 1 | Barcode 2.
+// Every column can be hidden; whether a row can be posted is checked separately (clientErrors, server).
 export const OS_FIELDS = [
-  { key: 'name', label: 'Product Name', width: 220, locked: true },
-  { key: 'quantity', label: 'Purchase Quantity', width: 120, numeric: true, align: 'right', locked: true },
+  { key: 'name', label: 'Product Name', width: 220 },
+  { key: 'quantity', label: 'Stock Quantity', width: 120, numeric: true, align: 'right' },
   { key: 'sale_price', label: 'Sale Price', width: 110, numeric: true, money: true, align: 'right' },
   { key: 'model_no', label: 'Model Number', width: 130 },
   { key: 'color', label: 'Color', width: 110 },
@@ -33,7 +33,12 @@ export const OS_FIELDS = [
 ];
 export const FIELD_KEYS = OS_FIELDS.map((f) => f.key);
 export const FIELD_BY_KEY = Object.fromEntries(OS_FIELDS.map((f) => [f.key, f]));
-export const LOCKED_KEYS = OS_FIELDS.filter((f) => f.locked).map((f) => f.key);
+// No default value for these: a hidden default would name products or add stock nobody typed.
+export const NO_DEFAULT_KEYS = ['name', 'quantity'];
+// What can identify a product on its own, without a Product Name.
+const IDENTIFIER_KEYS = ['barcode', 'secondary_barcode', 'sku'];
+// This column's heading in sheets exported before it was renamed: shown under the new name.
+const OLD_QUANTITY_HEADING = /^\s*purchase\s*(quantity|qty)\.?\s*$/i;
 export const isExtraKey = (key) => typeof key === 'string' && key.startsWith(EXTRA_PREFIX);
 export const extraKey = (header) => `${EXTRA_PREFIX}${header}`;
 export const fieldLabel = (key) => FIELD_BY_KEY[key]?.label || (isExtraKey(key) ? key.slice(EXTRA_PREFIX.length) : key);
@@ -64,13 +69,13 @@ export function cleanPrefs(raw) {
   const p = raw && typeof raw === 'object' ? raw : {};
   const layout = p.layout && Array.isArray(p.layout.order) ? {
     order: p.layout.order.filter((k) => typeof k === 'string'),
-    hidden: (p.layout.hidden || []).filter((k) => typeof k === 'string' && !LOCKED_KEYS.includes(k)),
+    hidden: (p.layout.hidden || []).filter((k) => typeof k === 'string'),
     shown: (p.layout.shown || []).filter((k) => typeof k === 'string'),
   } : null;
-  const required = Array.from(new Set((p.required || []).filter((k) => typeof k === 'string' && !LOCKED_KEYS.includes(k) && k !== 'quantity')));
+  const required = Array.from(new Set((p.required || []).filter((k) => typeof k === 'string')));
   const defaults = {};
   Object.entries(p.defaults || {}).forEach(([k, v]) => {
-    if (typeof k === 'string' && v !== undefined && v !== null && String(v).trim() !== '' && !LOCKED_KEYS.includes(k)) {
+    if (typeof k === 'string' && v !== undefined && v !== null && String(v).trim() !== '' && !NO_DEFAULT_KEYS.includes(k)) {
       defaults[k] = String(v);
     }
   });
@@ -82,7 +87,7 @@ export function resolveColumns(catalog, prefs) {
   const p = cleanPrefs(prefs);
   const required = new Set(p.required);
   return resolveLayout(p.layout, catalog).map((f) => ({
-    ...f, required: f.locked || required.has(f.key), defaultValue: p.defaults[f.key] || '',
+    ...f, required: required.has(f.key), defaultValue: p.defaults[f.key] || '',
   }));
 }
 
@@ -91,17 +96,17 @@ export function prefsFromColumns(columns, prev) {
   const p = cleanPrefs(prev);
   return cleanPrefs({
     layout: layoutFromResolved(columns, p.layout),
-    required: columns.filter((c) => c.required && !c.locked).map((c) => c.key),
+    required: columns.filter((c) => c.required).map((c) => c.key),
     defaults: Object.fromEntries(columns.filter((c) => c.defaultValue).map((c) => [c.key, c.defaultValue])),
   });
 }
 
 export const setColumnVisible = (columns, key, visible) =>
-  columns.map((c) => (c.key === key && !c.locked ? { ...c, visible } : c));
+  columns.map((c) => (c.key === key ? { ...c, visible } : c));
 export const setColumnRequired = (columns, key, required) =>
-  columns.map((c) => (c.key === key && !c.locked ? { ...c, required } : c));
+  columns.map((c) => (c.key === key ? { ...c, required } : c));
 export const setColumnDefault = (columns, key, value) =>
-  columns.map((c) => (c.key === key && !c.locked ? { ...c, defaultValue: value } : c));
+  columns.map((c) => (c.key === key ? { ...c, defaultValue: value } : c));
 export const reorderColumns = (columns, from, to) => moveField(columns, from, to);
 
 // ------------------------------------------------------------------------------------- rows
@@ -191,9 +196,14 @@ export function applyDefaults(rows, defaults) {
 }
 
 // ---------------------------------------------------------------------------------- validation
-// Instant checks before the server's: required columns (system + user-marked) on rows with data.
+// The columns the user marked Required, while they are shown: hiding a column lifts its rule.
+export const requiredColumns = (columns) => columns.filter((c) => c.required && c.visible);
+
+// Instant checks before the server's, on rows with data: the user's required columns, something to
+// identify the product by, and a whole quantity. A blank quantity on a new row is 0 (no stock is
+// added); on a saved row it must be typed, because 0 there takes the item's stock back out.
 export function clientErrors(rows, columns, defaults = {}) {
-  const required = columns.filter((c) => c.required);
+  const required = requiredColumns(columns);
   const out = {};
   rows.forEach((r) => {
     if (isBlankRow(r, defaults)) return;
@@ -202,9 +212,12 @@ export function clientErrors(rows, columns, defaults = {}) {
       if (c.key === 'name' && r.line_id) return; // a saved row keeps its product
       if (!String(r[c.key] ?? '').trim()) errs[c.key] = `${c.fieldLabel || c.label} is required.`;
     });
+    if (!r.line_id && !errs.name && !['name', ...IDENTIFIER_KEYS].some((k) => String(r[k] ?? '').trim())) {
+      errs.name = 'A Product Name, Barcode or SKU is required to identify the product.';
+    }
     const q = String(r.quantity ?? '').replace(/,/g, '').trim();
     if (q && !/^\d+$/.test(q)) errs.quantity = 'Enter a whole number.';
-    else if (q && Number(q) < 1) errs.quantity = 'At least 1.';
+    else if (!q && r.line_id) errs.quantity = 'Stock Quantity is blank. Enter 0 to take this item’s opening stock back out.';
     if (Object.keys(errs).length) out[r._rid] = errs;
   });
   return out;
@@ -232,14 +245,15 @@ const num = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 export function gridTotals(rows, defaults = {}) {
-  let products = 0, qty = 0, value = 0;
+  let products = 0, qty = 0, value = 0, noQuantity = 0;
   rows.forEach((r) => {
     if (isBlankRow(r, defaults)) return;
     products += 1;
     qty += num(r.quantity);
+    if (!num(r.quantity)) noQuantity += 1;
     value += num(r.quantity) * num(r.cost_price);
   });
-  return { rows: rows.length, products, qty, value: Math.round(value * 100) / 100 };
+  return { rows: rows.length, products, qty, noQuantity, value: Math.round(value * 100) / 100 };
 }
 
 // ------------------------------------------------------------------------------- Excel session
@@ -274,7 +288,8 @@ export const columnKey = (m) => (m.mode === 'field' && m.field ? m.field : m.mod
 export function mappingProblems(mapping) {
   const fields = new Set(mapping.filter((m) => m.mode === 'field' && m.field).map((m) => m.field));
   return {
-    missingRequired: ['name', 'quantity'].filter((f) => !fields.has(f)),
+    noIdentifier: !['name', ...IDENTIFIER_KEYS].some((f) => fields.has(f)),
+    noQuantity: !fields.has('quantity'),
     ignoredWithData: mapping.filter((m) => m.mode === 'ignore' && m.filled > 0),
     unassigned: mapping.filter((m) => m.mode === 'field' && !m.field),
   };
@@ -305,27 +320,28 @@ export const sourceColumns = (mapping) => mapping.map((m) => ({
 }));
 
 // The grid's catalog for an Excel session: the file's kept columns in file order, headed by the
-// file's own heading; system fields the file doesn't have follow, hidden (tick one to add it),
-// except Product Name / Quantity, which stay visible so the rows can still be completed.
-export function importCatalog(mapping, { canViewCost = true } = {}) {
+// file's own heading; system fields the file doesn't have follow, hidden (tick one to add it).
+// Product Name / Stock Quantity start visible so the rows can be completed, unless the user's own
+// layout hides them (`userHidden`).
+export function importCatalog(mapping, { canViewCost = true, userHidden = [] } = {}) {
   const labels = {};
   const order = [];
   const extraHeaders = [];
   mapping.forEach((m) => {
     const key = columnKey(m);
     if (!key) return;
-    labels[key] = m.header;
+    labels[key] = key === 'quantity' && OLD_QUANTITY_HEADING.test(m.header) ? FIELD_BY_KEY.quantity.label : m.header;
     order.push(key);
     if (m.mode === 'extra') extraHeaders.push(m.header);
   });
   const catalog = buildCatalog({ extraHeaders, labels, order, canViewCost });
-  const inFile = new Set(order);
+  const start = new Set([...order, ...['name', 'quantity'].filter((k) => !userHidden.includes(k))]);
   return {
     catalog,
     layout: {
       order: catalog.map((c) => c.key),
-      hidden: catalog.filter((c) => !inFile.has(c.key) && !c.locked).map((c) => c.key),
-      shown: catalog.filter((c) => inFile.has(c.key)).map((c) => c.key),
+      hidden: catalog.filter((c) => !start.has(c.key)).map((c) => c.key),
+      shown: catalog.filter((c) => start.has(c.key)).map((c) => c.key),
     },
   };
 }
