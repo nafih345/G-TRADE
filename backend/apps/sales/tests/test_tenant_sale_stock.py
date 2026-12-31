@@ -5,6 +5,7 @@ Stock never moved. The pickers offered browser-cached products the server didn't
 copy left by another account on the same browser); a line carrying such an id was saved as a
 stock-less description. Now it is re-linked by its code, or the save is refused.
 """
+from django.core.cache import cache
 from django.test import override_settings
 from rest_framework.test import APIClient, APITestCase
 
@@ -22,6 +23,7 @@ URL = '/api/sales/invoices/'
 @override_settings(HOT_CACHE_SECONDS=30)  # as hosted: tenant-keyed per-process cache on
 class TenantSaleStockTests(APITestCase):
     def setUp(self):
+        cache.clear()  # the login rate limit also counts sign-ins made by other tests
         # The platform tenant (#1) has its own branch and a product with the SAME code — like a
         # browser that was used by the platform account before this client signed in.
         with tenancy.use_tenant(tenancy.DEFAULT_TENANT_ID):
