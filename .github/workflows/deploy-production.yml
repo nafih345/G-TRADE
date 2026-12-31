@@ -235,6 +235,8 @@ jobs:
             UpdateHostKeys no
             BatchMode yes
             ConnectTimeout 20
+            # Opening the connection is tried 5 times. No command has been sent by then, so none runs twice.
+            ConnectionAttempts 5
             ServerAliveInterval 30
             ServerAliveCountMax 10
           EOF
