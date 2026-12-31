@@ -155,6 +155,22 @@ def mark_verified(lay, app_dir: Path) -> None:
         (lay.config_dir / 'verified-build').write_text(bid, encoding='ascii')
 
 
+def previous_code(lay, version: str, given: Path | None = None) -> Path | None:
+    """The folder with the code of ``version`` (what the database belongs to), or None if no copy is left.
+
+    After a rolled-back update Program Files holds only the NEW version; the running code is the
+    installer's copy in the data folder's rollback folder (recorded in current.json)."""
+    from .django_bridge import active_app_dir, active_version
+    found = [Path(given)] if given else []
+    try:
+        if active_version(lay) == version:
+            found.append(active_app_dir(lay))
+    except (OSError, ValueError, KeyError):
+        pass
+    found += [lay.app_dir(version), lay.data_root / 'rollback' / f'app-{version}']
+    return next((d for d in found if (d / 'backend' / 'manage.py').exists()), None)
+
+
 def restore_previous(lay, cfg, app_dir: Path, version: str, controller: 'Controller', health_timeout=180,
                      accounts: dict | None = None) -> dict:
     """Nothing in the database changed: bring the previous version back - its code AND the service
@@ -204,11 +220,9 @@ def apply_update(lay, *, new_version: str, previous_app_dir: Path | None, contro
     new_dir = lay.app_dir(new_version)
     if not (new_dir / 'backend' / 'manage.py').exists():
         raise UpdateError(f'version {new_version} is not installed in {new_dir}')
-    prev_dir = Path(previous_app_dir) if previous_app_dir else lay.app_dir(old_version)
-    if not (prev_dir / 'backend' / 'manage.py').exists():
-        # No copy of the running version: a failure can then only be recovered with the pre-update
-        # backup and the NEW code. Recorded in the report so support sees it.
-        prev_dir = new_dir
+    # No copy of the running version at all: a failure can then only be recovered with the pre-update
+    # backup and the NEW code. Recorded in the report so support sees it.
+    prev_dir = previous_code(lay, old_version, previous_app_dir) or new_dir
     log = StepLog(lay.logs_dir / 'update' / f'update-{time.strftime("%Y%m%d-%H%M%S")}.jsonl')
     state_file = lay.run_dir / 'update-state.json'
     # The identities the services ran under before this update: every way back restores them.

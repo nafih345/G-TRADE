@@ -38,47 +38,11 @@ def _restart(lay):
     svc.start_all(lay)
 
 
-def _tls_interceptor(lay, cfg):
-    """Name of whoever answers HTTPS here with a certificate that is not this server's (an antivirus
-    "web shield" scanning localhost), or None."""
-    import socket
-    import ssl
-
-    from cryptography import x509
-    ctx = ssl.create_default_context()
-    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # only reads the certificate; sends nothing
-    with socket.create_connection(('localhost', cfg.https_port), timeout=5) as sock:
-        with ctx.wrap_socket(sock, server_hostname='localhost') as tls:
-            seen = tls.getpeercert(binary_form=True)
-    if seen == ssl.PEM_cert_to_DER_cert((lay.tls_dir / 'server.crt').read_text()):
-        return None
-    issuer = x509.load_der_x509_certificate(seen).issuer
-    names = issuer.get_attributes_for_oid(x509.NameOID.ORGANIZATION_NAME) or list(issuer)
-    return str(names[0].value) if names else 'another program'
-
-
-def _check(lay, cfg):
-    """health.check_local, except that a certificate replaced on the way by an antivirus does not count
-    as an unhealthy server: the application is then asked on its own loopback port instead."""
-    from . import health
-    rep = health.check_local(lay, cfg)
-    if rep.get('ok') or 'CERTIFICATE_VERIFY_FAILED' not in str(rep.get('error')):
-        return rep
-    try:
-        who = _tls_interceptor(lay, cfg)
-        if who:
-            code, full = health.get_json(f'http://127.0.0.1:{cfg.app_port}/api/health/',
-                                         headers={'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '127.0.0.1'})
-            rep.update(ok=code == 200 and full.get('status') == 'ok', health=full, intercepted_by=who)
-    except (OSError, ValueError) as exc:
-        rep['app_error'] = str(exc)
-    return rep
-
-
 def _wait_healthy(lay, cfg, seconds=120):
+    from . import health
     deadline = time.monotonic() + seconds
     while True:
-        rep = _check(lay, cfg)
+        rep = health.check_local(lay, cfg)
         if rep.get('ok') or time.monotonic() > deadline:
             return rep
         time.sleep(3)

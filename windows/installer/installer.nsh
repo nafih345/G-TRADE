@@ -168,7 +168,7 @@ Var GtC8
       FileOpen $0 "$GtDataRoot\config\install.version" r
       FileRead $0 $1
       FileClose $0
-      IfFileExists "$INSTDIR\resources\server\app\$1\backend\manage.py" 0 gtNoPrev
+      IfFileExists "$INSTDIR\resources\server\app\$1\backend\manage.py" 0 gtUseSnapshot
         ; Refresh the rollback copy ONLY from a build gtrade-ctl proved healthy (config\verified-build
         ; == app\<v>\BUILD_ID). After a failed update Program Files holds the new, never-migrated code;
         ; copying it over the snapshot would destroy the only code that matches the database.
@@ -192,6 +192,12 @@ Var GtC8
         CreateDirectory "$GtDataRoot\rollback"
         RMDir /r "$GtDataRoot\rollback\app-$1"
         CopyFiles /SILENT "$INSTDIR\resources\server\app\$1" "$GtDataRoot\rollback\app-$1"
+        StrCpy $GtPrevApp "$GtDataRoot\rollback\app-$1"
+        Goto gtNoPrev
+      gtUseSnapshot:
+        ; An earlier update was rolled back: Program Files holds only the version that failed, and the
+        ; installed version RUNS from this copy (2026-12-24). It is the way back; never touch it.
+        IfFileExists "$GtDataRoot\rollback\app-$1\backend\manage.py" 0 gtNoPrev
         StrCpy $GtPrevApp "$GtDataRoot\rollback\app-$1"
     gtNoPrev:
   ${EndIf}

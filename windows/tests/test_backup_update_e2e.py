@@ -9,17 +9,21 @@ import datetime as dt
 import json
 import os
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from tests.stack import STAGE, STAGE_VERSION, Stack
 
-from gtrade_ctl import backup, install_config, nginx, update
+from gtrade_ctl import backup, health, install_config, nginx, update
 from gtrade_ctl.paths import layout
 
 EVIDENCE = Path(__file__).resolve().parents[1] / 'out' / 'evidence'
@@ -30,6 +34,44 @@ class Migration(migrations.Migration):
     dependencies = [('licensing', '{dep}')]
     operations = [migrations.RunSQL({sql!r}, reverse_sql=migrations.RunSQL.noop)]
 """
+
+
+class CertificateReplacingProxy:
+    """What an antivirus web shield does to localhost: ends TLS with its OWN certificate and passes the
+    traffic on to the real server."""
+
+    def __init__(self, folder: Path, upstream_port: int):
+        import socketserver
+
+        from gtrade_ctl import certs
+        certs.ensure(folder, 'some-shield', ['localhost', '127.0.0.1'])
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(folder / 'server.crt', folder / 'server.key')
+        up_ctx = ssl.create_default_context()
+        up_ctx.check_hostname, up_ctx.verify_mode = False, ssl.CERT_NONE
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                try:
+                    with ctx.wrap_socket(self.request, server_side=True) as client, \
+                            up_ctx.wrap_socket(socket.create_connection(('127.0.0.1', upstream_port), timeout=20)) as up:
+                        client.settimeout(20)
+                        up.sendall(client.recv(65536))
+                        while chunk := up.recv(65536):
+                            client.sendall(chunk)
+                except OSError:  # the client refuses our certificate: exactly the case under test
+                    pass
+        self.server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class StackController(update.Controller):
@@ -343,6 +385,31 @@ class BackupUpdateE2E(unittest.TestCase):
         rep = self._failed_update('1.0.3')
         self.assertFalse(self.table_exists('gtrade_probe_103'))
         self.evidence['failed_health'] = {'error': rep['error'][:200], 'rolled_back': rep['rolled_back']}
+
+    def test_05b_antivirus_replacing_the_certificate_does_not_undo_a_healthy_update(self):
+        """2026-12-24: Avast re-signed https://localhost during the health step; 1.0.6 was healthy and was
+        rolled back. Same-version update (every step runs) with a real foreign certificate in the way."""
+        real = health.check_local
+        with CertificateReplacingProxy(self.tmp / 'shield', 18463) as shield:
+            def through_shield(lay, cfg, **kw):
+                return real(lay, replace(cfg, https_port=shield.port), **kw)
+            seen = through_shield(self.lay, install_config.read(self.lay.install_json))
+            self.assertTrue(seen['ok'], seen)
+            self.assertIn('CERTIFICATE_VERIFY_FAILED', seen['error'])
+            self.assertTrue(seen['intercepted_by'])
+            with mock.patch.object(health, 'check_local', side_effect=through_shield):
+                rep = update.apply_update(self.lay, new_version='1.0.1', previous_app_dir=None, controller=self.ctrl,
+                                          health_timeout=120)
+                self.assertTrue(rep['ok'], rep)
+                # The shield still answers, the application does not: that is never called healthy.
+                self.ctrl.stop()
+                try:
+                    down = health.check_local(self.lay, install_config.read(self.lay.install_json))
+                finally:
+                    self.ctrl.start()
+            self.assertFalse(down['ok'], down)
+        self.assertTrue(self.stack.wait_health().get('ok'))
+        self.evidence['antivirus_certificate'] = {'update_ok': rep['ok'], 'down_is_unhealthy': not down['ok']}
 
     def test_06_downgrade_and_irreversible_refused_before_any_change(self):
         n_backups = len(backup.list_backups(self.lay))

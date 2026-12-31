@@ -13,6 +13,9 @@ from gtrade_ctl import cli, firewall, health, install_config, installer_cmds, se
 from gtrade_ctl.paths import Layout
 
 
+REAL_CHECK_LOCAL = health.check_local
+
+
 class ShareLanTests(unittest.TestCase):
     def setUp(self):
         cli._load_extensions()
@@ -91,12 +94,15 @@ class ShareLanTests(unittest.TestCase):
 
     def test_antivirus_replacing_the_certificate_is_named_not_rolled_back(self):
         self.install()
-        bad = {'ok': False, 'error': 'URLError: CERTIFICATE_VERIFY_FAILED'}
         for app_ok, expected in ((True, 0), (False, None)):
-            with mock.patch.object(health, 'check_local', side_effect=lambda *a, **k: dict(bad)), \
-                    mock.patch('gtrade_ctl.lan_cmds._tls_interceptor', return_value='Some Shield'), \
+            def get_json(url, *a, **k):
+                if url.startswith('https:'):
+                    raise OSError('CERTIFICATE_VERIFY_FAILED')
+                return 200, {'status': 'ok' if app_ok else 'error', 'edition': 'local', 'debug': False}
+            with mock.patch.object(health, 'check_local', side_effect=REAL_CHECK_LOCAL), \
+                    mock.patch.object(health, 'tls_interceptor', return_value='Some Shield'), \
                     mock.patch('gtrade_ctl.lan_cmds.time.monotonic', side_effect=range(0, 10**6, 1000)), \
-                    mock.patch.object(health, 'get_json', return_value=(200, {'status': 'ok' if app_ok else 'error'})):
+                    mock.patch.object(health, 'get_json', side_effect=get_json):
                 code, rep = self.run_ctl('share-lan')
             if app_ok:
                 self.assertEqual(code, expected, rep)

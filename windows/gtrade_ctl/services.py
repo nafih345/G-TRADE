@@ -556,11 +556,14 @@ def stop_service(sid: str, timeout: float = 180) -> None:
     """Graceful stop through SCM (PostgreSQL: fast shutdown with checkpoint). Never kills a process:
     if it does not stop in time this raises and the caller changes nothing."""
     state = query(sid)
-    if state in ('STOPPED', 'NOT_INSTALLED'):
-        return
-    run(plan_sc('stop', sid), check=False)
-    state = wait_state(sid, 'STOPPED', timeout)
-    if state != 'STOPPED':
+    tries = max(1, round(timeout / 10))
+    for _ in range(tries):
+        if state in ('STOPPED', 'NOT_INSTALLED'):
+            return
+        if state != 'STOP_PENDING':  # SCM refuses a stop while a dependent service runs or a start is pending
+            run(plan_sc('stop', sid), check=False)
+        state = wait_state(sid, 'STOPPED', timeout / tries)
+    if state not in ('STOPPED', 'NOT_INSTALLED'):
         raise ServiceError(f'{sid} did not stop within {timeout:.0f}s (state {state}). Nothing was changed.')
 
 
@@ -617,14 +620,16 @@ def verify_all(layout, cfg, accounts: dict | None = None) -> dict:
 
 
 def stop_all(layout, dry_run=False, include_db=True):
+    """Stop Web -> App (-> DB) one at a time, each PROVEN stopped before the next; raises otherwise.
+
+    GTrade-Web depends on GTrade-App: SCM refuses to stop App while Web is still stopping. All stops used
+    to be sent at once with the refusal ignored, so on 2026-12-24 a rollback left the new version's process
+    running on the restored old database."""
     targets = ALL if include_db else (WEB, APP)
     cmds = [plan_sc('stop', s) for s in targets if query(s) not in ('STOPPED', 'NOT_INSTALLED')]
     if not dry_run:
-        for c in cmds:
-            run(c, check=False)
-        for s in targets:  # SCM's stop returns at once; wait so the next step sees them stopped
-            if query(s) not in ('STOPPED', 'NOT_INSTALLED'):
-                wait_state(s, 'STOPPED', 180)
+        for s in targets:
+            stop_service(s)
     return cmds
 
 
@@ -639,7 +644,10 @@ def uninstall_all(layout, dry_run=False):
         cmds.append(plan_unregister_db(layout))
     if not dry_run:
         require_elevation('Removing services')
-        stop_all(layout)
+        try:
+            stop_all(layout)
+        except ServiceError:
+            pass  # removal goes on: SCM deletes a service that is still stopping once its process ends
         for c in cmds:
             run(c, check=False)
     return cmds

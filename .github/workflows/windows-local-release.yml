@@ -19,7 +19,7 @@ on:
     inputs:
       baseline_ref:
         description: 'Commit of the previous release to rehearse the upgrade from'
-        default: 'b55974f81d67b7f4e4ae1d4aca4338f70d07869e'
+        default: 'e2acf82693b597202d7b3aae81261ab9adc9ffe0'
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ permissions:
 # full run whose backend/frontend suites (unchanged source) are still going.
 
 env:
-  BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'b55974f81d67b7f4e4ae1d4aca4338f70d07869e' }}
+  BASELINE_REF: ${{ github.event.inputs.baseline_ref || 'e2acf82693b597202d7b3aae81261ab9adc9ffe0' }}
   PG_VERSION: '17.10'
   PYTHONUTF8: '1'
   PYTHONIOENCODING: 'utf-8'
@@ -379,8 +379,9 @@ jobs:
           "new:      $($new.Name) $((Get-FileHash $new.FullName).Hash)"
           $steps = @(
             @('preflight'), @('install', '--exe', $base.FullName), @('seed'), @('snapshot', '--out', 'out/ci_rehearsal/before.json'),
+            @('rolled-back-state'),  # the live PC: runs 1.0.5 from ProgramData rollback, Program Files holds a failed version
             @('upgrade', '--exe', $new.FullName), @('verify', '--before', 'out/ci_rehearsal/before.json', '--out', 'out/ci_rehearsal/after.json'),
-            @('backup-restore'), @('restart'),
+            @('backup-restore'), @('failed-update'), @('restart'),
             @('upgrade', '--exe', $new.FullName), @('verify', '--before', 'out/ci_rehearsal/before.json', '--out', 'out/ci_rehearsal/after_repeat.json'),
             @('uninstall')
           )

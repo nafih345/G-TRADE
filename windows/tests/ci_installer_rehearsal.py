@@ -8,9 +8,11 @@ start if either already exists (``preflight``).
     python -m tests.ci_installer_rehearsal install  --exe <baseline Setup.exe>    (silent /S standalone)
     python -m tests.ci_installer_rehearsal seed                                    (data on the baseline)
     python -m tests.ci_installer_rehearsal snapshot --out before.json
+    python -m tests.ci_installer_rehearsal rolled-back-state                       (optional: see the phase)
     python -m tests.ci_installer_rehearsal upgrade  --exe <new Setup.exe>          (silent /S over it)
     python -m tests.ci_installer_rehearsal verify   --before before.json --out after.json
     python -m tests.ci_installer_rehearsal backup-restore
+    python -m tests.ci_installer_rehearsal failed-update                           (automatic rollback, real services)
     python -m tests.ci_installer_rehearsal restart
     python -m tests.ci_installer_rehearsal uninstall --exe-dir "C:\\Program Files\\G-TRADE"
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import ssl
 import subprocess
 import sys
@@ -304,6 +307,90 @@ def p_snapshot(a):
     return snap
 
 
+def app_process():
+    """PID and command line of the application server started by GTrade-App."""
+    out = ps("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*gtrade_server*' } | "
+             "Select-Object ProcessId,CommandLine | ConvertTo-Json -Depth 2")
+    data = json.loads(out) if out else []
+    return [data] if isinstance(data, dict) else data
+
+
+def stop_web_app():
+    ps("Stop-Service GTrade-Web -Force; Stop-Service GTrade-App -Force; "
+       "(Get-Service GTrade-App).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(180))")
+
+
+def p_rolled_back_state(a):
+    """Put this machine in the state the owner's PC has been in since 2026-12-24: an earlier update was
+    rolled back, so Program Files holds only the version that failed and the installed version runs from
+    the copy in the data folder."""
+    cur = json.loads((SERVER / 'app' / 'current.json').read_text())
+    version, failed = cur['version'], cur['version'] + '9'
+    src, copy_ = SERVER / 'app' / version, DATA / 'rollback' / f'app-{version}'
+    stop_web_app()
+    if not copy_.exists():
+        shutil.copytree(src, copy_)
+    code = ('import sys; from pathlib import Path; from gtrade_ctl import install_config, update; '
+            'from gtrade_ctl.django_bridge import set_active; from gtrade_ctl.paths import layout; '
+            'lay = layout(Path(sys.argv[1]), Path(sys.argv[2])); cfg = install_config.read(lay.install_json); '
+            'd = Path(sys.argv[3]); update.Controller().switch_version(lay, cfg, d); set_active(lay, cfg.version, d)')
+    proc = subprocess.run([str(SERVER / 'runtime' / 'python' / 'python.exe'), '-c', code, str(SERVER), str(DATA), str(copy_)],
+                          capture_output=True, text=True, timeout=600, env=dict(os.environ, GTRADE_APP_DIR=str(copy_)),
+                          cwd=str(copy_ / 'windows'))
+    check(proc.returncode == 0, f'switch to the copy failed: {proc.stdout[-1500:]} {proc.stderr[-1500:]}')
+    src.rename(SERVER / 'app' / failed)
+    (SERVER / 'app' / failed / 'VERSION').write_text(failed)
+    ps('Start-Service GTrade-App; Start-Service GTrade-Web')
+    rep = {'version': version, 'health': wait_health(), 'current': json.loads((SERVER / 'app' / 'current.json').read_text()),
+           'program_files': sorted(p.name for p in (SERVER / 'app').iterdir() if p.is_dir())}
+    check(version not in rep['program_files'], f'{version} is still in Program Files')
+    check(Path(rep['current'].get('app_dir', '')) == copy_, f'not running from the copy: {rep["current"]}')
+    check(rep['health'].get('server_version') == version, f'health: {rep["health"]}')
+    login()
+    save('03_rolled_back_state.json', rep)
+    state({'rolled_back_from': str(copy_)})
+    return rep
+
+
+def p_failed_update(a):
+    """An update that breaks after the database was changed must bring the running version back by itself:
+    data restored, and the broken version's process really gone (real services)."""
+    cur = json.loads((SERVER / 'app' / 'current.json').read_text())
+    version = cur['version']
+    good, broken_version = Path(cur.get('app_dir') or SERVER / 'app' / version), '99.0.0'
+    broken = SERVER / 'app' / broken_version
+    before, procs = snapshot(), app_process()
+    shutil.copytree(good, broken)
+    (broken / 'VERSION').write_text(broken_version)
+    rel = json.loads((broken / 'release.json').read_text(encoding='utf-8')) if (broken / 'release.json').exists() else {}
+    (broken / 'release.json').write_text(json.dumps({'release_date': TODAY, 'min_upgrade_from': '1.0.0', 'requires_pg_major': 17,
+                                                     **rel, 'version': broken_version}), encoding='utf-8')
+    # The server answers, but never healthy: the process keeps running, as on 2026-12-24.
+    urls = broken / 'backend' / 'config' / 'urls.py'
+    urls.write_text(urls.read_text(encoding='utf-8') + "\n\nfrom django.http import JsonResponse as _J\n"
+                    "urlpatterns.insert(0, path('api/health/', lambda r: _J({'status': 'broken'}, status=503)))\n", encoding='utf-8')
+    t0 = time.time()
+    rc, out, err = ctl('update', 'apply', '--version', broken_version, '--previous-app-dir', '')
+    rep = {'rc': rc, 'seconds': round(time.time() - t0), 'out': out, 'err': err}
+    save('06b_failed_update.json', rep)
+    check(rc == 70, f'expected exit 70 (failed, previous version proven running), got {rc}: {str(out)[:3000]} {err}')
+    rep['health'] = wait_health()
+    check(rep['health'].get('server_version') == version, f'after the rollback: {rep["health"]}')
+    rep['processes_before'], rep['processes_after'] = procs, app_process()
+    old = {p['ProcessId'] for p in procs}
+    check(rep['processes_after'] and not old & {p['ProcessId'] for p in rep['processes_after']}, 'the application was not restarted')
+    check(not [p for p in rep['processes_after'] if broken_version in (p.get('CommandLine') or '')], 'the broken version still runs')
+    rep['services'] = [s for s in services_state() if s['Name'].startswith('GTrade')]
+    check(all(s['State'] == 'Running' for s in rep['services']), f'services: {rep["services"]}')
+    check(not [s for s in rep['services'] if broken_version in (s.get('PathName') or '')], 'a service points at the broken version')
+    after = snapshot()
+    diff = {k: (before[k], after[k]) for k in ('build_id', 'counts', 'records', 'trial_balance_totals') if before[k] != after[k]}
+    check(not diff, f'data differs after the rollback: {diff}')
+    shutil.rmtree(broken)
+    save('06b_failed_update.json', rep)
+    return rep
+
+
 def p_upgrade(a):
     before_services = services_state()
     rep = run_setup(a.exe, ['/S'])
@@ -312,6 +399,9 @@ def p_upgrade(a):
     rep['update_steps'] = [{k: x.get(k) for k in ('step', 'status', 'count', 'error') if k in x} for x in lines]
     check(lines and lines[-1].get('step') == 'update' and lines[-1].get('status') == 'complete',
           f'update log does not end complete: {lines[-3:] if lines else None}')
+    copy_ = state().get('rolled_back_from')
+    if copy_ and not state().get('new_build_id'):
+        check((Path(copy_) / 'backend' / 'manage.py').exists(), 'the copy the old version ran from must be kept')
     rep['health'] = wait_health()
     rep['build_id'] = build_id()
     check(rep['build_id'] != state().get('baseline_build_id'), 'BUILD_ID unchanged: the new application was not switched in')
@@ -438,7 +528,8 @@ def p_uninstall(a):
 
 
 PHASES = {'preflight': p_preflight, 'install': p_install, 'seed': p_seed, 'snapshot': p_snapshot, 'upgrade': p_upgrade,
-          'verify': p_verify, 'backup-restore': p_backup_restore, 'restart': p_restart, 'uninstall': p_uninstall}
+          'verify': p_verify, 'backup-restore': p_backup_restore, 'restart': p_restart, 'uninstall': p_uninstall,
+          'rolled-back-state': p_rolled_back_state, 'failed-update': p_failed_update}
 
 
 def main(argv=None):

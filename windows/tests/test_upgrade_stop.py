@@ -24,6 +24,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.test_installer_nsh import NSH, _makensis
 
@@ -160,7 +161,7 @@ class RollbackSnapshotRules(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def _case(self, *, installed_build, verified, snapshot_marker):
+    def _case(self, *, installed_build, verified, snapshot_marker, program_files_version='1.0.0'):
         pd = Path(tempfile.mkdtemp(prefix='pd-', dir=self.tmp))
         root = pd / 'G-TRADE'
         for rel, text in {'config/install.mode': 'standalone', 'config/install.version': '1.0.0',
@@ -169,7 +170,7 @@ class RollbackSnapshotRules(unittest.TestCase):
             (root / rel).write_text(text)
         if verified is not None:
             (root / 'config' / 'verified-build').write_text(verified)
-        app = self.inst / 'resources' / 'server' / 'app' / '1.0.0'
+        app = self.inst / 'resources' / 'server' / 'app' / program_files_version
         shutil.rmtree(self.inst, ignore_errors=True)
         (app / 'backend').mkdir(parents=True)
         (app / 'backend' / 'manage.py').write_text('# new code')
@@ -202,6 +203,95 @@ class RollbackSnapshotRules(unittest.TestCase):
         prev, content = self._case(installed_build=None, verified=None, snapshot_marker=None)
         self.assertEqual(content, '# new code')
         self.assertTrue(prev.endswith('app-1.0.0'))
+
+
+    def test_rolled_back_pc_uses_the_copy_it_runs_from(self):
+        # The owner's PC since 2026-12-24: Program Files holds the failed version only.
+        prev, content = self._case(installed_build='1.0.1-NEW', verified='1.0.0-OLD', snapshot_marker='# running code',
+                                   program_files_version='1.0.1')
+        self.assertTrue(prev.endswith('rollback\\app-1.0.0'), prev)
+        self.assertEqual(content, '# running code')
+
+
+class StopOrder(unittest.TestCase):
+    """2026-12-24: every stop was sent at once; SCM refused GTrade-App (GTrade-Web still stopping) and the
+    refusal was ignored, so the new version's process stayed on the restored old database."""
+
+    def scm(self, *, web_never_stops=False):
+        state = {services.WEB: 'RUNNING', services.APP: 'RUNNING', services.DB: 'RUNNING'}
+        polls, log = {}, []
+
+        def run(cmd, check=True, timeout=120):
+            _, verb, sid = cmd
+            refused = sid == services.APP and state[services.WEB] != 'STOPPED'
+            log.append((verb, sid, 'refused' if refused else 'ok'))
+            if not refused:
+                state[sid] = 'STOP_PENDING'
+            return subprocess.CompletedProcess(cmd, 1051 if refused else 0, '', '')
+
+        def query(sid):
+            if state[sid] == 'STOP_PENDING' and not (web_never_stops and sid == services.WEB):
+                polls[sid] = polls.get(sid, 0) + 1
+                if polls[sid] > 2:
+                    state[sid] = 'STOPPED'
+            return state[sid]
+        for m in (mock.patch.object(services, 'run', side_effect=run), mock.patch.object(services, 'query', side_effect=query),
+                  mock.patch.object(services.time, 'sleep')):
+            m.start()
+            self.addCleanup(m.stop)
+        return state, log
+
+    def test_app_is_stopped_only_after_web_is_stopped(self):
+        state, log = self.scm()
+        services.stop_all(None, include_db=False)
+        self.assertEqual(log, [('stop', services.WEB, 'ok'), ('stop', services.APP, 'ok')])
+        self.assertEqual([state[s] for s in (services.WEB, services.APP, services.DB)], ['STOPPED', 'STOPPED', 'RUNNING'])
+
+    def test_a_refused_stop_is_sent_again(self):
+        state, log = self.scm()
+        state[services.WEB] = 'STOP_PENDING'
+        with mock.patch.object(services, 'wait_state', side_effect=lambda sid, want, t: [services.query(services.WEB),
+                                                                                        services.query(sid)][1]):
+            services.stop_service(services.APP)
+        self.assertIn(('stop', services.APP, 'refused'), log)
+        self.assertEqual(state[services.APP], 'STOPPED')
+
+    def test_service_that_does_not_stop_is_an_error_not_ignored(self):
+        state, log = self.scm(web_never_stops=True)
+        with mock.patch.object(services, 'wait_state', side_effect=lambda sid, want, t: services.query(sid)):
+            with self.assertRaisesRegex(services.ServiceError, 'GTrade-Web did not stop'):
+                services.stop_all(None, include_db=False)
+        self.assertEqual(state[services.APP], 'RUNNING')
+
+
+class PreviousCode(unittest.TestCase):
+    """update apply must find the code the database belongs to, wherever the last update left it."""
+
+    def setUp(self):
+        from gtrade_ctl.paths import layout
+        self.tmp = Path(tempfile.mkdtemp(prefix='gtrade-prev-'))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.lay = layout(self.tmp / 'install', self.tmp / 'data')
+
+    def code(self, folder):
+        (folder / 'backend').mkdir(parents=True)
+        (folder / 'backend' / 'manage.py').write_text('')
+        return folder
+
+    def test_after_a_rollback_the_running_copy_is_found(self):
+        from gtrade_ctl.django_bridge import set_active
+        self.code(self.lay.app_dir('1.0.6'))
+        copy = self.code(self.lay.data_root / 'rollback' / 'app-1.0.5')
+        self.assertEqual(update.previous_code(self.lay, '1.0.5'), copy)          # even without current.json
+        set_active(self.lay, '1.0.5', copy)
+        self.assertEqual(update.previous_code(self.lay, '1.0.5', Path('')), copy)
+
+    def test_the_installers_copy_wins_and_a_missing_one_is_skipped(self):
+        normal = self.code(self.lay.app_dir('1.0.5'))
+        given = self.code(self.tmp / 'given')
+        self.assertEqual(update.previous_code(self.lay, '1.0.5', given), given)
+        self.assertEqual(update.previous_code(self.lay, '1.0.5', self.tmp / 'gone'), normal)
+        self.assertIsNone(update.previous_code(self.lay, '1.0.4'))
 
 
 class ServicePlans(unittest.TestCase):
