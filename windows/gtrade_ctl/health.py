@@ -58,12 +58,15 @@ def tls_interceptor(layout, cfg, timeout=5) -> str | None:
     """Name of whoever answers HTTPS here with a certificate that is not this server's (an antivirus
     "web shield" scanning localhost), or None."""
     from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+    # server.crt is a chain (server + CA): ssl.PEM_cert_to_DER_cert only handles a single certificate.
+    own = x509.load_pem_x509_certificate((layout.tls_dir / 'server.crt').read_bytes()).public_bytes(Encoding.DER)
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # only reads the certificate; sends nothing
     with socket.create_connection(('localhost', cfg.https_port), timeout=timeout) as sock:
         with ctx.wrap_socket(sock, server_hostname='localhost') as tls:
             seen = tls.getpeercert(binary_form=True)
-    if seen == ssl.PEM_cert_to_DER_cert((layout.tls_dir / 'server.crt').read_text()):
+    if seen == own:
         return None
     issuer = x509.load_der_x509_certificate(seen).issuer
     names = issuer.get_attributes_for_oid(x509.NameOID.ORGANIZATION_NAME) or list(issuer)

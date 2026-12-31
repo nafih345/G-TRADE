@@ -5,6 +5,7 @@ every scenario (damaged before 0008 ran, after it, partly missing lines, edited 
 import importlib
 from contextlib import contextmanager
 from decimal import Decimal as D, InvalidOperation
+from unittest import SkipTest
 
 from django.apps import apps as global_apps
 from django.contrib.auth import get_user_model
@@ -76,6 +77,9 @@ def split_row(batch, product, **values):
 def lose(model, **which):
     """Remove records behind the foreign keys' back, as a damaged or hand-edited database would."""
     with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting('is_superuser')")
+        if cursor.fetchone()[0] != 'on':  # a Windows Local test run; the main CI runs this as superuser
+            raise SkipTest('only a database superuser can remove records behind the foreign keys')
         cursor.execute('SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED')  # settle earlier inserts
         cursor.execute('SET session_replication_role = replica')
         try:

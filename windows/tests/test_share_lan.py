@@ -4,16 +4,57 @@ a temp folder. Services, firewall and health are replaced by recorders (no eleva
 import io
 import json
 import shutil
+import socket
+import ssl
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from gtrade_ctl import cli, firewall, health, install_config, installer_cmds, services
+from gtrade_ctl import certs, cli, firewall, health, install_config, installer_cmds, services
 from gtrade_ctl.paths import Layout
 
 
 REAL_CHECK_LOCAL = health.check_local
+
+
+class InterceptorDetection(unittest.TestCase):
+    """Real TLS on loopback. server.crt holds server + CA certificate; several fresh ones, because reading
+    the chain as one certificate failed or not depending on its length (CI build 8/9, 2026-12-31)."""
+
+    def answer_with(self, tls_dir):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(tls_dir / 'server.crt', tls_dir / 'server.key')
+        sock = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(sock.close)
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = sock.accept()
+                except OSError:
+                    return
+                try:
+                    ctx.wrap_socket(conn, server_side=True).close()
+                except OSError:
+                    conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        return SimpleNamespace(https_port=sock.getsockname()[1])
+
+    def test_own_certificate_is_not_an_interceptor_and_a_foreign_one_is(self):
+        tmp = Path(tempfile.mkdtemp(prefix='gtrade-shield-'))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        with mock.patch.dict('os.environ', {'GTRADE_SKIP_ACL': '1'}):
+            for i, extra in enumerate(('a', 'pc-22', 'MAINPC-333', 'counter-4444.shop', 'x' * 40)):
+                own, foreign = tmp / f'own{i}', tmp / f'foreign{i}'
+                certs.ensure(own, f'install-{i}', ['localhost', extra])
+                certs.ensure(foreign, 'some-shield', ['localhost'])
+                self.assertEqual((own / 'server.crt').read_text().count('BEGIN CERTIFICATE'), 2)
+                lay = SimpleNamespace(tls_dir=own)
+                self.assertIsNone(health.tls_interceptor(lay, self.answer_with(own)))
+                self.assertTrue(health.tls_interceptor(lay, self.answer_with(foreign)))
 
 
 class ShareLanTests(unittest.TestCase):
