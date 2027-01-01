@@ -90,9 +90,9 @@ def verify(data):
     if new.count() == 2:
         check('new entry', state(new[0]), {'units': 5, 'value': '700.00', 'ledger': 5, 'costs': ['100.00', '200.00'],
                                            'journal': ['700.00'], 'on hand': 5})
-        # An imported sheet: one row of 4 units, one with a blank Stock Quantity (kept, no stock moved).
+        # An imported sheet: 4 units, a blank Stock Quantity (kept, no stock moved), and 9 units of a barcode without a name.
         check('imported entry', {**state(new[1]), 'items': new[1].product_count}, {
-            'units': 4, 'value': '0.00', 'ledger': 4, 'costs': ['0.00'], 'journal': [], 'on hand': 4, 'items': 2})
+            'units': 13, 'value': '0.00', 'ledger': 13, 'costs': ['0.00'], 'journal': [], 'on hand': 13, 'items': 3})
     for f in failed:
         print(f'::error title=Opening Stock data after the browser test::{f}')
     sys.exit(bool(failed))

@@ -100,12 +100,12 @@ const open = async (hash) => { // a fresh load each time, so nothing is left ove
   await send('Page.navigate', { url: `${APP}/#/inventory/opening-stock${hash}` });
 };
 const editorShows = (number, chip) => waitFor(`${number} shown as ${chip}`, `$t('os-number')?.textContent === '${number}' && $chip() === '${chip}'`);
-const showCost = async () => { // Purchase Price is hidden until ticked under Customize Columns
-  if (await page(`return $heads().includes('Purchase Price');`)) return;
+const showCost = async () => { // for a layout that hides the cost under Customize Columns
+  if (await page(`return $heads().includes('Cost / Purchase Price');`)) return;
   await page(`$press($t('os-columns'));`);
   await waitFor('column list', `$t('field-layout-cost_price')`);
   await page(`document.querySelector('[data-testid="field-layout-cost_price"] input[type=checkbox]').click();`);
-  await waitFor('Purchase Price column', `$heads().includes('Purchase Price')`);
+  await waitFor('Cost / Purchase Price column', `$heads().includes('Cost / Purchase Price')`);
   await page(`document.querySelector('.MuiPopover-root .MuiBackdrop-root')?.click();`);
   await sleep(400);
 };
@@ -118,7 +118,7 @@ const check = (name, got, want = true) => {
   if (!ok) console.log(`::error title=Opening Stock in the browser::${name}: got ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`.replace(/\n/g, '%0A'));
 };
 const LIST = '/api/inventory/opening-stock/';
-const costs = `return Object.fromEntries(['Ray', 'Blue'].map((n) => [n, Number($cell($row(n), 'Purchase Price').value)]));`;
+const costs = `return Object.fromEntries(['Ray', 'Blue'].map((n) => [n, Number($cell($row(n), 'Cost / Purchase Price').value)]));`;
 
 let step = 'start';
 try {
@@ -194,7 +194,7 @@ try {
   await waitFor('empty entry', `$t('os-number')?.textContent.startsWith('New') && $cell(0, 'Product Name')`);
   await showCost();
   for (const [r, name, qty, cost, code] of [[0, 'Browser One', 3, 100, barcode], [1, 'Browser Two', 2, 200, 'BROWSER-2']]) {
-    await page(`for (const [l, v] of ${JSON.stringify([['Product Name', name], ['Stock Quantity', qty], ['Purchase Price', cost], ['Barcode 1', code]])}) $type($cell(${r}, l), String(v));`);
+    await page(`for (const [l, v] of ${JSON.stringify([['Product Name', name], ['Stock Quantity', qty], ['Cost / Purchase Price', cost], ['Barcode 1', code]])}) $type($cell(${r}, l), String(v));`);
   }
   await page(`$press($t('os-save-draft'));`);
   await waitFor('draft', `$t('os-number')?.textContent.startsWith('Draft') && location.hash.includes('entry=') && $cell(0, 'Product Name')?.value === 'Browser One'`);
@@ -252,7 +252,7 @@ try {
 
   step = 'import an old sheet with blank cells, Product Name hidden';
   const csv = path.join(profile, 'old-sheet.csv');
-  fs.writeFileSync(csv, 'Barcode 1,Purchase Quantity,Color,Product Name,Remarks\nIMP-1,4,,Import One,keep me\nIMP-2,,Red,Import Two,\nIMP-X,9,,,\n');
+  fs.writeFileSync(csv, 'Barcode 1,Purchase Quantity,Color,Product Name,Remarks\nIMP-1,4,,Import One,keep me\nIMP-2,,Red,Import Two,\nIMP-X,9,,,\n,7,,,no item\n');
   await page(`$press($t('os-import'));`);
   await waitFor('file chooser', `$t('os-import-file')`);
   await send('DOM.enable');
@@ -265,9 +265,10 @@ try {
   check('the old heading opens as Stock Quantity, other columns kept', await page(`return $heads().filter((h) => ['Barcode 1', 'Stock Quantity', 'Purchase Quantity', 'Color', 'Product Name', 'Remarks'].includes(h));`), ['Barcode 1', 'Stock Quantity', 'Color', 'Product Name', 'Remarks']);
   await page(`$press($t('os-validate'));`);
   await waitFor('row errors', `$t('os-issues')`);
-  check('an unknown barcode without a name is named by its row', /Row 3: Barcode 1: No product has Barcode 1 IMP-X/.test(await page(`return $t('os-issues').textContent;`)));
+  const issues = await page(`return $t('os-issues').textContent;`);
+  check('a row that says nothing about its item is named by its Excel row; a barcode without a name is not refused', [/Excel row 5\b/i.test(issues), /row 4\b|IMP-X/i.test(issues)], [true, false]);
   await shot('7-import');
-  await page(`$press([...document.querySelectorAll('[data-testid=os-summary] button')].find((b) => b.textContent.includes('Remove invalid')));`);
+  await page(`$press($t('os-remove-invalid'));`);
   await sleep(400);
   await page(`const make = URL.createObjectURL; URL.createObjectURL = (b) => { window.$file = b; return make.call(URL, b); };
     $press([...document.querySelectorAll('[data-testid=os-editor] button')].find((b) => b.textContent === 'Export Excel'));`);
@@ -275,14 +276,14 @@ try {
   check('the exported file says Stock Quantity and keeps the values', await page(`const f = new FormData(); f.append('file', $file, 'out.xlsx');
     const r = await fetch('${LIST}parse/', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('access_token') }, body: f });
     const s = (await r.json()).sheets[0]; return [s.headers.slice(0, 5), s.rows.map((x) => x.cells.slice(0, 5))];`),
-  [['Barcode 1', 'Stock Quantity', 'Color', 'Product Name', 'Remarks'], [['IMP-1', '4', '', 'Import One', 'keep me'], ['IMP-2', '', 'Red', 'Import Two', '']]]);
+  [['Barcode 1', 'Stock Quantity', 'Color', 'Product Name', 'Remarks'], [['IMP-1', '4', '', 'Import One', 'keep me'], ['IMP-2', '', 'Red', 'Import Two', ''], ['IMP-X', '9', '', '', '']]]);
   await page(`$press($t('os-save'));`);
   await waitFor('import posted', `/^OS-\\d+$/.test($t('os-number')?.textContent) && $chip() === 'Posted'`);
   check('the blank quantity was pointed out before saving', /1 item\(s\) have no Stock Quantity/.test(await page(`return $asked.at(-1);`)));
   const imported = await page(`const id = new URLSearchParams(location.hash.split('?')[1]).get('entry'); const e = (await $api('GET', '${LIST}' + id + '/')).data;
     return e.rows.map((r) => [r.barcode, r.quantity, r.on_hand]);`);
-  check('4 units for the filled row, no stock for the blank one', imported, [['IMP-1', '4', 4], ['IMP-2', '0', 0]]);
-  check('nothing was created for the unknown barcode', /No product has/.test(await page(`const r = await $api('POST', '${LIST}validate/', { rows: [{ barcode: 'IMP-X', quantity: 1 }] }); return r.data.results[0].errors.barcode;`)));
+  check('the filled rows add their units, the blank one none, barcodes as written', imported, [['IMP-1', '4', 4], ['IMP-2', '0', 0], ['IMP-X', '9', 9]]);
+  check('the barcode without a name is a product now, and is found by it', await page(`const r = await $api('POST', '${LIST}validate/', { rows: [{ barcode: 'IMP-X', quantity: 1 }] }); return /^IMP-X .*already has opening stock in OS-/.test(r.data.results[0].errors.name || '');`));
 
   step = 'end';
   check('no script errors and no server errors', problems, []);
