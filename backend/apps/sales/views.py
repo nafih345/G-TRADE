@@ -1769,6 +1769,8 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
             for raw, lens_fields in zip(raw_items, lens)
         ]
         self._price_items(invoice, items, raw_items, services, previous_service_tax or {})
+        for number, item in enumerate(items, 1):
+            item.line_no = number
         InvoiceItem.objects.bulk_create(items)
 
     @staticmethod

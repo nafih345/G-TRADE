@@ -457,6 +457,12 @@ class InvoiceItem(BaseUUIDModel):
     # or the offer price applied). An offer's sold units = its tagged lines on committed invoices.
     pricing_offer = models.ForeignKey('company.PricingOffer', on_delete=models.SET_NULL, null=True, blank=True,
                                       related_name='invoice_items')
+    # Position on the bill (1, 2, 3 ...). The time saved cannot give it: lines saved together share
+    # one timestamp on Windows. 0 only on a line written by a release from before the column.
+    line_no = models.PositiveIntegerField(default=0, db_default=0)
+
+    class Meta:
+        ordering = ['line_no', 'created_at', 'id']
 
     def __str__(self):
         return f"{self.description or (self.product.name if self.product else 'Item')} ({self.quantity}pcs)"
