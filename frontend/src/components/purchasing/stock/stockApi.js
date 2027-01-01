@@ -129,16 +129,23 @@ export const fetchOpeningEntry = (id) => axios.get(`${OPENING}${id}/`).then((r) 
 export const updateOpeningEntry = (id, body) => axios.put(`${OPENING}${id}/`, body).then((r) => r.data);
 export const saveOpeningDraft = (body) => axios.post(`${OPENING}draft/`, body).then((r) => r.data);
 export const discardOpeningDraft = (id) => axios.delete(`${OPENING}${id}/`);
-export const exportOpeningGrid = async ({ columns, rows, file_name }) => {
-  const res = await axios.post(`${OPENING}export/`, { columns, rows, file_name }, { responseType: 'blob' });
-  const url = URL.createObjectURL(res.data);
+const saveBlob = (blob, name) => {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${file_name || 'opening-stock'}.xlsx`;
+  a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+};
+export const exportOpeningGrid = async ({ columns, rows, file_name }) => {
+  const res = await axios.post(`${OPENING}export/`, { columns, rows, file_name }, { responseType: 'blob' });
+  saveBlob(res.data, `${file_name || 'opening-stock'}.xlsx`);
+};
+export const downloadOpeningTemplate = async () => {
+  const res = await axios.get(`${OPENING}template/`, { responseType: 'blob' });
+  saveBlob(res.data, 'opening-stock-template.xlsx');
 };
 
 export const STOCK_SOURCES = [

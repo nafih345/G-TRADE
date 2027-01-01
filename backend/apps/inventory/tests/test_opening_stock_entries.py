@@ -133,7 +133,7 @@ class OpeningStockEntryTests(APITestCase):
             sheet = self.parse(workbook(['Barcode 1', heading, 'Purchase Price'], [['X1', 3, 10]]))
             self.assertEqual(sheet['suggested_mapping'], {'barcode': 0, 'quantity': 1, 'cost_price': 2}, heading)
         labels = {f['key']: f['label'] for f in self.client.get(URL + 'meta/').data['fields']}
-        self.assertEqual((labels['quantity'], labels['cost_price']), ('Stock Quantity', 'Purchase Price'))
+        self.assertEqual((labels['quantity'], labels['cost_price']), ('Stock Quantity', 'Cost / Purchase Price'))
 
     # -- optional columns -------------------------------------------------------------------
     def test_product_is_found_by_barcode_or_sku_without_a_name(self):
@@ -146,14 +146,11 @@ class OpeningStockEntryTests(APITestCase):
             self.assertEqual((p.stock, BranchStock.objects.get(product=p, branch=self.branch).quantity), (qty, qty))
         self.assertEqual(Product.objects.count(), 2)
 
-    def test_unknown_code_without_a_name_posts_nothing(self):
+    def test_a_row_that_names_nothing_is_refused(self):
         Product.objects.create(name='Coded', sku='C-1', barcode='EAN-1', stock=0)
-        res = self.save([{'barcode': 'EAN-1', 'quantity': 4}, {'barcode': 'EAN-X', 'quantity': 2},
-                         {'sku': 'NOPE', 'quantity': 1}, {'quantity': 5}])
+        res = self.save([{'barcode': 'EAN-1', 'quantity': 4}, {'quantity': 5, 'color': 'Red'}])
         self.assertEqual(res.status_code, 400)
-        errs = [r['errors'] for r in res.data['results']]
-        self.assertEqual([set(e) for e in errs], [set(), {'barcode'}, {'sku'}, {'name'}])
-        self.assertIn('No product has Barcode 1 EAN-X', errs[1]['barcode'])
+        self.assertEqual([set(r['errors']) for r in res.data['results']], [set(), {'name'}])
         self.assertEqual((Product.objects.count(), Product.objects.get().stock), (1, 0))
         self.assertFalse(StockLedger.objects.exists() or OpeningStockBatch.objects.exists())
 

@@ -12,20 +12,20 @@ import {
 import {
   Add as AddIcon, ContentCopy as DupIcon, DeleteSweep as ClearIcon, Download as ExportIcon, Edit as EditIcon,
   FactCheck as CheckIcon, Save as SaveIcon, SaveAs as DraftIcon, Tune as ColumnsIcon, UploadFile as ImportIcon,
-  DeleteOutline as DeleteIcon, SwapHoriz as MapIcon, Close as CloseIcon, Restore as RestoreIcon,
+  DeleteOutline as DeleteIcon, SwapHoriz as MapIcon, Close as CloseIcon, Restore as RestoreIcon, Summarize as ReportIcon,
 } from '@mui/icons-material';
 import VariantGrid from '../variants/VariantGrid';
 import FieldLayoutMenu from '../FieldLayoutMenu';
 import { layoutStorageKey } from '../fieldLayout';
 import OpeningStockImportDialog from './OpeningStockImportDialog';
 import {
-  addRows, applyDefaults, buildCatalog, cleanPrefs, clientErrors, duplicateRow, emptyPrefs, extraHeadersOf,
-  fieldLabel, gridTotals, hasData, importCatalog, newRid, parseClipboard, pasteBlock, payloadRows,
-  prefsFromColumns, remapRows, removeRows, requiredColumns, resolveColumns, resultsByRid, rowsFromSheet, setCell, sourceColumns,
+  addCustomColumn, addRows, applyDefaults, buildCatalog, cleanPrefs, clientErrors, duplicateRow, emptyPrefs, extraHeadersOf,
+  fieldMessage, gridTotals, hasData, importCatalog, importReport, newRid, parseClipboard, pasteBlock, payloadRows,
+  prefsFromColumns, remapRows, removeCustomColumn, removeRows, reportSheet, requiredColumns, rowNumber, setColumnWidth, resolveColumns, resultsByRid, rowsFromSheet, setCell, sourceColumns,
   MAX_ROWS, NO_DEFAULT_KEYS,
 } from './openingStockGrid';
 import {
-  exportOpeningGrid, fetchOpeningEntry, newClientToken, saveOpeningDraft, saveOpeningStock, updateOpeningEntry,
+  downloadOpeningTemplate, exportOpeningGrid, fetchOpeningEntry, newClientToken, saveOpeningDraft, saveOpeningStock, updateOpeningEntry,
   validateOpeningRows,
 } from '../../purchasing/stock/stockApi';
 import { apiErrorMessage } from '../../../utils/apiError';
@@ -43,12 +43,17 @@ const writePrefs = (p) => {
     else localStorage.removeItem(layoutStorageKey(PREFS_SCREEN));
   } catch { /* storage blocked: the layout just isn't remembered */ }
 };
+// The widths and added columns an entry was saved with (over the user's own).
+const entryLook = (data) => ({
+  ...(Object.keys(data.column_layout?.widths || {}).length ? { widths: data.column_layout.widths } : {}),
+  ...(data.column_layout?.custom?.length ? { custom: data.column_layout.custom } : {}),
+});
 const userHidden = () => readPrefs().layout?.hidden || [];
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-const DETAIL_LOCKED = new Set(['name', 'sku', 'barcode', 'secondary_barcode', 'category', 'brand', 'product_type',
+const DETAIL_LOCKED = new Set(['name', 'sku', 'barcode', 'secondary_barcode', 'category', 'sub_category', 'group', 'sub_group', 'brand', 'product_type',
   'model_no', 'color', 'size', 'material', 'sale_price', 'mrp', 'batch_no', 'rack', 'supplier']);
 const VIEWS = [
   { value: 'all', label: 'All rows' },
@@ -57,7 +62,10 @@ const VIEWS = [
   { value: 'new', label: 'New products' },
 ];
 
-export default function OpeningStockEditor({ meta, facets, entryId = null, startEditing = false, onSaved, onClose }) {
+const LIST_LABELS = { categories: 'Categories', sub_categories: 'Subcategories', groups: 'Groups', sub_groups: 'Subgroups',
+  brands: 'Brands', product_types: 'Product types' };
+
+export default function OpeningStockEditor({ meta, entryId = null, startEditing = false, onSaved, onClose, onDelete: onDeleteEntry }) {
   const caps = meta?.permissions || {};
   const canSave = Boolean(caps.adjust_stock);
   const canViewCost = caps.view_cost !== false;
@@ -70,6 +78,8 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   const [session, setSession] = useState({ kind: 'manual' }); // or { kind: 'import', file_name, sheet, mapping }
   const [prefs, setPrefs] = useState(readPrefs);
   const [layoutDirty, setLayoutDirty] = useState(false);
+  const [newColumn, setNewColumn] = useState('');
+  const [removed, setRemoved] = useState([]); // rows of the Excel file taken out before saving (for the report)
   const [autoBarcode, setAutoBarcode] = useState(false);
   const [results, setResults] = useState({}); // rid → server result
   const [summary, setSummary] = useState(null);
@@ -95,9 +105,10 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
 
   // -------------------------------------------------------------------------- columns
   const catalog = useMemo(() => {
-    if (session.kind === 'import' && session.mapping) return importCatalog(session.mapping, { canViewCost }).catalog;
-    return buildCatalog({ extraHeaders: extraHeadersOf(rows), canViewCost });
-  }, [session, canViewCost, rows]);
+    if (session.kind === 'import' && session.mapping) return importCatalog(session.mapping, { canViewCost, custom: prefs.custom }).catalog;
+    return buildCatalog({ extraHeaders: [...new Set([...extraHeadersOf(rows), ...(prefs.custom || [])])], canViewCost });
+  }, [session, canViewCost, rows, prefs.custom]);
+  const fromExcel = session.kind === 'import';
   const columns = useMemo(() => resolveColumns(catalog, prefs), [catalog, prefs]);
   const defaults = prefs.defaults || {};
   const visible = columns.filter((c) => c.visible);
@@ -106,13 +117,19 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     setPrefs((p) => prefsFromColumns(next, p));
     setLayoutDirty(true);
   };
+  const resizeColumn = (key, px) => { setPrefs((p) => setColumnWidth(p, key, px)); setLayoutDirty(true); };
+  const addColumn = () => {
+    const next = addCustomColumn(prefs, newColumn, columns);
+    if (!next) { notify(newColumn.trim() ? 'There is already a column with this name — tick it in the list.' : 'Type a name for the column.'); return; }
+    setPrefs(next); setNewColumn(''); setLayoutDirty(true);
+  };
   const saveLayout = () => {
     const saved = readPrefs();
     // An Excel session's column order belongs to that file: only Required / defaults are kept then.
-    writePrefs(session.kind === 'import' ? { ...saved, required: prefs.required, defaults: prefs.defaults } : prefs);
+    writePrefs(session.kind === 'import' ? { ...saved, required: prefs.required, defaults: prefs.defaults, widths: prefs.widths } : prefs);
     setLayoutDirty(false);
     notify(session.kind === 'import'
-      ? 'Required and default settings saved. An imported sheet shows its own columns; set your usual columns in a new entry.'
+      ? 'Required, default and width settings saved. An imported sheet shows its own columns; set your usual columns in a new entry.'
       : 'Column layout saved — it opens like this next time.');
   };
   const restoreDefault = () => {
@@ -139,12 +156,12 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
         const mapping = src.map((c, i) => ({ index: c.index ?? i, header: c.header, mode: c.mode || 'extra', field: c.field || '', filled: 0 }));
         setSession({ kind: 'import', file_name: data.file_name, mapping, sheet: null });
         const base = importCatalog(mapping, { canViewCost, userHidden: userHidden() }).layout;
-        setPrefs(cleanPrefs({ ...readPrefs(), layout: data.column_layout?.order ? data.column_layout : base }));
+        setPrefs(cleanPrefs({ ...readPrefs(), ...entryLook(data), layout: data.column_layout?.order ? data.column_layout : base }));
       } else {
         setSession({ kind: 'manual' });
-        setPrefs(cleanPrefs({ ...readPrefs(), ...(data.column_layout?.order ? { layout: data.column_layout } : {}) }));
+        setPrefs(cleanPrefs({ ...readPrefs(), ...entryLook(data), ...(data.column_layout?.order ? { layout: data.column_layout } : {}) }));
       }
-      setResults({}); setSummary(null); setExtraErrors([]); setSelected(new Set()); setDirty(false);
+      setResults({}); setSummary(null); setExtraErrors([]); setSelected(new Set()); setRemoved([]); setDirty(false);
       setEditing(data.status === 'DRAFT' || edit);
       tokenRef.current = null;
     } catch (err) {
@@ -198,6 +215,11 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     setRows((rs) => addRows(rs, count, defaults));
     setTimeout(() => gridRef.current?.focusRow?.(first), 30);
   };
+  // Rows of the Excel file that leave the grid are still accounted for in the import report.
+  const noteRemoved = useCallback((gone, reasonOf = () => ({ reason: 'Removed from the import by the user.' })) => {
+    const fromFile = gone.filter((r) => r.row_number && !r.line_id && hasData(r, {}));
+    if (fromFile.length) setRemoved((x) => [...x, ...fromFile.map((row) => ({ row, ...reasonOf(row) }))]);
+  }, []);
   const onDelete = useCallback((rid) => {
     const row = rowsRef.current.find((r) => r._rid === rid);
     if (row && hasData(row, defaults)) {
@@ -207,6 +229,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
         : `Remove ${label}? What you typed in it is lost.`)) return;
     }
     touch();
+    if (row) noteRemoved([row]);
     setRows((rs) => { const next = removeRows(rs, [rid]); return next.length ? next : addRows([], 1, defaults); });
   }, [defaults]); // eslint-disable-line react-hooks/exhaustive-deps
   const onDuplicate = useCallback((rid) => { touch(); setRows((rs) => duplicateRow(rs, rid)); }, []);
@@ -216,6 +239,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     if (!doomed.length) return;
     if (withData && !window.confirm(`Remove ${doomed.length} selected row(s)? ${withData} of them have data.`)) return;
     touch();
+    noteRemoved(doomed);
     setRows((rs) => { const next = removeRows(rs, [...selected]); return next.length ? next : addRows([], 1, defaults); });
     setSelected(new Set());
   };
@@ -230,7 +254,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       : `Clear all ${n} row(s) from the grid?`)) return;
     touch();
     setRows(addRows([], 10, defaults));
-    setResults({}); setSummary(null); setSelected(new Set());
+    setResults({}); setSummary(null); setSelected(new Set()); setRemoved([]);
     if (!isPosted) setSession({ kind: 'manual' });
   };
   const fillDefaults = () => { touch(); setRows((rs) => applyDefaults(rs, defaults)); };
@@ -249,7 +273,9 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     });
   }, [rows, results, view, clientErrs]);
 
-  const gridColumns = useMemo(() => visible.map((c) => ({
+  const gridColumns = useMemo(() => (fromExcel ? [{
+    key: '_row', label: 'Excel Row', width: 80, display: (row) => row.row_number || '—',
+  }] : []).concat(visible.map((c) => ({
     key: c.key,
     label: c.label,
     sublabel: session.kind === 'import' ? (c.extra ? 'Extra information' : (c.label !== c.fieldLabel ? c.fieldLabel : '')) : '',
@@ -267,8 +293,8 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       return '';
     },
     readOnly: (row) => Boolean(row.line_id && row.created_product === false && DETAIL_LOCKED.has(c.key)),
-    options: c.list ? () => [{ label: c.list === 'brands' ? 'Brands' : 'Categories', items: facets?.[c.list] || [] }] : undefined,
-  })).concat([{
+    options: c.list ? () => [{ label: LIST_LABELS[c.list], items: meta?.options?.[c.list] || [] }] : undefined,
+  }))).concat([{
     key: '_match', label: 'Status', width: 150,
     display: (row) => {
       const res = results[row._rid];
@@ -282,7 +308,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       if (row.line_id) return row.created_product === false ? `Existing · ${row.product_sku || ''}` : `Saved · ${row.product_sku || ''}`;
       return '';
     },
-  }]), [visible, session.kind, results, autoBarcode, readOnly, facets]);
+  }]), [visible, session.kind, fromExcel, results, autoBarcode, readOnly, meta]);
 
   const onPasteCells = (rowIndex, colIndex, text) => {
     const matrix = parseClipboard(text);
@@ -308,10 +334,10 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
     const out = [];
     rows.forEach((r, i) => {
       const errs = gridErrors[r._rid];
-      if (errs) Object.entries(errs).forEach(([k, m]) => out.push({ rid: r._rid, row: i + 1, text: `${fieldLabel(k)}: ${m}`, hidden: !visible.some((c) => c.key === k) }));
+      if (errs) Object.entries(errs).forEach(([k, m]) => out.push({ rid: r._rid, row: rowNumber(r, i, fromExcel), text: fieldMessage(k, m), hidden: !visible.some((c) => c.key === k) }));
     });
     return out;
-  }, [rows, gridErrors, visible]);
+  }, [rows, gridErrors, visible, fromExcel]);
   const warnCount = Object.values(results).filter((r) => r && r.status !== 'error' && r.status !== 'ok').length;
 
   const focusRow = (rid) => {
@@ -322,9 +348,10 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
 
   // -------------------------------------------------------------------------- server calls
   const requiredKeys = requiredColumns(columns).map((c) => c.key);
-  const columnLayout = () => ({ ...(prefs.layout || {}), required: prefs.required, defaults: prefs.defaults });
+  const columnLayout = () => ({ ...(prefs.layout || {}), required: prefs.required, defaults: prefs.defaults,
+    widths: prefs.widths, custom: prefs.custom });
   const body = () => ({
-    rows: payloadRows(rows, defaults, { canViewCost }),
+    rows: payloadRows(rows, defaults, { canViewCost, excelRows: fromExcel }),
     auto_barcode: autoBarcode,
     required: requiredKeys,
     header,
@@ -367,7 +394,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       return;
     }
     const verb = isPosted ? 'Update' : 'Save';
-    if (!window.confirm(`${verb} opening stock: ${totals.products} item(s), ${totals.qty.toLocaleString('en-IN')} units${canViewCost ? `, ${formatCurrency(totals.value)} at purchase price` : ''}?${totals.noQuantity ? `\n${totals.noQuantity} item(s) have no Stock Quantity: they are saved with 0 and add no stock.` : ''}${isPosted ? '\nOnly the changes are applied to stock.' : ''}`)) return;
+    if (!window.confirm(`${verb} opening stock: ${totals.products} item(s), ${totals.qty.toLocaleString('en-IN')} units${canViewCost ? `, ${formatCurrency(totals.value)} at purchase price` : ''}?${totals.noQuantity ? `\n${totals.noQuantity} item(s) have no Stock Quantity: they are saved with 0 and add no stock.` : ''}${summary?.named ? `\n${summary.named} item(s) have no Product Name: they are listed by their brand, model number or barcode.` : ''}${removed.length ? `\n${removed.length} row(s) of the file were removed and are not imported.` : ''}${isPosted ? '\nOnly the changes are applied to stock.' : ''}`)) return;
     setBusy('save');
     try {
       if (isPosted) {
@@ -382,7 +409,9 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
         });
         tokenRef.current = null;
         setDirty(false);
-        onSaved?.(data.batch, { created: true });
+        const report = fromExcel && importReport(rows, results, removed, { posted: true, defaults });
+        onSaved?.(data.batch, { created: true, report, reportFile: report && { ...reportSheet(report, columns),
+          file_name: `${data.batch.batch_number}-import-report` } });
         if (data.batch.id === entryId) await loadEntry(data.batch.id, { edit: false }); // a posted draft
       }
     } catch (err) {
@@ -426,20 +455,28 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   };
 
   // -------------------------------------------------------------------------- Excel
+  const downloadReport = async () => {
+    const report = importReport(rows, results, removed, { defaults });
+    try {
+      await exportOpeningGrid({ ...reportSheet(report, columns), file_name: `${(session.file_name || 'opening-stock').replace(/\.[^.]+$/, '')}-check-report` });
+    } catch (err) {
+      notify(apiErrorMessage(err, 'The report could not be downloaded.'));
+    }
+  };
   const applyImport = ({ sheet, mapping, file_name }) => {
     if (rows.some((r) => hasData(r, defaults)) && !window.confirm('Replace the rows in the grid with the rows of this file?')) return;
     const imported = rowsFromSheet(sheet, mapping);
     setSession({ kind: 'import', file_name, sheet, mapping });
-    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost, userHidden: userHidden() }).layout }));
+    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost, userHidden: userHidden(), custom: p.custom }).layout }));
     setRows(imported.length ? imported : addRows([], 1));
-    setResults({}); setSummary(null); setView('all'); setSelected(new Set());
+    setResults({}); setSummary(null); setView('all'); setSelected(new Set()); setRemoved([]);
     setImportOpen(false);
     touch();
     notify(`${imported.length.toLocaleString('en-IN')} row(s) loaded from ${file_name}. Review them, then Validate.`);
   };
   const applyRemap = ({ mapping }) => {
     setSession((s) => ({ ...s, mapping }));
-    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost, userHidden: userHidden() }).layout }));
+    setPrefs((p) => cleanPrefs({ ...p, layout: importCatalog(mapping, { canViewCost, userHidden: userHidden(), custom: p.custom }).layout }));
     setRows((rs) => remapRows(rs, mapping));
     setResults({}); setSummary(null);
     setRemapOpen(false);
@@ -448,8 +485,13 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
   const removeInvalid = () => {
     const bad = rows.filter((r) => results[r._rid]?.status === 'error');
     if (!bad.length) return;
-    if (!window.confirm(`Remove the ${bad.length} row(s) with errors from this import?`)) return;
+    if (!window.confirm(`Leave out the ${bad.length} row(s) with errors? They are not imported; the import report lists each one with its Excel row number and reason.`)) return;
     touch();
+    noteRemoved(bad, (r) => ({
+      reason: Object.entries(results[r._rid].errors).map(([k, m]) => fieldMessage(k, m)).join(' '),
+      duplicate: results[r._rid].duplicate, conflict: results[r._rid].barcode_conflict,
+    }));
+    setSummary(null);
     setRows((rs) => removeRows(rs, bad.map((r) => r._rid)));
     setResults((res) => { const n = { ...res }; bad.forEach((r) => { delete n[r._rid]; }); return n; });
   };
@@ -497,6 +539,10 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
         {!readOnly && !isPosted && (
           <Button size="small" variant="outlined" startIcon={<ImportIcon />} onClick={() => setImportOpen(true)} data-testid="os-import">Import Excel</Button>
         )}
+        {!readOnly && !isPosted && (
+          <Button size="small" variant="outlined" startIcon={<ExportIcon />} data-testid="os-template-button"
+            onClick={() => downloadOpeningTemplate().catch((err) => notify(apiErrorMessage(err, 'The template could not be downloaded.')))}>Template</Button>
+        )}
         <Button size="small" variant="outlined" startIcon={<ExportIcon />} onClick={exportExcel} disabled={!totals.products && !columns.length}>Export Excel</Button>
         <Button size="small" variant="outlined" startIcon={<ColumnsIcon />} onClick={(e) => setPanelAnchor(e.currentTarget)} data-testid="os-columns">
           Customize Columns{layoutDirty ? ' •' : ''}
@@ -530,23 +576,27 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       {(session.kind === 'import' || summary) && (
         <Box sx={{ px: 1.5, py: 1, display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center', bgcolor: 'action.hover', borderBottom: '1px solid', borderColor: 'divider' }} data-testid="os-summary">
           {session.kind === 'import' && <Chip size="small" icon={<ImportIcon />} label={session.file_name || 'Excel file'} sx={{ fontWeight: 700 }} />}
-          <Chip size="small" label={`Total rows ${summary ? summary.total : totals.products}`} />
+          <Chip size="small" label={`${fromExcel ? 'Excel rows' : 'Total rows'} ${(summary ? summary.total : totals.products) + removed.length}`} />
+          {removed.length > 0 && <Chip size="small" color="warning" label={`Left out ${removed.length}`} />}
           {summary && <>
             <Chip size="small" color="success" variant="outlined" label={`Valid ${summary.valid}`} />
             <Chip size="small" color={summary.invalid ? 'error' : 'default'} variant={summary.invalid ? 'filled' : 'outlined'} label={`Invalid ${summary.invalid}`} onClick={() => setView('error')} />
             <Chip size="small" color={summary.duplicates ? 'warning' : 'default'} variant="outlined" label={`Duplicates ${summary.duplicates}`} />
+            <Chip size="small" color={summary.barcode_conflicts ? 'error' : 'default'} variant="outlined" label={`Barcode conflicts ${summary.barcode_conflicts || 0}`} />
             <Chip size="small" variant="outlined" label={`Existing products ${summary.existing}`} onClick={() => setView('existing')} />
             <Chip size="small" variant="outlined" label={`New products ${summary.new}`} onClick={() => setView('new')} />
             <Chip size="small" variant="outlined" label={`Barcode 1 values ${summary.barcode_1}`} />
             <Chip size="small" variant="outlined" label={`Barcode 2 values ${summary.barcode_2}`} />
             {autoBarcode && <Chip size="small" color="info" variant="outlined" label={`Barcodes to generate ${summary.generated_barcodes}`} />}
             <Chip size="small" color={summary.missing_required ? 'error' : 'default'} variant="outlined" label={`Missing required ${summary.missing_required}`} />
+            {summary.named > 0 && <Chip size="small" color="info" variant="outlined" label={`No product name ${summary.named}`} />}
             {summary.no_quantity > 0 && <Chip size="small" color="warning" variant="outlined" label={`No stock quantity ${summary.no_quantity}`} />}
             {summary.no_cost > 0 && canViewCost && <Chip size="small" color="warning" variant="outlined" label={`No purchase price ${summary.no_cost}`} />}
           </>}
           {!summary && <Typography variant="caption" color="text.secondary">Click Validate to check every row against the product master.</Typography>}
           <Box sx={{ flex: 1 }} />
-          {summary?.invalid > 0 && !readOnly && <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={removeInvalid}>Remove invalid rows</Button>}
+          {fromExcel && (summary || removed.length > 0) && !readOnly && <Button size="small" startIcon={<ReportIcon />} onClick={downloadReport} data-testid="os-check-report">Download report</Button>}
+          {summary?.invalid > 0 && !readOnly && <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={removeInvalid} data-testid="os-remove-invalid">Leave out invalid rows</Button>}
         </Box>
       )}
 
@@ -580,6 +630,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
           sort={null}
           onSort={() => {}}
           onPasteCells={onPasteCells}
+          onResizeColumn={resizeColumn}
           readOnly={readOnly}
           height={Math.min(520, Math.max(260, 36 + shownRows.length * 34))}
           footerHint="↑ ↓ ← → / Enter move between cells · paste a block copied from Excel · Ctrl+S save"
@@ -591,13 +642,13 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
             {extraErrors.map((t) => <Typography key={t} variant="body2">• {t}</Typography>)}
             {issueList.slice(0, 200).map((it, i) => (
               <Typography key={`${it.rid}-${i}`} variant="body2" sx={{ cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }} onClick={() => focusRow(it.rid)}>
-                • Row {it.row}: {it.text}{it.hidden ? ' (column hidden — show it in Customize Columns)' : ''}
+                • {fromExcel ? 'Excel row' : 'Row'} {it.row}: {it.text}{it.hidden ? ' (column hidden — show it in Customize Columns)' : ''}
               </Typography>
             ))}
           </Alert>
         )}
         {warnCount > 0 && !issueList.length && (
-          <Alert severity="info" sx={{ mt: 1.5 }}>{warnCount} row(s) have notes (existing product, possible duplicate, no stock quantity, no purchase price…) — hover the row number to read them. They can be saved.</Alert>
+          <Alert severity="info" sx={{ mt: 1.5 }}>{warnCount} row(s) have notes (existing product, possible duplicate, no product name, stock quantity or purchase price…) — hover the row number to read them. They can be saved.</Alert>
         )}
       </Box>
 
@@ -614,6 +665,7 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
       <Box sx={{ px: 1.5, py: 1.25, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         {onClose && <Button startIcon={<CloseIcon />} onClick={() => { if (!dirty || window.confirm('Leave without saving your changes?')) onClose(); }}>{readOnly ? 'Close' : 'Cancel'}</Button>}
         <Box sx={{ flex: 1 }} />
+        {readOnly && isPosted && canSave && onDeleteEntry && <Button color="error" variant="outlined" startIcon={<DeleteIcon />} onClick={() => onDeleteEntry(entry)} data-testid="os-delete">Delete Opening Stock</Button>}
         {readOnly && isPosted && canSave && !reviewRequired && <Button variant="contained" startIcon={<EditIcon />} onClick={startEdit} data-testid="os-edit">Edit Opening Stock</Button>}
         {!readOnly && !isPosted && <Button variant="outlined" startIcon={busy === 'draft' ? <CircularProgress size={16} /> : <DraftIcon />} disabled={Boolean(busy)} onClick={saveDraft} data-testid="os-save-draft">Save Draft</Button>}
         {!readOnly && <Button variant="outlined" startIcon={busy === 'validate' ? <CircularProgress size={16} /> : <CheckIcon />} disabled={Boolean(busy)} onClick={validate} data-testid="os-validate">Validate</Button>}
@@ -633,7 +685,16 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
         onChange={changeColumns}
         onReset={restoreDefault}
         resetLabel="Restore Default Layout"
-        footer={<Button size="small" variant="contained" disableElevation startIcon={<SaveIcon />} onClick={saveLayout} data-testid="os-save-layout">Save My Layout</Button>}
+        footer={<>
+          <Button size="small" variant="contained" disableElevation startIcon={<SaveIcon />} onClick={saveLayout} data-testid="os-save-layout">Save My Layout</Button>
+          <Stack direction="row" spacing={0.5} alignItems="center" data-flm-extra="" sx={{ width: '100%', mt: 0.5 }}>
+            <TextField size="small" fullWidth placeholder="Add a column of your own, e.g. Shelf life" value={newColumn}
+              inputProps={{ 'aria-label': 'New column name', maxLength: 120, 'data-testid': 'os-new-column' }}
+              onChange={(e) => setNewColumn(e.target.value)}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); addColumn(); } }} />
+            <Button size="small" variant="outlined" startIcon={<AddIcon />} onClick={addColumn} data-testid="os-add-column">Add</Button>
+          </Stack>
+        </>}
         renderExtra={(f) => (
           <Stack direction="row" spacing={0.5} alignItems="center">
             <Tooltip title="Required: rows with data must fill this column while it is shown">
@@ -646,6 +707,10 @@ export default function OpeningStockEditor({ meta, facets, entryId = null, start
               <TextField size="small" placeholder="Default" value={f.defaultValue || ''} sx={{ width: 92, '& input': { py: 0.4, fontSize: 12 } }}
                 inputProps={{ 'aria-label': `${f.label} default value`, maxLength: 150 }}
                 onChange={(e) => changeColumns(columns.map((c) => (c.key === f.key ? { ...c, defaultValue: e.target.value } : c)))} />
+            )}
+            {f.extra && prefs.custom.includes(f.key.slice(6)) && !rows.some((r) => String(r[f.key] ?? '').trim()) && (
+              <Tooltip title="Remove this added column"><IconButton size="small" aria-label={`Remove column ${f.label}`}
+                onClick={() => { setPrefs((p) => removeCustomColumn(p, f.key.slice(6))); setLayoutDirty(true); }}><CloseIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
             )}
           </Stack>
         )}

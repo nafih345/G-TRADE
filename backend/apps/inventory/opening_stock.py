@@ -4,7 +4,9 @@
   GET    /api/inventory/opening-stock/meta/         warehouses, defaults, next barcode preview
   GET    /api/inventory/opening-stock/<id>/         one entry: header + rows (drafts: their saved rows)
   PUT    /api/inventory/opening-stock/<id>/         edit a posted entry (stock moves by the difference)
-  DELETE /api/inventory/opening-stock/<id>/         discard a DRAFT (posted entries are never deleted)
+  DELETE /api/inventory/opening-stock/<id>/         discard a DRAFT (a posted entry is reversed through Delete
+                                                    Management: /api/deletions/, 'inventory.opening_stock')
+  GET    /api/inventory/opening-stock/template/     the Excel sheet to fill in
   POST   /api/inventory/opening-stock/parse/        multipart `file` → sheets, headers, rows, mapping
   POST   /api/inventory/opening-stock/validate/     {rows, auto_barcode, required, batch_id} → per-row check
   POST   /api/inventory/opening-stock/draft/        {rows, header…, draft_id?} → saved draft (nothing posted)
@@ -18,8 +20,11 @@ information, `row_number` for messages, and on an edit `line_id`.
 
 Each row is matched to the product master first — by Barcode 1 / Barcode 2, then SKU, then
 name + model number + colour + size (never by name alone). A matched row adds its quantity to
-that product and changes none of its details; any other row creates a new product tagged
-stock_source=OPENING_STOCK. A product can be in only one live Opening Stock entry, so importing
+that product and changes none of its details, except that a code the product had none of is
+filled in; any other row creates a new product tagged stock_source=OPENING_STOCK. A code that no
+product has is never an error by itself: with no Product Name, the new product is named from its
+brand, model number… (products/naming.py), as in Add New Product. A code is stored exactly as the
+sheet has it or the row is refused; it is never changed or left out silently. A product can be in only one live Opening Stock entry, so importing
 the same sheet again cannot post its stock twice — the second time every row says which entry
 already holds it.
 
@@ -39,11 +44,14 @@ bill, payable or input tax is created.
 """
 import io
 import os
+import re
 import tempfile
+import zipfile
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum
+from django.db.models.fields.json import KT
 from django.db.models.functions import Lower
 from django.http import HttpResponse
 from django.utils import timezone
@@ -57,6 +65,7 @@ from apps.common.request_actor import actor_from_request, get_actor
 from apps.common.sequences import bump_sequence
 from apps.products.barcode_utils import peek_product_barcodes, reserve_product_barcodes, taken_barcodes
 from apps.products.models import BarcodeHistory, Product
+from apps.products.naming import fallback_product_name
 
 from .models import OpeningStockBatch, OpeningStockLine, StockAdjustmentSequence, StockLedger
 from .stock_overview import (
@@ -68,6 +77,8 @@ from .stock_utils import adjust_branch_stock_many
 MAX_ROWS = 5000            # one save
 MAX_PARSE_ROWS = MAX_ROWS   # one uploaded file, across its sheets
 MAX_FILE_BYTES = 15 * 1024 * 1024
+MAX_BLANK_ROWS = 20000     # this many empty rows in a row end a sheet
+MAX_FORMULA_SCAN = 32 << 20
 EXTRA_PREFIX = 'extra:'
 EXTRA_MAX_KEY, EXTRA_MAX_VALUE, EXTRA_MAX_COLUMNS = 120, 500, 60
 METHOD_NOTES = {'MANUAL': 'Opening stock (manual entry)', 'IMPORT': 'Opening stock (Excel import)'}
@@ -77,12 +88,15 @@ METHOD_NOTES = {'MANUAL': 'Opening stock (manual entry)', 'IMPORT': 'Opening sto
 FIELD_SPECS = [
     ('name', 'Product Name', 'text', 255),
     ('category', 'Product Category', 'text', 150),
+    ('sub_category', 'Product Subcategory', 'text', 150),
+    ('group', 'Product Group', 'text', 150),
+    ('sub_group', 'Product Subgroup', 'text', 150),
     ('brand', 'Brand', 'text', 150),
     ('product_type', 'Product Type', 'text', 150),
     ('model_no', 'Model Number', 'text', 150),
     ('sku', 'SKU', 'text', 150),
     ('quantity', 'Stock Quantity', 'int', None),
-    ('cost_price', 'Purchase Price', 'money', None),
+    ('cost_price', 'Cost / Purchase Price', 'money', None),
     ('sale_price', 'Sale Price', 'money', None),
     ('mrp', 'MRP', 'money', None),
     ('color', 'Color', 'text', 100),
@@ -100,6 +114,29 @@ FIELD_LABELS = {k: label for k, label, *_ in FIELD_SPECS}
 TEXT_FIELDS = {k: n for k, _, kind, n in FIELD_SPECS if kind == 'text'}
 MONEY_FIELDS = ('cost_price', 'sale_price', 'mrp')
 CODE_FIELDS = ('barcode', 'secondary_barcode')
+# Any of these says what a new product is (a blank Product Name is then made from them).
+NAMING_FIELDS = ('name', *CODE_FIELDS, 'sku', 'model_no', 'brand', 'category', 'sub_category')
+# Product.extra_data key per field kept there; Product Type is the frame_type column.
+EXTRA_DATA_FIELDS = (('model_no', 'model_no'), ('sub_category', 'sub_category'), ('group', 'group'),
+                     ('sub_group', 'sub_group'), ('material', 'material'), ('batch_no', 'batch_no'),
+                     ('remarks', 'remarks'))
+# Fields an edit leaves alone when the sender doesn't know them (a page opened before they existed).
+NEW_FIELDS = ('sub_category', 'group', 'sub_group')
+# column_layout['fields'] of entries saved since Subcategory has its own column. Before, a sheet's
+# "Sub Category" was loaded as Product Type and stored as the product's subcategory.
+LAYOUT_FIELDS = 2
+# The downloadable sheet's columns, in order.
+TEMPLATE_FIELDS = ('name', 'quantity', 'sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode', 'category',
+                   'sub_category', 'group', 'sub_group', 'brand', 'product_type', 'cost_price')
+TEMPLATE_LABELS = {'category': 'Category', 'sub_category': 'Subcategory', 'group': 'Group', 'sub_group': 'Subgroup'}
+TEMPLATE_SAMPLE = 'SAMPLE - '
+TEMPLATE_TEXT_ROWS = 1000  # blank rows below the samples already formatted as text in the code columns
+
+EXCEL_ERRORS = {'#N/A', '#REF!', '#VALUE!', '#NAME?', '#DIV/0!', '#NULL!', '#NUM!'}
+# "8.90103E+12": what is left of a long barcode once Excel has saved a sheet as CSV.
+SCIENTIFIC_RE = re.compile(r'(?i)^\d(?:\.\d+)?E\+\d{1,3}$')
+# What database exports write for "nothing".
+NULL_CELLS = {'NULL', '(NULL)'}
 # Fields the user may mark "required" in Customize Columns (on top of the system's own rules).
 REQUIRABLE = set(FIELDS)
 
@@ -110,17 +147,22 @@ HEADER_ALIASES = {
              'item description', 'product description'],
     'secondary_barcode': ['barcode 2', 'barcode2', 'second barcode', 'secondary barcode', 'alternate barcode',
                           'manufacturer barcode', 'ean'],
-    'barcode': ['barcode 1', 'barcode1', 'barcode', 'bar code', 'upc', 'item code', 'product code', 'code'],
+    'barcode': ['barcode 1', 'barcode1', 'barcode', 'bar code', 'barcode no', 'barcode number', 'upc'],
     'sku': ['sku', 'sku code', 'item sku', 'stock code'],
     'model_no': ['model number', 'model no', 'model', 'model code', 'style', 'style no', 'article', 'article no'],
-    'category': ['product category', 'category', 'group', 'item group'],
-    'product_type': ['product type', 'type', 'sub category', 'subcategory', 'frame type', 'lens type'],
-    'brand': ['brand', 'make', 'company', 'manufacturer'],
+    'sub_category': ['product subcategory', 'product sub category', 'sub category', 'subcategory', 'subcat',
+                     'sub category name'],
+    'sub_group': ['product subgroup', 'product sub group', 'sub group', 'subgroup', 'sub group name'],
+    'category': ['product category', 'category', 'category name', 'item category'],
+    'group': ['product group', 'group', 'group name', 'item group'],
+    'product_type': ['product type', 'type', 'frame type', 'lens type', 'item type'],
+    'brand': ['brand', 'brand name', 'make', 'company', 'manufacturer'],
     # 'purchase quantity' is what this column was called in sheets exported before it was renamed.
     'quantity': ['stock quantity', 'stock qty', 'purchase quantity', 'purchase qty', 'qty', 'quantity',
-                 'opening stock', 'opening qty', 'stock', 'closing stock', 'balance', 'qty on hand'],
-    'cost_price': ['purchase price', 'cost price', 'cost', 'purchase rate', 'cp', 'landing cost', 'buying price', 'rate'],
-    'sale_price': ['sale price', 'sales price', 'selling price', 'sp', 'retail price', 'price', 'sale rate',
+                 'opening stock', 'opening qty', 'stock', 'closing stock', 'stock in hand', 'current stock', 'balance',
+                 'qty on hand'],
+    'cost_price': ['cost / purchase price', 'purchase price', 'cost price', 'cost', 'purchase rate', 'cp', 'landing cost', 'buying price', 'rate'],
+    'sale_price': ['sale price', 'sales price', 'selling price', 's price', 'sp', 'retail price', 'price', 'sale rate',
                    'selling rate'],
     'mrp': ['mrp', 'm r p', 'max retail price', 'maximum retail price'],
     'color': ['color', 'colour', 'shade', 'color code', 'colour code'],
@@ -131,6 +173,14 @@ HEADER_ALIASES = {
     'supplier': ['supplier', 'supplier name', 'vendor', 'party'],
     'remarks': ['remarks', 'remark', 'notes', 'note', 'comment', 'comments'],
 }
+# Headings of the shop's own item numbers: read as Barcode 1 only when no column says "barcode", and
+# never when the column just counts the rows (1, 2, 3…).
+CODE_HEADINGS = ('product code', 'item code', 'code')
+# Too general to be found inside a longer heading: "Stock Reorder At" is not the quantity.
+WHOLE_HEADING_ONLY = frozenset({
+    'code', 'name', 'item', 'product', 'tag', 'sp', 'cp', 'price', 'rate', 'description', 'stock', 'balance', 'type',
+    'group', 'company', 'make', 'style', 'lot', 'bin', 'note', 'comment', 'party', 'location', 'cost', 'shade',
+})
 
 
 class RowsInvalid(Exception):
@@ -156,7 +206,8 @@ def _number_text(value):
 
 
 def _clean_text(value):
-    return str(value if value is not None else '').replace('\x00', '').strip()
+    """Trimmed text; the invisible marks copied codes carry (zero-width space, BOM…) go too."""
+    return str(value if value is not None else '').replace('\x00', '').strip().strip('\u200b\u200e\u200f\u2060\ufeff').strip()
 
 
 def _extra_items(raw):
@@ -176,6 +227,38 @@ def _model_no(product):
     return str(data.get('model_no') or data.get('Model No') or data.get('model_number') or '').strip()
 
 
+def _named(row):
+    """The row's Product Name, or the one a blank name gets (same rule as Add New Product)."""
+    return row['name'] or fallback_product_name(
+        brand=row['brand'], model_no=row['model_no'], category=row['category'], sub_category=row['sub_category'],
+        attributes=[row['color'], row['size']], sku=row['sku'] or row['barcode'] or row['secondary_barcode'])
+
+
+def _legacy(batch):
+    return (batch.column_layout or {}).get('fields') != LAYOUT_FIELDS
+
+
+def _modern_row(data):
+    """A row saved before LAYOUT_FIELDS 2: what it calls Product Type is the product's subcategory."""
+    data = dict(data or {})
+    if 'sub_category' not in data and 'product_type' in data:
+        data['sub_category'], data['product_type'] = data['product_type'], ''
+    return data
+
+
+def _modern_layout(value):
+    """The same for a saved column layout."""
+    def key(k):
+        return 'sub_category' if k == 'product_type' else k
+    out = dict(value or {})
+    for part in ('order', 'hidden', 'shown', 'required'):
+        if isinstance(out.get(part), list):
+            out[part] = [key(k) for k in out[part] if k != 'sub_category']
+    if isinstance(out.get('defaults'), dict):
+        out['defaults'] = {key(k): v for k, v in out['defaults'].items()}
+    return out
+
+
 def _signature(name, model, color, size):
     return tuple(str(v or '').strip().lower() for v in (name, model, color, size))
 
@@ -183,14 +266,32 @@ def _signature(name, model, color, size):
 # ---------------------------------------------------------------------------------------------
 # Checking rows
 # ---------------------------------------------------------------------------------------------
+def _revivable(products):
+    """Which of these archived products only ever held opening stock that was taken back out (the
+    entry was deleted, or its row removed). Loading them again brings the same product back, with
+    its id, instead of refusing its barcode."""
+    ids = [p.pk for p in products if p.stock_source == 'OPENING_STOCK' and not p.stock and not p.is_deleted]
+    if not ids:
+        return set()
+    lines = OpeningStockLine.all_objects.filter(product_id__in=ids)
+    ours = set(lines.filter(created_product=True).values_list('product_id', flat=True))
+    live = set(lines.filter(is_deleted=False).values_list('product_id', flat=True))
+    moved = set(StockLedger.objects.filter(product_id__in=ids).exclude(source_type='OPENING_STOCK')
+                .values_list('product_id', flat=True))
+    return ours - live - moved
+
+
 def _code_owners(codes):
-    """code → {pk, name, sku, archived} for every code a product already scans as."""
+    """code → {pk, name, sku, archived, revivable} for every code a product already scans as."""
     from apps.products.models import ProductBarcode
     owners = {}
     for chunk in _chunks(set(codes), 500):
-        for p in Product.all_objects.filter(Q(barcode__in=chunk) | Q(secondary_barcode__in=chunk)).only(
-                'name', 'sku', 'barcode', 'secondary_barcode', 'is_deleted', 'is_active'):
-            info = {'pk': p.pk, 'name': p.name, 'sku': p.sku, 'archived': p.is_deleted or not p.is_active}
+        found = list(Product.all_objects.filter(Q(barcode__in=chunk) | Q(secondary_barcode__in=chunk)).only(
+            'name', 'sku', 'barcode', 'secondary_barcode', 'is_deleted', 'is_active', 'stock', 'stock_source'))
+        revivable = _revivable([p for p in found if not p.is_active])
+        for p in found:
+            info = {'pk': p.pk, 'name': p.name, 'sku': p.sku, 'revivable': p.pk in revivable,
+                    'archived': (p.is_deleted or not p.is_active) and p.pk not in revivable}
             for code in (p.barcode, p.secondary_barcode):
                 if code in chunk:
                     owners.setdefault(code, info)
@@ -206,8 +307,11 @@ def _code_owners(codes):
 def _sku_owners(skus):
     owners = {}
     for chunk in _chunks({s.lower() for s in skus}, 500):
-        for p in Product.all_objects.annotate(l=Lower('sku')).filter(l__in=chunk).only(
-                'name', 'sku', 'is_deleted', 'is_active'):
+        found = list(Product.all_objects.annotate(l=Lower('sku')).filter(l__in=chunk).only(
+            'name', 'sku', 'is_deleted', 'is_active', 'stock', 'stock_source'))
+        revivable = _revivable([p for p in found if not p.is_active])
+        for p in found:
+            p.opening_revivable = p.pk in revivable
             owners[p.sku.lower()] = p
     return owners
 
@@ -237,22 +341,36 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
     """Cleans and checks every row against the product master. Returns (clean, results).
 
     results[i] = {index, row_number, status: ok|warning|duplicate|error, duplicate, errors{field: msg},
-    warnings[...], match{kind: new|existing, product_id, sku, name, stock}, generated_barcode}.
+    warnings[...], barcode_conflict, match{kind: new|existing, product_id, sku, name, stock}, generated_barcode}.
     Only 'error' rows block a save. `batch` (an edit) lets rows keep the products and codes that
     entry already holds."""
     required = [f for f in (required or ()) if f in REQUIRABLE]
     lines = {}
     if batch is not None:
         lines = {str(l.pk): l for l in batch.lines.filter(is_deleted=False).select_related('product')}
+    legacy = batch is not None and _legacy(batch)
     clean, results = [], []
+
+    def conflict(res, field, message):
+        res['errors'][field] = message
+        res['barcode_conflict'] = True
+
     for i, raw in enumerate(raw_rows):
         raw = raw if isinstance(raw, dict) else {}
+        if legacy and raw.get('line_id'):
+            raw = _modern_row(raw)
         errors, warnings = {}, []
         row = {}
         for key, limit in TEXT_FIELDS.items():
             row[key] = _clean_text(raw.get(key))
             if len(row[key]) > limit:
                 errors[key] = f'At most {limit} characters.'
+            elif row[key].upper() in EXCEL_ERRORS:
+                errors[key] = f'The Excel cell shows the error {row[key]}. Correct the sheet or clear the cell.'
+        for key in CODE_FIELDS:
+            if SCIENTIFIC_RE.match(row[key]):
+                errors[key] = (f'{row[key]} is a shortened number: Excel dropped the last digits of this barcode. '
+                               f'Format the column as Text in Excel and enter the full barcode.')
         quantity = _number_text(raw.get('quantity'))
         if quantity:
             row['quantity'] = _parse_int(quantity, 'quantity', errors)
@@ -266,10 +384,14 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
             text = _number_text(raw.get(key))
             row[key] = _parse_money(text, key, errors) if text else None
         row['cost_given'] = 'cost_price' in raw
+        row['untouched'] = {f for f in NEW_FIELDS if f not in raw} if raw.get('line_id') else set()
         row['extra'] = _extra_items(raw)
         row['line'] = lines.get(str(raw.get('line_id') or '')) if raw.get('line_id') else None
         row['product'] = None
         row['created'] = True
+        row['revive'] = False
+        row['fill'] = {}  # codes an existing product had none of: saved on it
+        row['title'] = _named(row)
         for f in required:
             if f == 'name' and row['line'] is not None:
                 continue  # a saved row keeps its product
@@ -281,7 +403,8 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
             errors['secondary_barcode'] = 'Barcode 2 is the same as Barcode 1.'
         clean.append(row)
         results.append({'index': i, 'row_number': raw.get('row_number') or i + 1, 'errors': errors,
-                        'warnings': warnings, 'duplicate': False, 'match': None, 'generated_barcode': ''})
+                        'warnings': warnings, 'duplicate': False, 'match': None, 'generated_barcode': '',
+                        'barcode_conflict': bool(row['barcode']) and row['barcode'] == row['secondary_barcode']})
 
     # Rows reopened from this entry keep their product.
     for row, res in zip(clean, results):
@@ -307,22 +430,23 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
             if own is not None and info['pk'] == own.pk:
                 continue
             if info['archived']:
-                errs[f] = (f"{FIELD_LABELS[f]} {row[f]} belongs to {info['name']} ({info['sku']}), an archived "
-                           f"product. Restore it in Product Master or use another code.")
+                conflict(res, f, f"{FIELD_LABELS[f]} {row[f]} belongs to {info['name']} ({info['sku']}), an archived "
+                                 f"product. Restore it in Product Master or use another code.")
             elif info['pk'] is None:
-                errs[f] = f"{FIELD_LABELS[f]} {row[f]} is already used by {info['name']}."
+                conflict(res, f, f"{FIELD_LABELS[f]} {row[f]} is already used by {info['name']}.")
             elif own is not None:
-                errs[f] = f"{FIELD_LABELS[f]} {row[f]} already belongs to {info['name']} ({info['sku']})."
+                conflict(res, f, f"{FIELD_LABELS[f]} {row[f]} already belongs to {info['name']} ({info['sku']}).")
             else:
                 found[f] = info['pk']
         if len(set(found.values())) > 1:
-            errs['secondary_barcode'] = 'Barcode 1 and Barcode 2 belong to two different products.'
+            conflict(res, 'secondary_barcode', 'Barcode 1 and Barcode 2 belong to two different products.')
             continue
         if own is None and found:
             row['product_pk'] = next(iter(found.values()))
+            row['revive'] = any(owners[row[f]].get('revivable') for f in found)
         sku_hit = sku_owner.get(row['sku'].lower()) if row['sku'] else None
         if sku_hit is not None and (own is None or sku_hit.pk != own.pk) and 'sku' not in errs:
-            if sku_hit.is_deleted or not sku_hit.is_active:
+            if (sku_hit.is_deleted or not sku_hit.is_active) and not sku_hit.opening_revivable:
                 errs['sku'] = f'SKU {row["sku"]} belongs to an archived product ({sku_hit.name}).'
             elif own is not None:
                 errs['sku'] = f'SKU {row["sku"]} already belongs to {sku_hit.name}.'
@@ -330,25 +454,31 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
                 errs['sku'] = f'The barcode and the SKU point to two different products.'
             else:
                 row['product_pk'] = sku_hit.pk
+                row['revive'] = sku_hit.opening_revivable
         if row.get('product_pk'):
             matched_ids.add(row['product_pk'])
 
     # Name + model number + colour + size (never name alone) for rows still unmatched.
-    pending = [(r, s) for r, s in zip(clean, results) if r['product'] is None and not r.get('product_pk') and r['name']]
-    names = {r['name'].lower() for r, _ in pending}
-    by_name = {}
+    pending = [(r, s) for r, s in zip(clean, results) if r['product'] is None and not r.get('product_pk')
+               and any(r[f] for f in NAMING_FIELDS)]
+    names = {r['title'].lower() for r, _ in pending}
+    by_name, claimed = {}, set()
     for chunk in _chunks(names, 500):
         for p in Product.objects.annotate(l=Lower('name')).filter(l__in=chunk, is_active=True).only(
-                'name', 'sku', 'color', 'size', 'extra_data', 'variant_attributes'):
+                'name', 'sku', 'barcode', 'secondary_barcode', 'color', 'size', 'extra_data', 'variant_attributes'):
             by_name.setdefault(p.l, []).append(p)
     for row, res in pending:
-        cands = by_name.get(row['name'].lower(), [])
+        cands = by_name.get(row['title'].lower(), [])
         if not cands:
             continue
         if row['model_no']:
-            sig = _signature(row['name'], row['model_no'], row['color'], row['size'])
-            hits = [p for p in cands if _signature(p.name, _model_no(p), p.color, p.size) == sig]
+            sig = _signature(row['title'], row['model_no'], row['color'], row['size'])
+            # A different barcode makes it another item, however alike the rest is.
+            hits = [p for p in cands if _signature(p.name, _model_no(p), p.color, p.size) == sig
+                    and not any(row[f] and getattr(p, f) for f in CODE_FIELDS)
+                    and not (p.pk in claimed and any(row[f] for f in CODE_FIELDS))]
             if len(hits) == 1:
+                claimed.add(hits[0].pk)
                 row['product_pk'] = hits[0].pk
                 matched_ids.add(hits[0].pk)
                 continue
@@ -365,7 +495,7 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
     for row in clean:
         if row['product'] is None and row.get('product_pk'):
             row['product'] = products.get(row['product_pk'])
-            row['created'] = False
+            row['created'] = row['revive']
     product_ids = {r['product'].pk for r in clean if r['product'] is not None}
     held = _held_by_other_entries(product_ids, batch)
     valued = _opening_entry_products(product_ids)
@@ -390,22 +520,27 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
                 res['warnings'].append(f'Existing product {p.sku}: the quantity is added to its stock '
                                        f'({int(p.stock or 0)} now); its details are not changed.')
                 for f in CODE_FIELDS:
-                    if row[f] and row[f] not in (p.barcode, p.secondary_barcode) and f not in errs:
-                        res['warnings'].append(f'{FIELD_LABELS[f]} {row[f]} is not saved — the product keeps '
-                                               f'its own codes.')
+                    if not row[f] or f in errs or row['line'] is not None or (owners.get(row[f]) or {}).get('pk') == p.pk:
+                        continue
+                    if getattr(p, f):
+                        conflict(res, f, f'{p.name} ({p.sku}) already has {FIELD_LABELS[f]} {getattr(p, f)}, and '
+                                         f'this row says {row[f]}. Correct the row, or change the code in Product Master.')
+                    else:
+                        row['fill'][f] = row[f]
+                        res['warnings'].append(f'{FIELD_LABELS[f]} {row[f]} is added to the product, which had none.')
                 if p.pk in valued:
                     res['warnings'].append(f'Also valued in opening entry {valued[p.pk]} (Accounts).')
                 if (p.stock_source or '') == 'EXCEL_IMPORT':
                     res['warnings'].append('Its stock came from an Excel import; this adds more units.')
         else:
-            res['match'] = {'kind': 'new'}
+            res['match'] = {'kind': 'new', 'name': row['title']}
             if not row['name']:
-                code = next((f for f in (*CODE_FIELDS, 'sku') if row[f]), None)
-                if code is None:
-                    errs.setdefault('name', 'A Product Name, Barcode or SKU is required to identify the product.')
-                elif not errs:
-                    errs[code] = (f'No product has {FIELD_LABELS[code]} {row[code]}. Correct it, or enter a Product '
-                                  f'Name to add it as a new product.')
+                if not any(row[f] for f in NAMING_FIELDS):
+                    errs.setdefault('name', 'Nothing in this row says what the product is. Enter a Product Name, '
+                                            'Barcode, SKU, Model Number, Brand or Category.')
+                else:
+                    res['named'] = True
+                    res['warnings'].append(f'New product without a Product Name: it is listed as “{row["title"]}”.')
         # Codes repeated inside the sheet (Barcode 1 and Barcode 2 share one space).
         for f in CODE_FIELDS:
             code = row[f]
@@ -413,7 +548,8 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
                 continue
             key = code.lower()
             if key in seen_code and seen_code[key] is not res:
-                errs[f] = f"Same code as row {seen_code[key]['row_number']}."
+                conflict(res, f, f"{FIELD_LABELS[f]} {code} is already used in row {seen_code[key]['row_number']}. "
+                                 f"One barcode can belong to one product only.")
                 res['duplicate'] = True
             else:
                 seen_code[key] = res
@@ -425,9 +561,10 @@ def check_rows(raw_rows, *, auto_barcode=False, required=(), batch=None):
             else:
                 seen_sku[key] = res
         # A new item listed twice with nothing to tell the rows apart.
-        if (p is None or row['created']) and row['name'] and not row['barcode'] and not row['sku']:
-            sig = _signature(row['name'], row['model_no'], row['color'], row['size']) + (
-                row['brand'].lower(), row['category'].lower())
+        if ((p is None or row['created']) and any(row[f] for f in NAMING_FIELDS)
+                and not any(row[f] for f in (*CODE_FIELDS, 'sku'))):
+            sig = _signature(row['title'], row['model_no'], row['color'], row['size']) + tuple(
+                row[f].lower() for f in ('brand', 'category', 'sub_category', 'group', 'sub_group', 'product_type'))
             if sig in seen_sig:
                 errs.setdefault('name', f"Same item as row {seen_sig[sig]['row_number']} — combine the quantities "
                                         f"or tell them apart (model, colour, size or barcode).")
@@ -469,6 +606,8 @@ def summarize(clean, results):
     counts['barcode_1'] = sum(1 for c in clean if c['barcode'])
     counts['barcode_2'] = sum(1 for c in clean if c['secondary_barcode'])
     counts['generated_barcodes'] = sum(1 for r in results if r.get('generated_barcode'))
+    counts['barcode_conflicts'] = sum(1 for r in results if r.get('barcode_conflict'))
+    counts['named'] = sum(1 for r in results if r.get('named') and r['status'] != 'error')
     counts['missing_required'] = sum(1 for r in results if any('required' in m.lower() for m in r['errors'].values()))
     counts['no_quantity'] = sum(1 for c, r in zip(clean, results) if not c['quantity'] and 'quantity' not in r['errors'])
     counts['no_cost'] = sum(1 for c in clean if c['cost_price'] is None)
@@ -498,7 +637,7 @@ def _apply_product_details(product, row, masters, *, is_new):
     """A product this entry created takes the row's details. (Matched products never do.)"""
     category = masters['category'].get(row['category'].lower()) if row['category'] else None
     brand = masters['brand'].get(row['brand'].lower()) if row['brand'] else None
-    product.name = row['name'] or product.name
+    product.name = row['name'] or (row['title'] if is_new else product.name)
     if row['sku']:
         product.sku = row['sku']
     product.barcode = row['barcode'] or None
@@ -509,6 +648,7 @@ def _apply_product_details(product, row, masters, *, is_new):
     product.brand_name = (brand.name if brand else row['brand']) or None
     product.color = row['color'] or None
     product.size = row['size'] or None
+    product.frame_type = row['product_type'] or None
     product.rack_location = row['rack'] or None
     product.supplier_name = row['supplier'] or None
     if row['cost_price'] is not None:
@@ -525,14 +665,21 @@ def _apply_product_details(product, row, masters, *, is_new):
             data[key] = float(value)
         else:
             data.pop(key, None)
-    for key, field in (('model_no', 'model_no'), ('sub_category', 'product_type'), ('material', 'material'),
-                       ('batch_no', 'batch_no'), ('remarks', 'remarks')):
+    for key, field in EXTRA_DATA_FIELDS:
+        if field in row['untouched']:
+            continue
         if row[field]:
             data[key] = row[field]
         else:
             data.pop(key, None)
     data.update(row['extra'])
     product.extra_data = data
+
+
+# The Product columns _apply_product_details writes.
+DETAIL_COLUMNS = ['name', 'sku', 'barcode', 'secondary_barcode', 'category', 'category_name', 'brand', 'brand_name',
+                  'color', 'size', 'frame_type', 'rack_location', 'supplier_name', 'cost_price', 'retail_price',
+                  'wholesale_price', 'extra_data', 'opening_stock']
 
 
 def _line_cost(row, line=None):
@@ -558,11 +705,11 @@ def _create_products(rows, *, user, masters, auto_barcode):
             for row, code in zip(missing, reserve_product_barcodes(count=len(missing), avoid=avoid)):
                 row['barcode'] = code
                 row['barcode_generated'] = True
-    for row in rows:
-        row['attributes'] = {}
-    _assign_skus({'base_sku': '', 'name': ''}, rows, grouped=False)
+    skus = [{'name': row['title'], 'sku': row['sku'], 'attributes': {}} for row in rows]
+    _assign_skus({'base_sku': '', 'name': ''}, skus, grouped=False)
     products = []
-    for row in rows:
+    for row, named in zip(rows, skus):
+        row['sku'] = named['sku']
         p = Product(stock=0, opening_stock=row['quantity'], stock_source='OPENING_STOCK', created_by=user)
         _apply_product_details(p, row, masters, is_new=True)
         p.sku = row['sku']
@@ -570,6 +717,38 @@ def _create_products(rows, *, user, masters, auto_barcode):
         row['product'] = p
     Product.objects.bulk_create(products, batch_size=500)
     return products
+
+
+def _take_products(rows, *, masters, actor, batch, auto_barcode):
+    """Writes what these rows change on products that exist: a product brought back (see _revivable)
+    takes the row's details again; an existing one only gets the codes it had none of."""
+    revived = [r for r in rows if r['revive']]
+    filled = [r for r in rows if r['fill'] and not r['revive']]
+    history = []
+    missing = [r for r in revived if not r['barcode'] and not r['product'].barcode] if auto_barcode else []
+    if missing:
+        avoid = {r[f] for r in rows for f in CODE_FIELDS if r[f]}
+        for row, code in zip(missing, reserve_product_barcodes(count=len(missing), avoid=avoid)):
+            row['barcode'] = code
+    for row in revived:
+        p, old = row['product'], row['product'].barcode
+        row['sku'] = row['sku'] or p.sku
+        _apply_product_details(p, row, masters, is_new=True)
+        p.is_active, p.opening_stock = True, row['quantity']
+        if (p.barcode or None) != (old or None):
+            history.append((p, old, p.barcode))
+    for row in filled:
+        p = row['product']
+        for f, code in row['fill'].items():
+            history.append((p, getattr(p, f), code))
+            setattr(p, f, code)
+    if revived:
+        Product.objects.bulk_update([r['product'] for r in revived], [*DETAIL_COLUMNS, 'is_active'], batch_size=500)
+    if filled:
+        Product.objects.bulk_update([r['product'] for r in filled], list(CODE_FIELDS), batch_size=500)
+    BarcodeHistory.objects.bulk_create([
+        BarcodeHistory(product=p, old_barcode=old, new_barcode=new, changed_by=actor or 'Administrator',
+                       reason=f'Opening stock {batch.batch_number}') for p, old, new in history])
 
 
 def _resolve_warehouse(request, header):
@@ -626,7 +805,12 @@ def _totals(batch):
 
 
 def _layout(value):
-    return value if isinstance(value, dict) else {}
+    return {**(value if isinstance(value, dict) else {}), 'fields': LAYOUT_FIELDS}
+
+
+def _modern_columns(columns):
+    return [{**c, 'field': 'sub_category'} if isinstance(c, dict) and c.get('field') == 'product_type' else c
+            for c in columns or []]
 
 
 def _columns(value):
@@ -705,11 +889,13 @@ def post_opening_stock(raw_rows, *, method, request, auto_barcode=False, file_na
         batch.save()  # totals 0 for now: the journal is booked after commit, from the final save
         new_rows = [r for r in clean if r['product'] is None]
         new_products = _create_products(new_rows, user=user, masters=masters, auto_barcode=auto_barcode)
+        _take_products([r for r in clean if r['revive'] or r['fill']], masters=masters, actor=actor, batch=batch,
+                       auto_barcode=auto_barcode)
         lines = []
         for pos, row in enumerate(clean, start=1):
             lines.append(OpeningStockLine(
                 batch=batch, product=row['product'], position=pos, row_number=results[pos - 1]['row_number'],
-                created_product=row['product'] in new_products, quantity=row['quantity'], unit_cost=_line_cost(row),
+                created_product=row['created'], quantity=row['quantity'], unit_cost=_line_cost(row),
                 sale_price=row['sale_price'], mrp=row['mrp'], data=_line_data(row), created_by=user,
                 history=[{'at': timezone.now().isoformat(), 'by': actor, 'action': 'created',
                           'quantity': row['quantity']}],
@@ -763,10 +949,79 @@ def save_draft(raw_rows, *, method, request, draft_id=None, header=None, column_
     return batch
 
 
+def _short_of_stock(batch, deltas, lock=False):
+    """{product pk: on hand} for the products whose opening units can't be taken back in full
+    because they were sold or moved."""
+    from apps.company.models import BranchStock
+    cutting = sorted([pk for pk, d in deltas.items() if d < 0], key=str)
+    if not cutting:
+        return {}
+    products, rows = Product.all_objects.filter(pk__in=cutting), BranchStock.objects.filter(
+        product_id__in=cutting, branch=batch.branch)
+    if lock:
+        products, rows = products.select_for_update(), rows.select_for_update()
+    stock = {p.pk: p.stock for p in products.only('stock')}
+    held = {r.product_id: r.quantity for r in rows} if batch.branch_id else {}
+    return {pk: held.get(pk, stock.get(pk) or 0) for pk in cutting if held.get(pk, stock.get(pk) or 0) + deltas[pk] < 0}
+
+
+def _archive_unused(product_ids, batch, now):
+    """Products this entry created, now without stock or any other movement: archived, not deleted."""
+    if not product_ids:
+        return
+    other = set(StockLedger.objects.filter(product_id__in=product_ids).exclude(reference_id=batch.id)
+                .values_list('product_id', flat=True))
+    Product.objects.filter(pk__in=[pk for pk in product_ids if pk not in other], stock=0).update(
+        is_active=False, updated_at=now)
+
+
+def _line_deltas(lines):
+    deltas = {}
+    for l in lines:
+        if l.product_id:
+            deltas[l.product_id] = deltas.get(l.product_id, 0) - l.quantity
+    return deltas
+
+
+def delete_blockers(batch):
+    """Why a posted entry can't be deleted now: [message, …]."""
+    locked = entries_needing_review([batch]).get(batch.pk)
+    if locked:
+        return [locked]
+    lines = list(batch.lines.filter(is_deleted=False).select_related('product'))
+    short = _short_of_stock(batch, _line_deltas(lines))
+    return [f'{l.product.name} ({l.product.sku}): only {short[l.product_id]} of its {l.quantity} opening units are '
+            f'still on hand' for l in lines if l.product_id in short]
+
+
+def delete_opening_stock(batch, *, actor='', user=None, reason=''):
+    """Takes a posted entry back out: its units leave stock through reversing ledger rows (the
+    original ones stay), its journal is reversed by the accounting engine, the products it created
+    are archived unless something else moved them. Call inside a transaction."""
+    now = timezone.now()
+    lines = list(batch.lines.filter(is_deleted=False).select_related('product'))
+    deltas = _line_deltas(lines)
+    if _short_of_stock(batch, deltas, lock=True):
+        raise ValueError('Some of its units were sold or moved a moment ago. ' + '; '.join(delete_blockers(batch)[:5]))
+    batch.edited_at, batch.edited_by = now, actor
+    products = {l.product_id: l.product for l in lines if l.product_id}
+    _write_ledger({products[pk]: d for pk, d in deltas.items() if d}, batch, batch.branch, batch.warehouse,
+                  reference_number=f'{batch.batch_number}/D', append=True,
+                  notes=f'Opening stock {batch.batch_number} deleted: {reason}'.strip(': ')[:250])
+    for l in lines:
+        l.is_deleted, l.updated_by = True, user
+        l.history = list(l.history or []) + [{'at': now.isoformat(), 'by': actor, 'action': 'deleted',
+                                              'quantity': l.quantity, 'reason': reason}]
+    OpeningStockLine.all_objects.bulk_update(lines, ['is_deleted', 'history', 'updated_by'], batch_size=500)
+    _archive_unused([l.product_id for l in lines if l.created_product and l.product_id], batch, now)
+    batch.is_deleted, batch.updated_by = True, user
+    batch.save()
+    return {'products': len(products), 'units': sum(l.quantity for l in lines)}
+
+
 def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, header=None, column_layout=None,
                          required=(), revision=None):
     """Edits a posted entry. Stock moves by each row's difference only. Raises RowsInvalid."""
-    from apps.company.models import BranchStock
     from apps.masters.models import Brand, ProductCategory
 
     actor = _actor(request)
@@ -795,36 +1050,27 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
         for l in removed:
             if l.product_id:
                 deltas[l.product_id] = deltas.get(l.product_id, 0) - l.quantity
-        cutting = sorted([pk for pk, d in deltas.items() if d < 0], key=str)
-        if cutting:
-            list(Product.objects.select_for_update().filter(pk__in=cutting).values_list('pk', flat=True))
-            rows = {r.product_id: r.quantity for r in BranchStock.objects.select_for_update()
-                    .filter(product_id__in=cutting, branch=batch.branch)} if batch.branch_id else {}
-            stock = dict(Product.objects.filter(pk__in=cutting).values_list('pk', 'stock'))
-            short = {}
-            for pk in cutting:
-                on_hand = rows.get(pk, stock.get(pk) or 0) if batch.branch_id else (stock.get(pk) or 0)
-                if on_hand + deltas[pk] < 0:
-                    short[pk] = on_hand
-            if short:
-                extra = []
-                for row, res in zip(clean, results):
-                    line = row['line']
-                    if line is not None and line.product_id in short:
-                        res['errors']['quantity'] = (
-                            f'Only {short[line.product_id]} on hand now (the rest was sold or moved): the opening '
-                            f'quantity can go down by at most {short[line.product_id]}, to '
-                            f'{max(line.quantity - short[line.product_id], 0)}.')
-                        res['status'] = 'error'
-                for l in removed:
-                    if l.product_id in short:
-                        extra.append(f'{l.product.name} ({l.product.sku}) cannot be removed: only '
-                                     f'{short[l.product_id]} of its {l.quantity} opening units are still on hand.')
-                raise RowsInvalid(results, extra)
+        short = _short_of_stock(batch, deltas, lock=True)
+        if short:
+            extra = []
+            for row, res in zip(clean, results):
+                line = row['line']
+                if line is not None and line.product_id in short:
+                    res['errors']['quantity'] = (
+                        f'Only {short[line.product_id]} on hand now (the rest was sold or moved): the opening '
+                        f'quantity can go down by at most {short[line.product_id]}, to '
+                        f'{max(line.quantity - short[line.product_id], 0)}.')
+                    res['status'] = 'error'
+            for l in removed:
+                if l.product_id in short:
+                    extra.append(f'{l.product.name} ({l.product.sku}) cannot be removed: only '
+                                 f'{short[l.product_id]} of its {l.quantity} opening units are still on hand.')
+            raise RowsInvalid(results, extra)
 
         masters = {'category': _masters(ProductCategory, {r['category'] for r in clean}),
                    'brand': _masters(Brand, {r['brand'] for r in clean})}
         now = timezone.now()
+        legacy = _legacy(batch)
         batch.revision += 1
         batch.edited_at, batch.edited_by = now, actor
         reference = f'{batch.batch_number}/E{batch.revision}'
@@ -834,7 +1080,7 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
             line = row['line']
             if line is None:
                 continue
-            before = dict(line.data or {})
+            before = _modern_row(line.data) if legacy else dict(line.data or {})
             after = _line_data(row)
             changes = {k: [before.get(k, ''), v] for k, v in after.items() if str(before.get(k, '')) != str(v)}
             cost = _line_cost(row, line)
@@ -869,10 +1115,7 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
             line.updated_by = user
             changed_lines.append(line)
         if changed_products:
-            Product.objects.bulk_update(changed_products, [
-                'name', 'sku', 'barcode', 'secondary_barcode', 'category', 'category_name', 'brand', 'brand_name',
-                'color', 'size', 'rack_location', 'supplier_name', 'cost_price', 'retail_price', 'wholesale_price',
-                'extra_data', 'opening_stock'], batch_size=500)
+            Product.objects.bulk_update(changed_products, DETAIL_COLUMNS, batch_size=500)
         for l in removed:
             l.is_deleted = True
             l.history = list(l.history or []) + [
@@ -887,6 +1130,8 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
         new_rows = [r for r in clean if r['line'] is None and r['product'] is None]
         new_products = _create_products(new_rows, user=user, masters=masters, auto_barcode=auto_barcode)
         start = (max([l.position for l in live.values()] or [0]))
+        _take_products([r for r in clean if r['line'] is None and (r['revive'] or r['fill'])], masters=masters,
+                       actor=actor, batch=batch, auto_barcode=auto_barcode)
         added = []
         for row, res in zip(clean, results):
             if row['line'] is not None:
@@ -894,7 +1139,7 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
             start += 1
             added.append(OpeningStockLine(
                 batch=batch, product=row['product'], position=start, row_number=res['row_number'],
-                created_product=row['product'] in new_products, quantity=row['quantity'], unit_cost=_line_cost(row),
+                created_product=row['created'], quantity=row['quantity'], unit_cost=_line_cost(row),
                 sale_price=row['sale_price'], mrp=row['mrp'], data=_line_data(row), created_by=user,
                 history=[{'at': now.isoformat(), 'by': actor, 'action': 'added', 'revision': batch.revision,
                           'quantity': row['quantity']}]))
@@ -916,16 +1161,12 @@ def update_opening_stock(batch_id, raw_rows, *, request, auto_barcode=False, hea
         # cost the entry now states (quantities untouched; the old cost stays in the line history).
         for pk, cost in recost.items():
             StockLedger.objects.filter(reference_id=batch.id, product_id=pk).update(unit_cost=cost)
-        # A product this entry created and then removed, with no other movement: archived.
-        gone = [l.product_id for l in removed if l.created_product and l.product_id]
-        if gone:
-            other = set(StockLedger.objects.filter(product_id__in=gone).exclude(reference_id=batch.id)
-                        .values_list('product_id', flat=True))
-            Product.objects.filter(pk__in=[pk for pk in gone if pk not in other], stock=0).update(
-                is_active=False, updated_at=now)
+        _archive_unused([l.product_id for l in removed if l.created_product and l.product_id], batch, now)
         batch.entry_date, batch.remarks = head['entry_date'], head['remarks']
-        if column_layout is not None:
-            batch.column_layout = _layout(column_layout)
+        if legacy:
+            batch.source_columns = _modern_columns(batch.source_columns)
+        batch.column_layout = _layout(column_layout if column_layout is not None else
+                                      _modern_layout(batch.column_layout) if legacy else batch.column_layout)
         batch.updated_by = user
         _totals(batch)
         batch.save()
@@ -957,7 +1198,8 @@ def _product_row(p):
     return {
         'name': p.name or '', 'sku': p.sku or '', 'barcode': p.barcode or '',
         'secondary_barcode': p.secondary_barcode or '', 'category': p.category_name or '', 'brand': p.brand_name or '',
-        'product_type': str(data.get('sub_category') or ''), 'model_no': _model_no(p), 'color': p.color or '',
+        'sub_category': str(data.get('sub_category') or ''), 'group': str(data.get('group') or ''),
+        'sub_group': str(data.get('sub_group') or ''), 'product_type': p.frame_type or '', 'model_no': _model_no(p), 'color': p.color or '',
         'size': p.size or '', 'material': str(data.get('material') or ''), 'batch_no': str(data.get('batch_no') or ''),
         'rack': p.rack_location or '', 'supplier': p.supplier_name or '',
         'sale_price': money(p.retail_price), 'mrp': money(mrp) if mrp not in (None, '') else '',
@@ -966,24 +1208,27 @@ def _product_row(p):
 
 def batch_detail(batch, caps):
     out = batch_json(batch, caps)
-    out.update({'column_layout': batch.column_layout or {}, 'source_columns': batch.source_columns or [],
+    legacy = _legacy(batch)
+    out.update({'column_layout': _modern_layout(batch.column_layout) if legacy else batch.column_layout or {},
+                'source_columns': _modern_columns(batch.source_columns) if legacy else batch.source_columns or [],
                 'auto_barcode': batch.auto_barcode,
                 'review_required': entries_needing_review([batch]).get(batch.pk, '')})
     if batch.status == 'DRAFT':
-        rows = batch.draft_rows or []
+        rows = [_modern_row(r) for r in batch.draft_rows or []] if legacy else batch.draft_rows or []
         if not caps['view_cost']:
             rows = [{k: v for k, v in r.items() if k != 'cost_price'} for r in rows]
         out['rows'] = rows
         return out
     rows = []
     for l in batch.lines.filter(is_deleted=False).select_related('product').order_by('position'):
-        row = {k: v for k, v in (l.data or {}).items() if not k.startswith('_backfill')}
+        row = {k: v for k, v in (_modern_row(l.data) if legacy else l.data or {}).items()
+               if not k.startswith('_backfill')}
         p = l.product
         if l.created_product and p is not None:
             row.update(_product_row(p))  # the product as it is now, so an edit starts from the truth
         row.update({'line_id': str(l.pk), 'product_id': str(l.product_id) if l.product_id else None,
                     'created_product': l.created_product, 'quantity': str(l.quantity),
-                    'on_hand': int(p.stock or 0) if p is not None else None,
+                    'on_hand': int(p.stock or 0) if p is not None else None, 'row_number': l.row_number,
                     'product_sku': p.sku if p is not None else '', 'history': l.history or []})
         if caps['view_cost']:
             row['cost_price'] = _money(l.unit_cost)
@@ -999,12 +1244,61 @@ def batch_detail(batch, caps):
 # Excel parsing: the sheet as it is — every column, its heading and its order, blank columns
 # included. Nothing is interpreted beyond finding the header row and suggesting a mapping.
 # ---------------------------------------------------------------------------------------------
+def _counts_rows(values):
+    """A serial number column: 1, 2, 3… beside the items."""
+    filled = [v for v in values if v][:200]
+    return len(filled) >= 3 and filled[0] in ('0', '1') and all(v.isdigit() for v in filled) and sum(
+        1 for a, b in zip(filled, filled[1:]) if int(b) == int(a) + 1) >= 0.9 * (len(filled) - 1)
+
+
+def _suggest_mapping(headers, head_cells, rows):
+    """{field: column index} the headings (and, for an untitled colour column, the values) speak for."""
+    from apps.products.import_engine import _name_unnamed_columns, resolve_field_headers
+    found = resolve_field_headers(headers, HEADER_ALIASES, exact_only=WHOLE_HEADING_ONLY)
+    mapping = {field: headers.index(h) for field, h in found.items()}
+    if 'barcode' not in mapping:
+        for alias in CODE_HEADINGS:
+            i = next((i for i, h in enumerate(headers) if h.strip().lower() == alias and i not in mapping.values()
+                      and not _counts_rows([r['cells'][i] for r in rows])), None)
+            if i is not None:
+                mapping['barcode'] = i
+                break
+    if 'color' not in mapping:
+        named = _name_unnamed_columns(headers, head_cells, [r['cells'] for r in rows], HEADER_ALIASES)
+        mapping.update({'color': i for i, (a, b) in enumerate(zip(headers, named)) if a != b})
+    return mapping
+
+
+def _unsaved_formulas(path):
+    """How many formula cells hold no result (a file written by other software, never opened in
+    Excel): they read as blank, so a barcode built by a formula would go missing unnoticed."""
+    count = 0
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if re.match(r'xl/worksheets/[^/]+\.xml$', name):
+                    tail, budget = b'', MAX_FORMULA_SCAN
+                    with z.open(name) as f:
+                        while budget > 0 and (chunk := f.read(1 << 20)):
+                            budget -= len(chunk)
+                            data = tail + chunk
+                            count += len(re.findall(rb'</f>(?:<v\s*/>|<v></v>)?</c>', data))
+                            # Keep only an unfinished match, so nothing is counted twice.
+                            cut = data.rfind(b'</f>')
+                            tail = data[cut:] if cut >= 0 and b'</c>' not in data[cut:] and len(data) - cut < 64 else b''
+    except (zipfile.BadZipFile, OSError):
+        return 0
+    return count
+
+
 def parse_sheet_file(path, ext):
+    """A row is {row_number, cells, codes?}: `cells` as the sheet shows them, `codes` {column: number}
+    where a number cell's formatting changes how it looks (1028 shown as "1,028.00"), for columns
+    used as a barcode, SKU or model number."""
     import itertools
-    from apps.products.import_engine import (
-        HEADER_SCAN_ROWS, _find_header_row, _iter_raw_sheets, _unique_headers, resolve_field_headers,
-    )
+    from apps.products.import_engine import HEADER_SCAN_ROWS, _find_header_row, _iter_raw_sheets, _unique_headers
     sheets, budget = [], MAX_PARSE_ROWS
+    unsaved = _unsaved_formulas(path) if ext == 'xlsx' else 0
     for name, raw in _iter_raw_sheets(path, ext):
         head = list(itertools.islice(raw, HEADER_SCAN_ROWS))
         header_idx = _find_header_row(head, HEADER_ALIASES)
@@ -1015,24 +1309,83 @@ def parse_sheet_file(path, ext):
         headers = _unique_headers(head[header_idx])
         if not headers:
             continue
-        found = resolve_field_headers(headers, HEADER_ALIASES)
-        rows, truncated = [], False
+        rows, truncated, nulls, long_numbers, blank = [], False, 0, 0, 0
         for row_no, cells in enumerate(itertools.chain(head[header_idx + 1:], raw), start=header_idx + 2):
             cells = [(cells[i] if i < len(cells) else '') for i in range(len(headers))]
-            if not any(cells) or cells == head[header_idx][:len(headers)]:
-                continue  # blank line, or the header repeated at a page break
+            if cells == head[header_idx][:len(headers)]:
+                continue  # the header repeated at a page break
+            for i, v in enumerate(cells):
+                if v.upper() in NULL_CELLS:
+                    cells[i] = ''
+                    nulls += 1
+            if not any(cells):
+                blank += 1
+                if blank > MAX_BLANK_ROWS:
+                    break  # formatted but empty rows, up to a million of them, below the data
+                continue
+            blank = 0
             if budget <= 0:
                 truncated = True
                 break
-            rows.append({'row_number': row_no, 'cells': cells})
+            row = {'row_number': row_no, 'cells': [str(v) for v in cells]}
+            codes = {i: v.code for i, v in enumerate(cells) if getattr(v, 'code', v) != v}
+            if codes:
+                row['codes'] = codes
+            long_numbers += sum(1 for v in cells if getattr(v, 'rounded', False))
+            rows.append(row)
             budget -= 1
-        filled = [sum(1 for r in rows if r['cells'][i]) for i in range(len(headers))]
+        notes = []
+        if nulls:
+            notes.append(f'{nulls} cell(s) contain the word NULL (an empty value in a database export) and are read as blank.')
+        if unsaved:
+            notes.append(f'This file has {unsaved} formula cell(s) without a saved result, which read as blank. Open the '
+                         f'file in Excel, save it, and import it again.')
+        if long_numbers:
+            notes.append(f'{long_numbers} number(s) have more than 15 digits. Excel keeps only the first 15 of a number, '
+                         f'so check these barcodes; format the column as Text before typing long barcodes.')
+        mapping = _suggest_mapping(headers, head[header_idx][:len(headers)], rows)
+        samples = sum(1 for r in rows if r['cells'][mapping['name']].startswith(TEMPLATE_SAMPLE)) if 'name' in mapping else 0
+        if samples:
+            notes.append(f'{samples} of the template’s sample rows are still in this sheet. Remove them before saving.')
         sheets.append({
             'name': name, 'header_row': header_idx + 1, 'headers': headers, 'rows': rows, 'truncated': truncated,
-            'suggested_mapping': {field: headers.index(h) for field, h in found.items()},
-            'filled_counts': filled,
+            'suggested_mapping': mapping, 'notes': notes,
+            'filled_counts': [sum(1 for r in rows if r['cells'][i]) for i in range(len(headers))],
         })
     return sheets
+
+
+def template_workbook(*, view_cost=True):
+    """The sheet to fill in: TEMPLATE_FIELDS with three sample rows; code columns are text."""
+    from openpyxl import load_workbook
+    from openpyxl.styles import Font
+    keys = [k for k in TEMPLATE_FIELDS if view_cost or k != 'cost_price']
+    samples = [
+        dict(name='Black round frame', quantity=10, sale_price=1500, model_no='MOD-001', color='Black', barcode='1028',
+             secondary_barcode='8901234567890', category='Frames', sub_category='Acetate', group='Adult',
+             sub_group='Unisex', brand='Example Brand', product_type='Full Rim', cost_price=700),
+        dict(name='Leading zeros are kept', quantity=5, sale_price=2000, model_no='MOD-002', color='Brown',
+             barcode='001028', category='Frames', brand='Example Brand', cost_price=950),
+        dict(name='Blank cells stay blank', quantity=8, sale_price=1200, model_no='MOD-003'),
+    ]
+    for r in samples:
+        r['name'] = TEMPLATE_SAMPLE + r['name']
+    wb = load_workbook(io.BytesIO(export_workbook(
+        [{'key': k, 'label': TEMPLATE_LABELS.get(k, FIELD_LABELS[k])} for k in keys], samples)))
+    ws = wb.active
+    ws.freeze_panes = 'A2'
+    for idx, key in enumerate(keys, start=1):
+        letter = ws.cell(row=1, column=idx).column_letter
+        ws.column_dimensions[letter].width = max(16, ws.column_dimensions[letter].width)
+        for (cell,) in ws.iter_rows(min_row=2, max_row=1 + len(samples), min_col=idx, max_col=idx):
+            cell.font = Font(italic=True, color='808080')
+        if key in (*CODE_FIELDS, 'model_no'):
+            ws.column_dimensions[letter].number_format = '@'
+            for (cell,) in ws.iter_rows(min_row=2, max_row=1 + len(samples) + TEMPLATE_TEXT_ROWS, min_col=idx, max_col=idx):
+                cell.number_format = '@'
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def export_workbook(columns, rows, title='Opening Stock'):
@@ -1082,6 +1435,9 @@ def export_workbook(columns, rows, title='Opening Stock'):
 class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
     permission_classes = [StockOverviewPermission]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
+
+    def get_queryset(self):  # Delete Management finds the entry through this
+        return OpeningStockBatch.objects.all()
 
     def _caps(self):
         return capabilities(self.request.user)
@@ -1184,8 +1540,8 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
         if batch is None:
             return Response({'detail': 'Opening stock entry not found.'}, status=status.HTTP_404_NOT_FOUND)
         if batch.status != 'DRAFT':
-            return Response({'detail': 'Posted opening stock is never deleted. Edit the entry to change or remove '
-                                       'its rows — every change is kept in its history.'},
+            return Response({'detail': 'This entry is posted: deleting it reverses its stock and accounts, with a '
+                                       'reason. Use Delete in Opening Stock Entries.', 'code': 'action_not_allowed'},
                             status=status.HTTP_400_BAD_REQUEST)
         batch.is_deleted = True
         batch.save(update_fields=['is_deleted', 'updated_at'])
@@ -1207,8 +1563,43 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
             'default_warehouse_id': str(default.pk) if default is not None else None,
             'next_barcode': next_code, 'max_rows': MAX_ROWS,
             'fields': [{'key': k, 'label': label, 'kind': kind} for k, label, kind, _ in FIELD_SPECS],
-            'permissions': caps,
+            'permissions': caps, 'options': self._options(),
         })
+
+    def _options(self):
+        """Values to pick from: the masters, plus what products already use."""
+        from apps.masters.models import Brand, ProductCategory
+        active = Product.objects.filter(is_active=True)
+
+        def values(qs):
+            out = {}
+            for v in qs[:2000]:
+                v = str(v or '').strip()
+                if v:
+                    out.setdefault(v.lower(), v)
+            return sorted(out.values(), key=str.lower)
+
+        def used(key):
+            return values(active.annotate(v=KT(f'extra_data__{key}')).exclude(v__isnull=True).order_by()
+                          .values_list('v', flat=True).distinct())
+
+        def master(model, field):
+            names = values(model.objects.order_by('name').values_list('name', flat=True))
+            have = {n.lower() for n in names}
+            return names + [v for v in values(active.order_by().values_list(field, flat=True).distinct())
+                            if v.lower() not in have]
+        return {
+            'categories': master(ProductCategory, 'category_name'), 'brands': master(Brand, 'brand_name'),
+            'sub_categories': used('sub_category'), 'groups': used('group'), 'sub_groups': used('sub_group'),
+            'product_types': values(active.order_by().values_list('frame_type', flat=True).distinct()),
+        }
+
+    @action(detail=False, methods=['get'])
+    def template(self, request):
+        res = HttpResponse(template_workbook(view_cost=self._caps()['view_cost']),
+                           content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        res['Content-Disposition'] = 'attachment; filename="opening-stock-template.xlsx"'
+        return res
 
     @action(detail=False, methods=['post'])
     def parse(self, request):
@@ -1230,6 +1621,10 @@ class OpeningStockViewSet(RequestActorMixin, viewsets.GenericViewSet):
                 for chunk in upload.chunks():
                     out.write(chunk)
             sheets = parse_sheet_file(path, ext)
+        except ImportError:  # the server has no reader for the old .xls format
+            return Response({'detail': 'The old .xls format cannot be read here. Open the file in Excel, choose '
+                                       'Save As → Excel Workbook (.xlsx), and import that file.'},
+                            status=status.HTTP_400_BAD_REQUEST)
         except Exception:  # noqa: BLE001 — any unreadable workbook is the same answer to the user
             return Response({'detail': 'This file could not be read as a spreadsheet.'},
                             status=status.HTTP_400_BAD_REQUEST)

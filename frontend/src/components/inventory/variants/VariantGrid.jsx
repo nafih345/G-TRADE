@@ -99,12 +99,30 @@ const Row = memo(function Row({ row, index, columns, template, errs, selected, t
 });
 
 const VariantGrid = forwardRef(function VariantGrid({
-  rows, columns, errors, selected, onToggle, onToggleAll, onChange, onDuplicate, onDelete,
+  rows, columns: givenColumns, errors, selected, onToggle, onToggleAll, onChange, onDuplicate, onDelete,
   sort, onSort, onActiveRow, emptyState, height = 360,
   // Optional (Opening Stock): onPasteCells(rowIndex, colIndex, matrix) takes a pasted block of
   // tab/newline separated cells; readOnly locks every cell and hides the row actions.
-  onPasteCells, readOnly = false, footerHint
+  // onResizeColumn(key, px) adds a drag handle to each heading.
+  onPasteCells, readOnly = false, footerHint, onResizeColumn
 }, ref) {
+  // The column being dragged wider / narrower: { key, width }; handed over on release.
+  const [resizing, setResizing] = useState(null);
+  const columns = resizing ? givenColumns.map(c => (c.key === resizing.key ? { ...c, width: resizing.width } : c)) : givenColumns;
+  const startResize = (e, col) => {
+    e.preventDefault(); e.stopPropagation();
+    const from = e.clientX;
+    const width = (ev) => Math.min(600, Math.max(60, Math.round(col.width + ev.clientX - from)));
+    const el = e.currentTarget;
+    el.setPointerCapture?.(e.pointerId);
+    const onMove = (ev) => setResizing({ key: col.key, width: width(ev) });
+    const stop = () => {
+      el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerup', onUp); el.removeEventListener('pointercancel', stop);
+      setResizing(null);
+    };
+    const onUp = (ev) => { const w = width(ev); stop(); if (w !== col.width) onResizeColumn(col.key, w); };
+    el.addEventListener('pointermove', onMove); el.addEventListener('pointerup', onUp); el.addEventListener('pointercancel', stop);
+  };
   const scrollRef = useRef(null);
   const listRef = useRef(null);
   // Open combobox: { r, c, el, query }; hi = highlighted item index (-1 = none).
@@ -208,6 +226,7 @@ const VariantGrid = forwardRef(function VariantGrid({
         '& .vg-head, & .vg-row': { display: 'grid', alignItems: 'stretch', minWidth: totalWidth },
         '& .vg-head': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'action.hover', backdropFilter: 'blur(6px)', borderBottom: 1, borderColor: 'divider' },
         '& .vg-head .vg-cell': { fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: 0.3, color: 'text.secondary', px: 0.75, py: 0.75, userSelect: 'none', bgcolor: 'background.paper' },
+        '& .vg-resize': { position: 'absolute', right: 0, top: 0, bottom: 0, width: 8, cursor: 'col-resize', touchAction: 'none', '&:hover, &:focus-visible': { bgcolor: 'primary.main', opacity: 0.5, outline: 'none' } },
         '& .vg-sortable': { cursor: 'pointer', '&:hover': { color: 'primary.main' } },
         '& .vg-row': { position: 'absolute', left: 0, top: 0, height: ROW_H, borderBottom: 1, borderColor: 'divider' },
         '& .vg-row:hover': { bgcolor: 'action.hover' },
@@ -261,7 +280,7 @@ const VariantGrid = forwardRef(function VariantGrid({
               aria-sort={sort?.key === col.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
               onClick={() => onSort(col.key)}
               title="Sort"
-              style={{ justifyContent: col.align === 'right' ? 'flex-end' : 'flex-start' }}
+              style={{ justifyContent: col.align === 'right' ? 'flex-end' : 'flex-start', ...(onResizeColumn ? { position: 'relative', paddingRight: 10 } : {}) }}
             >
               {col.sublabel ? (
                 <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15, minWidth: 0 }}>
@@ -271,6 +290,16 @@ const VariantGrid = forwardRef(function VariantGrid({
               ) : col.label}
               {col.required && <span style={{ color: '#d32f2f', marginLeft: 2 }}>*</span>}
               {sort?.key === col.key && (sort.dir === 'asc' ? <AscIcon sx={{ fontSize: 13, ml: 0.25 }} /> : <DescIcon sx={{ fontSize: 13, ml: 0.25 }} />)}
+              {onResizeColumn && (
+                <span className="vg-resize" role="separator" aria-orientation="vertical" aria-label={`Resize ${col.label}`} tabIndex={0}
+                  title="Drag to change the width" data-testid={`vg-resize-${col.key}`}
+                  onPointerDown={(e) => startResize(e, col)} onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                    e.preventDefault(); e.stopPropagation();
+                    onResizeColumn(col.key, Math.min(600, Math.max(60, col.width + (e.key === 'ArrowRight' ? 10 : -10))));
+                  }} />
+              )}
             </div>
           ))}
           <div className="vg-cell vg-center">Actions</div>

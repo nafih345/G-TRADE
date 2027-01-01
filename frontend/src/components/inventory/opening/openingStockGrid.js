@@ -8,7 +8,8 @@ export const EXTRA_PREFIX = 'extra:';
 export const MAX_ROWS = 5000;
 
 // Same keys as the server's FIELD_SPECS. Default order and visibility follow the shop's usual sheet:
-// Product Name | Stock Quantity | Sale Price | Model Number | Color | Barcode 1 | Barcode 2.
+// Product Name | Stock Quantity | Sale Price | Model Number | Color | Barcode 1 | Barcode 2, then the
+// product's classification and cost. `list` names the meta.options list a column picks from.
 // Every column can be hidden; whether a row can be posted is checked separately (clientErrors, server).
 export const OS_FIELDS = [
   { key: 'name', label: 'Product Name', width: 220 },
@@ -18,11 +19,14 @@ export const OS_FIELDS = [
   { key: 'color', label: 'Color', width: 110 },
   { key: 'barcode', label: 'Barcode 1', width: 140, code: true },
   { key: 'secondary_barcode', label: 'Barcode 2', width: 140, code: true },
-  { key: 'cost_price', label: 'Purchase Price', width: 115, numeric: true, money: true, align: 'right', defaultHidden: true, cost: true },
+  { key: 'category', label: 'Product Category', width: 140, list: 'categories' },
+  { key: 'sub_category', label: 'Product Subcategory', width: 150, list: 'sub_categories' },
+  { key: 'group', label: 'Product Group', width: 130, list: 'groups' },
+  { key: 'sub_group', label: 'Product Subgroup', width: 140, list: 'sub_groups' },
+  { key: 'brand', label: 'Brand', width: 130, list: 'brands' },
+  { key: 'product_type', label: 'Product Type', width: 130, list: 'product_types' },
+  { key: 'cost_price', label: 'Cost / Purchase Price', width: 150, numeric: true, money: true, align: 'right', cost: true },
   { key: 'mrp', label: 'MRP', width: 100, numeric: true, money: true, align: 'right', defaultHidden: true },
-  { key: 'category', label: 'Product Category', width: 140, defaultHidden: true, list: 'categories' },
-  { key: 'brand', label: 'Brand', width: 130, defaultHidden: true, list: 'brands' },
-  { key: 'product_type', label: 'Product Type', width: 130, defaultHidden: true },
   { key: 'sku', label: 'SKU', width: 130, defaultHidden: true, code: true },
   { key: 'size', label: 'Size', width: 80, defaultHidden: true },
   { key: 'material', label: 'Material', width: 110, defaultHidden: true },
@@ -35,13 +39,19 @@ export const FIELD_KEYS = OS_FIELDS.map((f) => f.key);
 export const FIELD_BY_KEY = Object.fromEntries(OS_FIELDS.map((f) => [f.key, f]));
 // No default value for these: a hidden default would name products or add stock nobody typed.
 export const NO_DEFAULT_KEYS = ['name', 'quantity'];
-// What can identify a product on its own, without a Product Name.
-const IDENTIFIER_KEYS = ['barcode', 'secondary_barcode', 'sku'];
+// What says which product a row is, without a Product Name (the server's NAMING_FIELDS).
+const IDENTIFIER_KEYS = ['barcode', 'secondary_barcode', 'sku', 'model_no', 'brand', 'category', 'sub_category'];
+// Columns that take a number cell as the number itself (1028), not as Excel formats it ("1,028.00").
+const CODE_KEYS = ['barcode', 'secondary_barcode', 'sku', 'model_no'];
+export const MIN_WIDTH = 60;
+export const MAX_WIDTH = 600;
 // This column's heading in sheets exported before it was renamed: shown under the new name.
 const OLD_QUANTITY_HEADING = /^\s*purchase\s*(quantity|qty)\.?\s*$/i;
 export const isExtraKey = (key) => typeof key === 'string' && key.startsWith(EXTRA_PREFIX);
 export const extraKey = (header) => `${EXTRA_PREFIX}${header}`;
 export const fieldLabel = (key) => FIELD_BY_KEY[key]?.label || (isExtraKey(key) ? key.slice(EXTRA_PREFIX.length) : key);
+// "Color: At most 100 characters." — a message that already starts with the field's name stays as it is.
+export const fieldMessage = (key, message) => (String(message).startsWith(fieldLabel(key)) ? message : `${fieldLabel(key)}: ${message}`);
 
 // ------------------------------------------------------------------------------------- catalog
 // The columns the grid can show right now: the system fields plus any extra (sheet) columns.
@@ -62,8 +72,9 @@ export function buildCatalog({ extraHeaders = [], labels = {}, order = null, can
 }
 
 // --------------------------------------------------------------------------------- layout prefs
-// prefs = { layout: {order, hidden, shown}, required: [key…], defaults: {key: value} }.
-export const emptyPrefs = () => ({ layout: null, required: [], defaults: {} });
+// prefs = { layout: {order, hidden, shown}, required: [key…], defaults: {key: value}, widths: {key: px},
+// custom: [heading…] } — custom = columns the user added (kept as extra information on the product).
+export const emptyPrefs = () => ({ layout: null, required: [], defaults: {}, widths: {}, custom: [] });
 
 export function cleanPrefs(raw) {
   const p = raw && typeof raw === 'object' ? raw : {};
@@ -79,7 +90,36 @@ export function cleanPrefs(raw) {
       defaults[k] = String(v);
     }
   });
-  return { layout, required, defaults };
+  const widths = {};
+  Object.entries(p.widths || {}).forEach(([k, v]) => {
+    if (Number.isFinite(Number(v)) && Number(v) > 0) widths[k] = clampWidth(v);
+  });
+  const custom = Array.from(new Set((p.custom || []).filter((h) => typeof h === 'string' && h.trim())));
+  return { layout, required, defaults, widths, custom };
+}
+
+export const clampWidth = (px) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(Number(px) || 0)));
+export const setColumnWidth = (prefs, key, px) => {
+  const p = cleanPrefs(prefs);
+  return { ...p, widths: { ...p.widths, [key]: clampWidth(px) } };
+};
+
+// A column of the user's own, e.g. "Shelf life": null when the heading is blank or already a column.
+export function addCustomColumn(prefs, heading, columns) {
+  const name = String(heading || '').trim().slice(0, 120);
+  const taken = columns.some((c) => [c.label, c.fieldLabel, c.key].some((v) => String(v || '').toLowerCase() === name.toLowerCase())
+    || c.key.toLowerCase() === extraKey(name).toLowerCase());
+  if (!name || taken) return null;
+  const p = prefsFromColumns([...columns, { key: extraKey(name), visible: true }], prefs);
+  return { ...p, custom: [...p.custom, name] };
+}
+export function removeCustomColumn(prefs, heading) {
+  const p = cleanPrefs(prefs);
+  const key = extraKey(heading);
+  const drop = (list) => (list || []).filter((k) => k !== key);
+  const { [key]: _w, ...widths } = p.widths;
+  return { ...p, widths, custom: p.custom.filter((h) => h !== heading), required: drop(p.required),
+    layout: p.layout && { order: drop(p.layout.order), hidden: drop(p.layout.hidden), shown: drop(p.layout.shown) } };
 }
 
 // The catalog in the user's order with { visible, required, defaultValue } on each column.
@@ -87,7 +127,7 @@ export function resolveColumns(catalog, prefs) {
   const p = cleanPrefs(prefs);
   const required = new Set(p.required);
   return resolveLayout(p.layout, catalog).map((f) => ({
-    ...f, required: required.has(f.key), defaultValue: p.defaults[f.key] || '',
+    ...f, required: required.has(f.key), defaultValue: p.defaults[f.key] || '', width: p.widths[f.key] || f.width,
   }));
 }
 
@@ -98,6 +138,8 @@ export function prefsFromColumns(columns, prev) {
     layout: layoutFromResolved(columns, p.layout),
     required: columns.filter((c) => c.required).map((c) => c.key),
     defaults: Object.fromEntries(columns.filter((c) => c.defaultValue).map((c) => [c.key, c.defaultValue])),
+    widths: p.widths,
+    custom: p.custom,
   });
 }
 
@@ -158,6 +200,7 @@ export const setCell = (rows, rid, key, value) => rows.map((r) => {
   if (r._cells && r._colIndex && r._colIndex[key] !== undefined) {
     next._cells = [...r._cells];
     next._cells[r._colIndex[key]] = value;
+    if (r._codes) { next._codes = { ...r._codes }; delete next._codes[r._colIndex[key]]; }
   }
   return next;
 });
@@ -213,7 +256,7 @@ export function clientErrors(rows, columns, defaults = {}) {
       if (!String(r[c.key] ?? '').trim()) errs[c.key] = `${c.fieldLabel || c.label} is required.`;
     });
     if (!r.line_id && !errs.name && !['name', ...IDENTIFIER_KEYS].some((k) => String(r[k] ?? '').trim())) {
-      errs.name = 'A Product Name, Barcode or SKU is required to identify the product.';
+      errs.name = 'Nothing in this row says what the product is. Enter a Product Name, Barcode, SKU, Model Number, Brand or Category.';
     }
     const q = String(r.quantity ?? '').replace(/,/g, '').trim();
     if (q && !/^\d+$/.test(q)) errs.quantity = 'Enter a whole number.';
@@ -224,12 +267,13 @@ export function clientErrors(rows, columns, defaults = {}) {
 }
 
 // Rows to send: every data column (hidden ones too — hiding never drops data), plus line_id and
-// the row's position for messages.
-export function payloadRows(rows, defaults = {}, { canViewCost = true } = {}) {
+// the row's number for messages: its row in the Excel file (excelRows), else its place in the grid.
+export const rowNumber = (row, index, excelRows = false) => (excelRows && Number(row.row_number)) || index + 1;
+export function payloadRows(rows, defaults = {}, { canViewCost = true, excelRows = false } = {}) {
   const out = [];
   rows.forEach((r, i) => {
     if (isBlankRow(r, defaults)) return;
-    const p = { row_number: i + 1 };
+    const p = { row_number: rowNumber(r, i, excelRows) };
     dataKeys(r).forEach((k) => {
       if (!canViewCost && k === 'cost_price') return;
       p[k] = r[k] == null ? '' : String(r[k]);
@@ -298,21 +342,31 @@ export function mappingProblems(mapping) {
 // Grid rows from the sheet: each kept column's cell under its key. `_cells` keeps the original
 // cells (edits are written back into them) so the mapping can be changed later without losing data.
 export function rowsFromSheet(sheet, mapping) {
-  return sheet.rows.map((r) => remapRow({ _rid: newRid(), row_number: r.row_number, _cells: [...r.cells] }, mapping));
+  return sheet.rows.map((r) => remapRow({ _rid: newRid(), row_number: r.row_number, _cells: [...r.cells], _codes: r.codes }, mapping));
 }
 
 export function remapRow(row, mapping) {
   const next = { _rid: row._rid, row_number: row.row_number, _cells: row._cells, _colIndex: {} };
+  if (row._codes) next._codes = row._codes;
   if (row.line_id) next.line_id = row.line_id;
   mapping.forEach((m) => {
     const key = columnKey(m);
     if (!key) return;
-    next[key] = String(row._cells?.[m.index] ?? '');
+    const code = CODE_KEYS.includes(key) ? row._codes?.[m.index] : undefined;
+    next[key] = String(code ?? row._cells?.[m.index] ?? '');
     next._colIndex[key] = m.index;
   });
   return next;
 }
 export const remapRows = (rows, mapping) => rows.map((r) => (r._cells ? remapRow(r, mapping) : r));
+
+// Number cells whose Excel formatting differs from the code that is imported, in the mapped code
+// columns: [{ row, column, shown, code }] — shown side by side before anything is loaded.
+export function codeConversions(sheet, mapping) {
+  const cols = mapping.filter((m) => m.mode === 'field' && CODE_KEYS.includes(m.field));
+  return sheet.rows.flatMap((r) => cols.filter((m) => r.codes?.[m.index] !== undefined)
+    .map((m) => ({ row: r.row_number, column: m.header, shown: r.cells[m.index], code: r.codes[m.index] })));
+}
 
 // What the entry stores about the file's columns (shown again when it is reopened).
 export const sourceColumns = (mapping) => mapping.map((m) => ({
@@ -323,7 +377,7 @@ export const sourceColumns = (mapping) => mapping.map((m) => ({
 // file's own heading; system fields the file doesn't have follow, hidden (tick one to add it).
 // Product Name / Stock Quantity start visible so the rows can be completed, unless the user's own
 // layout hides them (`userHidden`).
-export function importCatalog(mapping, { canViewCost = true, userHidden = [] } = {}) {
+export function importCatalog(mapping, { canViewCost = true, userHidden = [], custom = [] } = {}) {
   const labels = {};
   const order = [];
   const extraHeaders = [];
@@ -334,7 +388,8 @@ export function importCatalog(mapping, { canViewCost = true, userHidden = [] } =
     order.push(key);
     if (m.mode === 'extra') extraHeaders.push(m.header);
   });
-  const catalog = buildCatalog({ extraHeaders, labels, order, canViewCost });
+  const catalog = buildCatalog({ extraHeaders: [...extraHeaders, ...custom.filter((h) => !extraHeaders.includes(h))],
+    labels, order, canViewCost });
   const start = new Set([...order, ...['name', 'quantity'].filter((k) => !userHidden.includes(k))]);
   return {
     catalog,
@@ -352,6 +407,48 @@ export const extraHeadersOf = (rows) => {
   rows.forEach((r) => Object.keys(r).forEach((k) => { if (isExtraKey(k)) seen.add(k.slice(EXTRA_PREFIX.length)); }));
   return [...seen];
 };
+
+// ------------------------------------------------------------------------------ import report
+// What happened to every row of the imported sheet, in its order. `removed` = [{ row, reason, conflict,
+// duplicate }] taken out before saving; `posted` = the other rows are saved (else: the last check).
+export function importReport(rows, results, removed = [], { posted = false, defaults = {} } = {}) {
+  const lines = [];
+  rows.forEach((r, i) => {
+    if (isBlankRow(r, defaults)) return;
+    const res = results[r._rid] || {};
+    const errors = posted ? [] : Object.entries(res.errors || {}).map(([k, m]) => fieldMessage(k, m));
+    lines.push({
+      number: rowNumber(r, i, true), data: r, failed: errors.length > 0,
+      result: errors.length ? 'Failed' : posted ? 'Imported' : 'Ready',
+      reason: (errors.length ? errors : res.warnings || []).join(' '),
+      duplicate: Boolean(res.duplicate), conflict: Boolean(res.barcode_conflict),
+    });
+  });
+  removed.forEach(({ row, reason, duplicate, conflict }) => lines.push({
+    number: rowNumber(row, 0, true), data: row, failed: true, result: 'Not imported', reason,
+    duplicate: Boolean(duplicate), conflict: Boolean(conflict),
+  }));
+  lines.sort((a, b) => a.number - b.number);
+  const failed = lines.filter((x) => x.failed);
+  return {
+    lines, total: lines.length, imported: posted ? lines.length - failed.length : 0, failed: failed.length,
+    conflicts: failed.filter((x) => x.conflict).length,
+    duplicates: failed.filter((x) => x.duplicate && !x.conflict).length,
+    invalid: failed.filter((x) => !x.duplicate && !x.conflict).length,
+  };
+}
+
+// The report as a sheet: the row number, what happened and why, then the row as it was.
+export function reportSheet(report, columns) {
+  return {
+    columns: [{ key: 'excel_row', label: 'Excel Row' }, { key: 'result', label: 'Result' }, { key: 'reason', label: 'Reason / Note' },
+      ...columns.map((c) => ({ key: c.key, label: c.label }))],
+    rows: report.lines.map((l) => ({
+      ...Object.fromEntries(columns.map((c) => [c.key, l.data[c.key] ?? ''])),
+      excel_row: String(l.number), result: l.result, reason: l.reason,
+    })),
+  };
+}
 
 // The server's per-row results keyed by grid row id, for the rows that were sent.
 export function resultsByRid(rows, results, defaults = {}) {

@@ -2,10 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  OS_FIELDS, addRows, applyDefaults, blankRow, buildCatalog, clientErrors, cleanPrefs, duplicateRow, gridTotals,
-  importCatalog, initialMapping, isBlankRow, mappingProblems, parseClipboard, pasteBlock, payloadRows,
-  prefsFromColumns, remapRows, removeRows, reorderColumns, resolveColumns, resultsByRid, rowsFromSheet,
-  setCell, setColumnDefault, setColumnRequired, setColumnVisible, setMapping, sourceColumns,
+  OS_FIELDS, addCustomColumn, addRows, applyDefaults, blankRow, buildCatalog, clientErrors, cleanPrefs, codeConversions, duplicateRow, gridTotals,
+  importCatalog, importReport, initialMapping, isBlankRow, mappingProblems, parseClipboard, pasteBlock, payloadRows,
+  prefsFromColumns, remapRows, removeCustomColumn, removeRows, reorderColumns, reportSheet, resolveColumns, resultsByRid, rowsFromSheet,
+  setCell, setColumnDefault, setColumnWidth, setColumnRequired, setColumnVisible, setMapping, sourceColumns,
 } from '../../components/inventory/opening/openingStockGrid.js';
 
 const USER_HEADERS = ['Product Name', 'Stock Quantity', 'Sale Price', 'Model Number', 'Color', 'Barcode 1', 'Barcode 2'];
@@ -15,6 +15,7 @@ const userSheet = (rows) => ({
   suggested_mapping: { name: 0, quantity: 1, sale_price: 2, model_no: 3, color: 4, barcode: 5, secondary_barcode: 6 },
   filled_counts: USER_HEADERS.map((_, c) => rows.filter((r) => r[c]).length),
 });
+const REST = ['category', 'sub_category', 'group', 'sub_group', 'brand', 'product_type', 'cost_price'];
 const visibleKeys = (cols) => cols.filter((c) => c.visible).map((c) => c.key);
 
 // ------------------------------------------------------------------ multiple items / rows
@@ -82,10 +83,9 @@ test('totals count only rows with data', () => {
 });
 
 // ------------------------------------------------------------------ column customization
-test('default layout is the shop sheet; purchase price starts off', () => {
+test('default layout is the shop sheet, then classification and cost', () => {
   const cols = resolveColumns(buildCatalog(), null);
-  assert.deepEqual(visibleKeys(cols), ['name', 'quantity', 'sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode']);
-  assert.equal(cols.find((c) => c.key === 'cost_price').visible, false);
+  assert.deepEqual(visibleKeys(cols), ['name', 'quantity', 'sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode', ...REST]);
   assert.equal(cols.find((c) => c.key === 'quantity').label, 'Stock Quantity');
   assert.ok(!cols.some((c) => c.required || c.locked)); // nothing is compulsory
 });
@@ -112,7 +112,7 @@ test('Product Name and Stock Quantity are switched on and off independently and 
   cols = setColumnVisible(cols, 'name', false);
   assert.deepEqual(visibleKeys(reopen()).slice(0, 2), ['quantity', 'sale_price']);
   cols = setColumnVisible(cols, 'quantity', false);
-  assert.deepEqual(visibleKeys(reopen()), ['sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode']);
+  assert.deepEqual(visibleKeys(reopen()), ['sale_price', 'model_no', 'color', 'barcode', 'secondary_barcode', ...REST]);
   cols = setColumnVisible(cols, 'name', true);
   assert.deepEqual(visibleKeys(reopen()).slice(0, 2), ['name', 'sale_price']);
   cols = setColumnVisible(cols, 'quantity', true);
@@ -231,6 +231,60 @@ test('server results attach to the rows that were sent', () => {
   assert.equal(by.a.status, 'ok');
   assert.equal(by.c.status, 'error');
   assert.equal(by.b, undefined);
+});
+
+// --------------------------------------------------------- barcodes, widths, own columns, report
+const codeSheet = {
+  headers: ['Serial', 'BAR CODE', 'Model', 'Qty'],
+  rows: [{ row_number: 2, cells: ['1', '1,028.00', 'M1', '3'], codes: { 1: '1028' } },
+    { row_number: 3, cells: ['2', '001028', 'M2', '1'] }, { row_number: 5, cells: ['3', '', 'M3', '2'] }],
+  suggested_mapping: { barcode: 1, model_no: 2, quantity: 3 }, filled_counts: [3, 2, 3, 3],
+};
+
+test('a formatted number is imported as the barcode it is, shown side by side, and can be corrected', () => {
+  let mapping = initialMapping(codeSheet);
+  assert.deepEqual(codeConversions(codeSheet, mapping), [{ row: 2, column: 'BAR CODE', shown: '1,028.00', code: '1028' }]);
+  let rows = rowsFromSheet(codeSheet, mapping);
+  assert.deepEqual(rows.map((r) => r.barcode), ['1028', '001028', '']);
+  rows = setCell(rows, rows[0]._rid, 'barcode', '77');
+  mapping = setMapping(mapping, 1, { field: 'secondary_barcode' });
+  rows = remapRows(rows, mapping);
+  assert.deepEqual(rows.map((r) => [r.barcode, r.secondary_barcode]), [[undefined, '77'], [undefined, '001028'], [undefined, '']]);
+  assert.deepEqual(Object.keys(clientErrors(rows, [])), []); // no name needed
+});
+
+test('rows of a file are sent and reported under their Excel row numbers', () => {
+  const rows = rowsFromSheet(codeSheet, initialMapping(codeSheet));
+  assert.deepEqual(payloadRows(rows, {}, { excelRows: true }).map((r) => r.row_number), [2, 3, 5]);
+  assert.deepEqual(payloadRows(rows).map((r) => r.row_number), [1, 2, 3]);
+  const results = { [rows[1]._rid]: { errors: { barcode: 'Taken.' }, barcode_conflict: true } };
+  const before = importReport(rows, results);
+  assert.deepEqual(before.lines.map((l) => [l.number, l.result]), [[2, 'Ready'], [3, 'Failed'], [5, 'Ready']]);
+  const after = importReport([rows[0], rows[2]], {}, [{ row: rows[1], reason: 'Barcode 1: Taken.', conflict: true }], { posted: true });
+  assert.deepEqual([after.total, after.imported, after.failed, after.conflicts, after.duplicates, after.invalid], [3, 2, 1, 1, 0, 0]);
+  const file = reportSheet(after, [{ key: 'barcode', label: 'BAR CODE' }]);
+  assert.deepEqual(file.rows[1], { barcode: '001028', excel_row: '3', result: 'Not imported', reason: 'Barcode 1: Taken.' });
+});
+
+test('column widths are kept with the layout, within limits', () => {
+  let prefs = setColumnWidth(cleanPrefs(null), 'barcode', 222.4);
+  prefs = setColumnWidth(prefs, 'name', 5);
+  prefs = prefsFromColumns(setColumnVisible(resolveColumns(buildCatalog(), prefs), 'color', false), prefs);
+  const again = resolveColumns(buildCatalog(), JSON.parse(JSON.stringify(prefs)));
+  assert.deepEqual(['barcode', 'name', 'brand'].map((k) => again.find((c) => c.key === k).width), [222, 60, 130]);
+});
+
+test('a column of the user’s own can be added once, filled, and removed', () => {
+  const cols = resolveColumns(buildCatalog(), null);
+  assert.equal(addCustomColumn(null, ' ', cols), null);
+  assert.equal(addCustomColumn(null, 'brand', cols), null);
+  const prefs = addCustomColumn(null, 'Shelf life', cols);
+  const catalog = buildCatalog({ extraHeaders: prefs.custom });
+  const last = resolveColumns(catalog, prefs).filter((c) => c.visible).at(-1);
+  assert.deepEqual([last.key, last.label], ['extra:Shelf life', 'Shelf life']);
+  assert.equal(addCustomColumn(prefs, 'shelf LIFE', resolveColumns(catalog, prefs)), null);
+  const gone = removeCustomColumn(prefs, 'Shelf life');
+  assert.deepEqual([gone.custom, gone.layout.order.includes('extra:Shelf life')], [[], false]);
 });
 
 test('every field has a label and a width', () => {

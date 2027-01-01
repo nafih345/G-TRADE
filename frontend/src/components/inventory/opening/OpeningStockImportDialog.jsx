@@ -9,11 +9,11 @@ import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import { CloudUpload as UploadIcon } from '@mui/icons-material';
-import { parseOpeningFile } from '../../purchasing/stock/stockApi';
+import { CloudUpload as UploadIcon, Download as DownloadIcon } from '@mui/icons-material';
+import { downloadOpeningTemplate, parseOpeningFile } from '../../purchasing/stock/stockApi';
 import { apiErrorMessage } from '../../../utils/apiError';
 import { notify } from '../../../utils/notify';
-import { OS_FIELDS, initialMapping, mappingProblems, setMapping } from './openingStockGrid';
+import { OS_FIELDS, codeConversions, initialMapping, mappingProblems, setMapping } from './openingStockGrid';
 
 const MODE_EXTRA = '__extra__';
 const MODE_IGNORE = '__ignore__';
@@ -32,6 +32,7 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
   const remapOnly = Boolean(current?.sheet) && !parsed;
   const fields = OS_FIELDS.filter((f) => canViewCost || !f.cost);
   const problems = useMemo(() => mappingProblems(mapping), [mapping]);
+  const converted = useMemo(() => (sheet ? codeConversions(sheet, mapping) : []), [sheet, mapping]);
 
   React.useEffect(() => {
     if (open) {
@@ -97,7 +98,7 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
               {busy ? 'Reading the sheet…' : 'Drop the opening stock sheet here, or click to choose'}
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              .xlsx, .xls or .csv · up to 5,000 rows · the file's own columns, headings and order are kept
+              .xlsx or .csv · up to 5,000 rows · the file's own columns, headings and order are kept
             </Typography>
             <input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv" data-testid="os-import-file"
               onChange={(e) => readFile(e.target.files?.[0])} />
@@ -116,6 +117,7 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
               )}
               <Chip size="small" label={`${kept} of ${mapping.length} columns kept`} color="primary" variant="outlined" />
             </Stack>
+            {(sheet.notes || []).map((n) => <Alert key={n} severity="warning" sx={{ mb: 1.5 }}>{n}</Alert>)}
             {sheet.truncated && <Alert severity="warning" sx={{ mb: 1.5 }}>Only the first 5,000 rows were read. Load the rest as a second entry.</Alert>}
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               Each column of the file, in the file's order. Matching headings are mapped automatically; anything else is
@@ -160,9 +162,23 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
                 </TableBody>
               </Table>
             </TableContainer>
+            {converted.length > 0 && (
+              <Alert severity="info" sx={{ mt: 1.5 }} data-testid="os-code-check">
+                {converted.length} code(s) are numbers that Excel shows with number formatting. The number itself is imported:
+                <Box component="table" sx={{ mt: 0.5, fontSize: 12.5, '& td, & th': { pr: 3, textAlign: 'left' } }}>
+                  <thead><tr><th>Excel row</th><th>Column</th><th>Shown in Excel</th><th>Imported as</th></tr></thead>
+                  <tbody>
+                    {converted.slice(0, 8).map((c) => (
+                      <tr key={`${c.row}-${c.column}`}><td>{c.row}</td><td>{c.column}</td><td>{c.shown}</td><td><b>{c.code}</b></td></tr>
+                    ))}
+                  </tbody>
+                </Box>
+                {converted.length > 8 && `…and ${converted.length - 8} more.`}
+              </Alert>
+            )}
             {problems.noIdentifier && (
               <Alert severity="warning" sx={{ mt: 1.5 }}>
-                No column is mapped to Product Name, Barcode or SKU. Every row needs one of them to say which product it is.
+                No column is mapped to Product Name, Barcode, SKU, Model Number, Brand or Category. Every row needs one of them to say which product it is.
               </Alert>
             )}
             {problems.noQuantity && (
@@ -179,6 +195,8 @@ export default function OpeningStockImportDialog({ open, onClose, onApply, curre
         )}
       </DialogContent>
       <DialogActions>
+        {!sheet && <Button startIcon={<DownloadIcon />} disabled={busy} data-testid="os-template"
+          onClick={() => downloadOpeningTemplate().catch((err) => notify(apiErrorMessage(err, 'The template could not be downloaded.')))}>Download Template</Button>}
         {sheet && !remapOnly && <Button onClick={() => { setParsed(null); setMap([]); }} disabled={busy}>Choose another file</Button>}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} disabled={busy}>Cancel</Button>

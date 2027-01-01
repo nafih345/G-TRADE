@@ -8,18 +8,19 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
   Alert, Box, Breadcrumbs, Button, Card, Chip, IconButton, Link, Stack, Tab, Table, TableBody, TableCell,
-  TableContainer, TableHead, TableRow, Tabs, Tooltip, Typography,
+  Dialog, DialogActions, DialogContent, DialogTitle, TableContainer, TableHead, TableRow, Tabs, Tooltip, Typography,
 } from '@mui/material';
 import {
   AddBox as NewIcon, Edit as EditIcon, History as HistoryIcon, Inventory as OverviewIcon, Visibility as ViewIcon,
-  DeleteOutline as DiscardIcon, PlayArrow as ContinueIcon,
+  DeleteOutline as DiscardIcon, PlayArrow as ContinueIcon, Download as DownloadIcon,
 } from '@mui/icons-material';
 import OpeningStockEditor from '../components/inventory/opening/OpeningStockEditor';
 import {
-  discardOpeningDraft, fetchOpeningBatches, fetchOpeningMeta, fetchStockFacets, formatDateTime, formatMoney, formatQty,
+  discardOpeningDraft, exportOpeningGrid, fetchOpeningBatches, fetchOpeningMeta, formatDateTime, formatMoney, formatQty,
 } from '../components/purchasing/stock/stockApi';
 import { apiErrorMessage } from '../utils/apiError';
 import { notify } from '../utils/notify';
+import { confirmDelete } from '../utils/deleteManager';
 
 const OVERVIEW_URL = '/inventory/stock-overview?source=OPENING_STOCK';
 
@@ -29,17 +30,17 @@ export default function OpeningStock() {
   const entryId = params.get('entry') || null;
   const startEditing = params.get('mode') === 'edit';
   const [meta, setMeta] = useState(null);
-  const [facets, setFacets] = useState(null);
   const [metaError, setMetaError] = useState('');
   const [batches, setBatches] = useState(null);
   const [editorKey, setEditorKey] = useState(0);
+  const [imported, setImported] = useState(null); // { batch, report, file } of the import just saved
   const caps = meta?.permissions || {};
   const canSave = Boolean(caps.adjust_stock);
 
-  useEffect(() => {
+  const loadMeta = useCallback(() => {
     fetchOpeningMeta().then(setMeta).catch((err) => setMetaError(apiErrorMessage(err, 'Could not load opening stock settings.')));
-    fetchStockFacets().then(setFacets).catch(() => setFacets(null));
   }, []);
+  useEffect(() => { loadMeta(); }, [loadMeta]);
   const loadBatches = useCallback(() => {
     fetchOpeningBatches().then(setBatches).catch(() => setBatches([]));
   }, []);
@@ -56,6 +57,8 @@ export default function OpeningStock() {
   const onSaved = (batch, info = {}) => {
     window.dispatchEvent(new Event('optical_stock_updated'));
     loadBatches();
+    if (!info.draft) loadMeta(); // new categories, groups… join the lists
+    if (info.report) setImported({ batch, report: info.report, file: info.reportFile });
     if (info.draft) {
       if (batch?.id && batch.id !== entryId) go({ entry: batch.id });
       return;
@@ -75,6 +78,16 @@ export default function OpeningStock() {
     } catch (err) {
       notify(apiErrorMessage(err));
     }
+  };
+
+  // Posted: the standard delete dialog (reason, what it reverses, what blocks it).
+  const remove = async (b) => {
+    const done = await confirmDelete({ docType: 'inventory.opening_stock', id: b.id, label: 'Opening Stock', number: b.batch_number, party: b.file_name || '' });
+    if (!done) return;
+    window.dispatchEvent(new Event('optical_stock_updated'));
+    loadBatches();
+    loadMeta();
+    if (entryId === b.id) go({ tab: 'entries' });
   };
 
   const drafts = (batches || []).filter((b) => b.status === 'DRAFT');
@@ -116,8 +129,8 @@ export default function OpeningStock() {
       {tab === 'entry' && meta && (
         <OpeningStockEditor
           key={`${entryId || 'new'}-${editorKey}`}
-          meta={meta} facets={facets} entryId={entryId} startEditing={startEditing}
-          onSaved={onSaved} onClose={entryId ? () => go({ tab: 'entries' }) : null}
+          meta={meta} entryId={entryId} startEditing={startEditing}
+          onSaved={onSaved} onClose={entryId ? () => go({ tab: 'entries' }) : null} onDelete={remove}
         />
       )}
       {tab === 'entries' && (
@@ -156,6 +169,7 @@ export default function OpeningStock() {
                         <>
                           <Tooltip title="View"><IconButton size="small" onClick={() => openEntry(b.id)}><ViewIcon fontSize="small" /></IconButton></Tooltip>
                           <Tooltip title={b.review_required || 'Edit'}><span><IconButton size="small" disabled={!canSave || Boolean(b.review_required)} onClick={() => openEntry(b.id, 'edit')} data-testid={`os-edit-${b.batch_number}`}><EditIcon fontSize="small" /></IconButton></span></Tooltip>
+                          <Tooltip title="Delete"><span><IconButton size="small" color="error" disabled={!canSave} onClick={() => remove(b)} data-testid={`os-delete-${b.batch_number}`}><DiscardIcon fontSize="small" /></IconButton></span></Tooltip>
                         </>
                       )}
                     </TableCell>
@@ -169,6 +183,36 @@ export default function OpeningStock() {
           </TableContainer>
         </Card>
       )}
+      <Dialog open={Boolean(imported)} onClose={() => setImported(null)} maxWidth="md" fullWidth>
+        {imported && <>
+          <DialogTitle sx={{ fontWeight: 800 }}>Import result — {imported.batch.batch_number}</DialogTitle>
+          <DialogContent dividers data-testid="os-import-result">
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
+              <Chip label={`Excel rows ${imported.report.total}`} />
+              <Chip color="success" label={`Imported ${imported.report.imported}`} />
+              <Chip color={imported.report.failed ? 'error' : 'default'} label={`Not imported ${imported.report.failed}`} />
+              <Chip variant="outlined" label={`Duplicates ${imported.report.duplicates}`} />
+              <Chip variant="outlined" label={`Invalid ${imported.report.invalid}`} />
+              <Chip variant="outlined" label={`Barcode conflicts ${imported.report.conflicts}`} />
+            </Stack>
+            {imported.report.failed === 0
+              ? <Alert severity="success">Every row of the file was imported.</Alert>
+              : (
+                <Box sx={{ maxHeight: 320, overflowY: 'auto' }}>
+                  {imported.report.lines.filter((l) => l.failed).slice(0, 200).map((l, i) => (
+                    <Typography key={i} variant="body2">• Excel row {l.number}: {l.reason}</Typography>
+                  ))}
+                  {imported.report.failed > 200 && <Typography variant="body2" color="text.secondary">…the rest are in the report.</Typography>}
+                </Box>
+              )}
+          </DialogContent>
+          <DialogActions>
+            <Button startIcon={<DownloadIcon />} data-testid="os-import-report"
+              onClick={() => exportOpeningGrid(imported.file).catch((err) => notify(apiErrorMessage(err, 'The report could not be downloaded.')))}>Download report</Button>
+            <Button variant="contained" onClick={() => setImported(null)}>Close</Button>
+          </DialogActions>
+        </>}
+      </Dialog>
     </Box>
   );
 }

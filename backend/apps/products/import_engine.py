@@ -172,7 +172,7 @@ def _header_words(text):
     return re.findall(r'[a-z0-9]+', re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', str(text)).lower())
 
 
-def resolve_field_headers(headers, aliases_map=None):
+def resolve_field_headers(headers, aliases_map=None, exact_only=EXACT_ONLY_ALIASES):
     """
     Map each logical field to the one real header it matches, computed once per sheet.
     Two global passes (not one pass per field): every field's *exact* alias match is
@@ -199,7 +199,7 @@ def resolve_field_headers(headers, aliases_map=None):
         if field in resolved:
             continue
         for alias in aliases:
-            if alias in EXACT_ONLY_ALIASES:
+            if alias in exact_only:
                 continue
             wanted = set(_header_words(alias))
             # "Supplier Code" is a code, not the supplier.
@@ -268,6 +268,28 @@ def _number_text(value, spec):
     return text + ('%' if percent else '')
 
 
+class NumberText(str):
+    """A number cell as the sheet shows it. `code` is the number itself, for a column that holds
+    barcodes: 1028 formatted with decimals shows "1,028.00" but is the code 1028. Zeros the format
+    adds (00000) and quoted text around them ("F-"000) are part of the code. `rounded`: more than
+    the 15 digits Excel keeps, so the last ones may be wrong."""
+    code = ''
+    rounded = False
+
+
+def _number_cell(value, number_format, spec):
+    text = NumberText(_number_text(value, spec) if spec else _cell_text(value))
+    whole = isinstance(value, int) or value.is_integer()
+    code = _cell_text(value)
+    if whole and value >= 0:
+        quoted = re.fullmatch(r'(?:"([^"]*)")?(0+)(?:"([^"]*)")?', (number_format or '').split(';')[0])
+        if quoted:
+            code = f"{quoted[1] or ''}{code.zfill(len(quoted[2]))}{quoted[3] or ''}"
+    text.code = code
+    text.rounded = whole and abs(value) >= 10 ** 15
+    return text
+
+
 def _sheet_cells(ws):
     """Rows of a read-only sheet as the text the sheet shows, not the raw stored value."""
     formats = {}    # style id -> parsed format; a workbook has a few dozen styles, not one per cell
@@ -281,7 +303,7 @@ def _sheet_cells(ws):
                 if style_id not in formats:
                     formats[style_id] = _numeric_format(cell.number_format)
                 spec = formats[style_id]
-                cells.append(_number_text(value, spec) if spec else _cell_text(value))
+                cells.append(_number_cell(value, cell.number_format, spec))
             else:
                 cells.append(_cell_text(value))
         yield cells

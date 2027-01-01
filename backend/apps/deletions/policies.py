@@ -799,6 +799,54 @@ class StockAdjustmentPolicy(Policy):
         return super().perform(obj, action, ctx)
 
 
+class OpeningStockPolicy(Policy):
+    key = 'inventory.opening_stock'
+    label = 'Opening Stock'
+    module = 'inventory'
+    api_path = '/api/inventory/opening-stock/'
+    viewset_path = 'apps.inventory.opening_stock.OpeningStockViewSet'
+    party_label = 'File'
+
+    def describe(self, obj):
+        return {'number': obj.batch_number or 'Draft', 'party': obj.file_name or '', 'date': obj.entry_date,
+                'amount': None, 'status': f'{obj.product_count} items, {obj.total_quantity} units'}
+
+    def state(self, obj):
+        return DRAFT if obj.status == 'DRAFT' else POSTED
+
+    def actions(self, obj, state):
+        return [DELETE] if state == DRAFT else [REVERSE]
+
+    def dependencies(self, obj, state, request=None):
+        from apps.inventory.opening_stock import delete_blockers
+        if state == DRAFT:
+            return []
+        found = delete_blockers(obj)
+        deps = [dep('Opening stock', text, True) for text in found[:10]]
+        if len(found) > 10:
+            deps.append(dep('Opening stock', f'and {len(found) - 10} more item(s)', True))
+        return deps
+
+    def effects(self, obj, state, action):
+        if state == DRAFT:
+            return ['The draft is discarded. Nothing was posted from it.']
+        return [f'{obj.total_quantity} unit(s) of {obj.product_count} item(s) leave stock with reversing movements '
+                f'(the original movements stay in the stock history).',
+                'The entry’s journal is reversed.',
+                'Products this entry created are archived, unless they were also bought, sold or moved. Importing the '
+                'same items again brings them back.']
+
+    def perform(self, obj, action, ctx):
+        from apps.inventory.opening_stock import delete_opening_stock
+        if action == REVERSE:
+            user = ctx.user if getattr(ctx.user, 'is_authenticated', False) else None
+            result = delete_opening_stock(obj, actor=(ctx.actor or '')[:150], user=user, reason=ctx.reason)
+            return {'new_status': 'REVERSED', 'removed': True, **result}
+        obj.is_deleted = True
+        obj.save(update_fields=['is_deleted', 'updated_at'])
+        return {'new_status': 'DELETED', 'removed': True}
+
+
 class WarehouseTransferPolicy(Policy):
     key = 'inventory.transfer'
     label = 'Stock Transfer'
@@ -967,7 +1015,7 @@ POLICIES = [
     RetailDocumentPolicy(), SalesReceiptPolicy(), SalesReturnPolicy(),
     WholesaleInvoicePolicy(), WholesaleOrderPolicy(), WholesaleQuotationPolicy(), WholesaleReturnPolicy(),
     PurchaseOrderPolicy(), PurchaseEntryPolicy(), LensPurchaseOrderPolicy(), PurchaseReturnPolicy(), SupplierPolicy(),
-    StockAdjustmentPolicy(), WarehouseTransferPolicy(),
+    StockAdjustmentPolicy(), OpeningStockPolicy(), WarehouseTransferPolicy(),
     JournalPolicy(),
     AppointmentPolicy(), SavedReportPolicy(),
 ]
