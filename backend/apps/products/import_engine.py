@@ -290,6 +290,29 @@ def _number_cell(value, number_format, spec):
     return text
 
 
+class CodeText(str):
+    """A code read from a number cell. `shown`: the text the sheet shows, where that differs, which is
+    what imports before 2027-01-01 took for the code. `rounded`: see NumberText."""
+    shown = ''
+    rounded = False
+
+
+# The columns whose numbers are codes, not amounts.
+CODE_FIELDS = ('barcode', 'secondary_barcode', 'sku', 'base_sku', 'model_no', 'model_number')
+BARCODE_HEADER_RE = re.compile(r'(?i)bar[\s_-]*code')
+
+
+def _code_cell(text):
+    """1028 under the format #,##0.00 shows "1,028.00"; in a column of codes it is 1028."""
+    code = getattr(text, 'code', text)
+    if (code == text and not getattr(text, 'rounded', False)) or '.' in code:
+        return text
+    cell = CodeText(code)
+    cell.shown = str(text) if code != text else ''
+    cell.rounded = text.rounded
+    return cell
+
+
 def _sheet_cells(ws):
     """Rows of a read-only sheet as the text the sheet shows, not the raw stored value."""
     formats = {}    # style id -> parsed format; a workbook has a few dozen styles, not one per cell
@@ -416,11 +439,18 @@ def iter_sheet_streams(file_path, ext, aliases_map=None):
             body += list(itertools.islice(raw, INFER_SAMPLE_ROWS))
             headers = _name_unnamed_columns(headers, header_cells, body, aliases_map)
 
-        def rows(headers=headers, header_cells=header_cells, body=body, raw=raw, start=header_idx + 2):
+        resolved = resolve_field_headers(headers, aliases_map)
+        codes = {resolved.get(f) for f in CODE_FIELDS} | {h for h in headers if BARCODE_HEADER_RE.search(h)}
+
+        def rows(headers=headers, header_cells=header_cells, body=body, raw=raw, start=header_idx + 2, codes=codes):
             for row_no, cells in enumerate(itertools.chain(body, raw), start=start):
                 if cells[:len(headers)] == header_cells:
                     continue    # header repeated at a page break in a printed report
-                yield row_no, {h: (cells[i] if i < len(cells) else '') for i, h in enumerate(headers)}
+                row = {h: (cells[i] if i < len(cells) else '') for i, h in enumerate(headers)}
+                for h in codes:
+                    if row.get(h):
+                        row[h] = _code_cell(row[h])
+                yield row_no, row
         yield sheet_name, headers, rows()
 
 
@@ -673,6 +703,30 @@ def _legacy_target(state, base_sku, signature, barcode, colour_key=None):
     return None
 
 
+def _misread_identity(row_dict, resolved):
+    """The row's identity as imports before 2027-01-01 read it: a code in a number cell was taken as
+    shown, 1028 as "1,028". None when that makes no difference."""
+    shown = {h: v.shown for h, v in row_dict.items() if getattr(v, 'shown', '')}
+    return _identity({**row_dict, **shown}, resolved) if shown else None
+
+
+def _misread_target(state, signature, misread, base_sku):
+    """
+    (sku, repeat) of the product such an import made for this row, or None. Re-importing the file
+    then corrects that product's barcode, where it would otherwise make a second product.
+    """
+    old_base = misread['sku'] or base_sku
+    old = misread['signature']
+    for target in (misread['sku'] or misread['barcode'], f"{old_base[:130]}-{_short_hash(*old[:4])}", f"{old_base[:130]}-{_short_hash(*old)}"):
+        first = state.file_rows.get(target)
+        if first is not None:
+            if _same_product(first, signature):
+                return target, True
+        elif target and state.products.get(target) is False:
+            return target, False
+    return None
+
+
 def _file_target(state, base_sku, signature, row_index, barcode='', colour_key=None):
     """
     (sku this row writes, whether an earlier row of this file is the same item). Several
@@ -753,12 +807,17 @@ def _classify(row_index, row_dict, resolved, strategy, state, where=None):
                     error_type='VALIDATION_FAILED', message=", ".join(errors))
 
     owner = state.barcodes.get(barcode) if barcode else None
+    misread = _misread_identity(row_dict, resolved)
+    if misread and not owner and not sku:
+        owner = state.barcodes.get(misread['barcode'])    # the product is known by the misread code
     base_sku = sku or (owner[1] if owner else barcode) or f"SKU-{_short_hash(*signature[:3])}"
     # Where an import that couldn't read an untitled colour column kept its value: "Column N".
     colour_header = resolved.get('color_code')
     colour_key = (f"Column {list(row_dict).index(colour_header) + 1}"
                   if colour_header and colour_header in row_dict else None)
     target, repeat = _file_target(state, base_sku, signature, row_index, barcode, colour_key)
+    if misread and not repeat and state.products.get(target) is not False:
+        target, repeat = _misread_target(state, signature, misread, base_sku) or (target, repeat)
     if repeat:
         return _repeat_plan(state, target, name, barcode, file_stock, where)
 
@@ -782,6 +841,10 @@ def _classify(row_index, row_dict, resolved, strategy, state, where=None):
                         message=f"Duplicate Barcode. Barcode: {barcode}. Existing Product: {owner[0]} ({owner[1]})")
         else:
             barcode = ''
+
+    if barcode and getattr(row_dict.get(resolved.get('barcode')), 'rounded', False):
+        note = '. '.join(t for t in (note, f"Check barcode {barcode}: Excel keeps only the first 15 digits of a number. "
+                                           f"Format the column as Text for longer codes") if t)
 
     category = get('category') or 'Frames'
     supplier = get('supplier')
@@ -825,6 +888,9 @@ def _classify(row_index, row_dict, resolved, strategy, state, where=None):
             plan['payload']['name'] = f"{name} (Duplicate)"[:255]
         else:
             plan.update(kind='update', counter='updated', replace=strategy == 'REPLACE')
+            if barcode and misread and misread['barcode'] != barcode and \
+                    state.barcodes.get(misread['barcode'], ('', ''))[1] == target:
+                plan['note'] = f"Barcode {misread['barcode']}, misread by an earlier import, is corrected to {barcode}"
             if color and state.colours.get(target) == '':
                 plan['note'] = '. '.join(t for t in (
                     note, f"Imported earlier without its colour; colour {color} is now filled in") if t)
