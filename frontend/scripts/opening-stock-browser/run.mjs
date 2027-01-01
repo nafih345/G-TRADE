@@ -100,6 +100,8 @@ const open = async (hash) => { // a fresh load each time, so nothing is left ove
   await send('Page.navigate', { url: `${APP}/#/inventory/opening-stock${hash}` });
 };
 const editorShows = (number, chip) => waitFor(`${number} shown as ${chip}`, `$t('os-number')?.textContent === '${number}' && $chip() === '${chip}'`);
+// Entries and the user's rights arrive in separate answers; Edit is off until both are there.
+const canEdit = (number) => waitFor(`Edit of ${number} to be on`, `$t('os-edit-${number}')?.disabled === false`);
 const showCost = async () => { // for a layout that hides the cost under Customize Columns
   if (await page(`return $heads().includes('Cost / Purchase Price');`)) return;
   await page(`$press($t('os-columns'));`);
@@ -137,6 +139,7 @@ try {
   step = 'list of entries';
   await open('?tab=entries');
   await waitFor('entries', `$t('os-entries')?.querySelectorAll('tbody tr').length >= 4`);
+  await canEdit(GOOD);
   const list = await page(`return [...$t('os-entries').querySelectorAll('tbody tr')].map((r) => r.cells[0].textContent).sort();`);
   check('only this client’s entries are listed', list, [GOOD, NOT_REBUILT, CORRECTED, FLAGGED]);
   check('another client’s entry is not listed', list.includes(OTHER_CLIENT), false);
@@ -162,7 +165,7 @@ try {
 
   step = 'edit a rebuilt entry';
   await open('?tab=entries');
-  await waitFor('entries', `$t('os-edit-${GOOD}')`);
+  await canEdit(GOOD);
   await page(`$press($t('os-edit-${GOOD}'));`);
   await editorShows(GOOD, 'Editing');
   await showCost();
@@ -212,6 +215,7 @@ try {
   await shot('5-posted');
   await open('?tab=entries');
   await waitFor('five entries', `$t('os-entries')?.querySelectorAll('tbody tr').length === 5`);
+  await canEdit(GOOD);
   check('the posted draft is the only new entry and can be edited', await page(`const rows = (await $api('GET', '${LIST}')).data.filter((b) => !${JSON.stringify(Object.values(entries))}.includes(b.id));
     return [rows.length, rows[0].status, rows[0].total_quantity, Number(rows[0].total_value), rows[0].review_required, $t('os-edit-' + rows[0].batch_number).disabled];`), [1, 'POSTED', 5, 700, '', false]);
 
