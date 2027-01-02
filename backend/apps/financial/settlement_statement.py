@@ -298,7 +298,8 @@ def _customer_entries(party_id, branch_ids):
 def _dealer_entries(party_id, branch_ids):
     from apps.financial.accounting_catalog import is_credit_method
     from apps.sales.models import WholesaleInvoice, WholesalePaymentCollection, WholesaleReturn
-    from .supplier_credits import bill_settlements
+    from .dealer_credits import billed_invoices, note_credits
+    from .supplier_credits import _outside, bill_settlements
     invoices = WholesaleInvoice.objects.filter(dealer_id=party_id)
     if branch_ids is not None:
         invoices = invoices.filter(branch_id__in=[str(b) for b in branch_ids])
@@ -307,8 +308,12 @@ def _dealer_entries(party_id, branch_ids):
     numbers = {i.invoice_number for i in invoices}
     cols = [c for c in WholesalePaymentCollection.objects.filter(dealer_id=party_id).order_by('payment_date', 'created_at', 'receipt_number')
             if not is_credit_method(c.payment_method) and money(c.amount_paid) > 0]
-    returns = [r for r in WholesaleReturn.objects.filter(invoice_number__in=numbers)
-               if 'replace' not in (r.action_taken or '').lower() and money(r.return_amount) > 0]
+    returns = [r for r in WholesaleReturn.objects.filter(invoice_number__in=numbers) if note_credits(r)]
+    # A credit note whose bill is cancelled stays on the customer's account.
+    loose = [r for r in WholesaleReturn.objects.filter(dealer_id=party_id).exclude(invoice_number__in=numbers)
+             if note_credits(r) and not _outside(r.branch_id, branch_ids)]
+    billed = billed_invoices(r.invoice_number for r in loose) if loose else {}
+    returns += [r for r in loose if r.invoice_number not in billed]
     settled_by = {}
     for c in cols:
         if c.invoice_number:

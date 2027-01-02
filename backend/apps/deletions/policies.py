@@ -488,13 +488,20 @@ class WholesaleReturnPolicy(Policy):
     def state(self, obj):
         return POSTED
 
+    def dependencies(self, obj, state, request=None):
+        from apps.financial.supplier_credits import credit_usage_of
+        return [dep('Credit applied', f'{number} ({money(amount)})', True, 'Reverse that adjustment voucher first.')
+                for number, amount in credit_usage_of('credit_note', obj.pk)[:20]]
+
     def effects(self, obj, state, action):
         return ['The return is voided and its credit note journal reversed (the reversal stays in the books).',
                 'Stock is not changed by this action — adjust it in Stock Overview if the goods did come back.']
 
     def perform(self, obj, action, ctx):
         if action == VOID:
-            obj.delete()   # soft delete: the posting rule reverses the credit note of a deleted return
+            from apps.sales.views import keeping_applied_advances
+            with keeping_applied_advances(obj, obj.return_number, 'Voiding'):
+                obj.delete()   # soft delete: the posting rule reverses the credit note of a deleted return
             return {'new_status': 'VOIDED', 'removed': True}
         return super().perform(obj, action, ctx)
 

@@ -2952,9 +2952,11 @@ class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScope
                     # paid stays as recorded, only the due follows the new total.
                     WholesaleInvoice.all_objects.filter(pk=old.pk).update(paid_amount=old.paid_amount)
                     shift_wholesale_paid(old.pk, Decimal('0'))
-                elif not was_billing:
-                    # A cancelled bill coming back takes its receipts back from the advances.
-                    check_dealer_credits(invoice.dealer, f'Billing {invoice.invoice_number} again')
+                # A cancelled bill coming back takes its receipts and credit notes back from the
+                # advances; one that owes more takes more of its credit notes.
+                action = f"{'Changing' if was_billing else 'Billing'} {invoice.invoice_number}{'' if was_billing else ' again'}"
+                for dealer in {old.dealer_id: old.dealer, invoice.dealer_id: invoice.dealer}.values():
+                    check_dealer_credits(dealer, action)
             self._sync_stock(invoice, was_billing=was_billing)
             if applied:
                 invoice.refresh_from_db()
@@ -2984,6 +2986,17 @@ class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScope
             qs = qs.filter(invoice_number=invoice_number)
         return qs
 
+@contextmanager
+def keeping_applied_advances(document, number, verb):
+    """A dealer's on-account receipt / credit note already applied to a bill can't change under it."""
+    from apps.financial.dealer_credits import check_dealer_credits
+    with transaction.atomic():
+        dealer = Dealer.all_objects.select_for_update().get(pk=document.dealer_id)
+        yield
+        with accounting_refusals():
+            check_dealer_credits(dealer, f'{verb} {number}')
+
+
 class WholesalePaymentCollectionViewSet(BranchScopedViewSetMixin, viewsets.ModelViewSet):
     show_unassigned_to_unrestricted = True
     """Branch-scoped (P1 Task 5): a receipt follows the branch of the invoice it pays."""
@@ -3003,23 +3016,12 @@ class WholesalePaymentCollectionViewSet(BranchScopedViewSetMixin, viewsets.Model
                 from apps.common.branch_context import require_branch_permitted
                 require_branch_permitted(self.request, parent.branch_id,
                                          'That invoice belongs to a branch you cannot use.')
-        with self._keeping_applied_advances(serializer.instance, 'Changing'):
+        with keeping_applied_advances(serializer.instance, serializer.instance.receipt_number, 'Changing'):
             serializer.save()
 
     def perform_destroy(self, instance):
-        with self._keeping_applied_advances(instance, 'Deleting'):
+        with keeping_applied_advances(instance, instance.receipt_number, 'Deleting'):
             instance.delete()
-
-    @contextmanager
-    def _keeping_applied_advances(self, receipt, verb):
-        """An on-account receipt already applied to a bill can't be changed under it."""
-        from apps.financial.dealer_credits import check_dealer_credits
-        with transaction.atomic():
-            dealer = Dealer.all_objects.select_for_update().get(pk=receipt.dealer_id)
-            number = receipt.receipt_number
-            yield
-            with accounting_refusals():
-                check_dealer_credits(dealer, f'{verb} {number}')
 
 
 class WholesaleReturnViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):
@@ -3043,5 +3045,6 @@ class WholesaleReturnViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, views
                 from apps.common.branch_context import require_branch_permitted
                 require_branch_permitted(self.request, parent.branch_id,
                                          'That invoice belongs to a branch you cannot use.')
-        serializer.save()
+        with keeping_applied_advances(serializer.instance, serializer.instance.return_number, 'Changing'):
+            serializer.save()
 

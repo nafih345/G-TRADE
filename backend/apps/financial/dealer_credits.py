@@ -1,11 +1,14 @@
-"""Wholesale customer (Dealer) advances that can be applied to bills.
+"""Wholesale customer (Dealer) advances and credit notes that can be applied to bills.
 
 An advance is money on the customer's receivable that no bill has taken yet:
 
   * voucher    — an opening advance (party_openings.py), or a manual Receipt / Journal Voucher that
                  credits the customer's ledger by more than the bills it names;
   * collection — a receipt kept On Account, or one whose wholesale bill was cancelled afterwards
-                 (the money stays on the customer's account).
+                 (the money stays on the customer's account);
+  * credit_note — a credit note / return (sales.WholesaleReturn) beyond what its own bill still owed:
+                 a note on a paid bill, or the whole note once that bill is cancelled or gone. What
+                 the bill could take already lowers its due (settlements.open_bills).
 
 Money given back or charged by a manual voucher on the customer's ledger (a refund) uses up the
 advances, oldest first, so it can't also be applied to a bill.
@@ -22,14 +25,16 @@ from decimal import Decimal
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import LedgerEntry
+from .models import JournalEntry, LedgerEntry
 from .services import AccountingError, money
 from .supplier_credits import _credit_usage, _outside, bill_settlements, credit_usage_of
 
 ZERO = Decimal('0.00')
 INVOICE_KIND = 'wholesale_invoice'
+NOTE_KIND = 'credit_note'
 _NOT_ADVANCE_EVENTS = ('opening_entry', 'opening_balance')
 _CANCELLED = ('cancelled', 'canceled', 'void')
+_NOT_BILLED = (*_CANCELLED, 'draft')
 
 
 def _voucher_rows(dealer):
@@ -75,6 +80,49 @@ def _collections(dealer):
     return [(c, c.invoice_number or '') for c in rows if not c.invoice_number or c.invoice_number in cancelled]
 
 
+def note_credits(ret):
+    """True when a wholesale return credits the customer (a replacement moves no money)."""
+    return 'replace' not in (ret.action_taken or '').lower() and money(ret.return_amount) > 0
+
+
+def billed_invoices(numbers):
+    """{invoice number: WholesaleInvoice} of the live bills among these numbers."""
+    from apps.sales.models import WholesaleInvoice
+    return {i.invoice_number: i for i in WholesaleInvoice.objects.filter(invoice_number__in=set(numbers))
+            if (i.status or '').strip().lower() not in _NOT_BILLED and money(i.grand_total) > 0}
+
+
+def _credit_notes(dealer):
+    """[(credit note, amount its own bill could not take, that bill is live)]."""
+    from apps.sales.models import WholesaleReturn
+    mine = [r for r in WholesaleReturn.objects.filter(dealer_id=dealer.pk) if note_credits(r)]
+    if not mine:
+        return []
+    bills = billed_invoices(r.invoice_number for r in mine)
+    on_bill = defaultdict(list)
+    for r in WholesaleReturn.objects.filter(invoice_number__in=list(bills)).order_by('return_date', 'created_at'):
+        if note_credits(r):
+            on_bill[r.invoice_number].append(r)
+    spare = {}
+    for number, notes in on_bill.items():
+        room = max(money(bills[number].grand_total) - money(bills[number].paid_amount), ZERO)
+        for r in notes:  # the earlier notes went on the bill first
+            taken = min(money(r.return_amount), room)
+            room -= taken
+            spare[r.pk] = money(r.return_amount) - taken
+    rows = [(r, spare.get(r.pk, money(r.return_amount)), r.invoice_number in bills) for r in mine]
+    return [row for row in rows if row[1] > 0]
+
+
+def _booked_notes(note_ids):
+    """Ids of the credit notes whose journal is live."""
+    if not note_ids:
+        return set()
+    return {str(i) for i in JournalEntry.objects.filter(
+        source_module='sales', source_event='wholesale_return', status='POSTED', is_reversal=False,
+        reference_id__in=[str(n) for n in note_ids]).values_list('reference_id', flat=True)}
+
+
 def finish_rows(party_id, rows, taken_back, branch_ids=None):
     """Advance rows with what is used / available, oldest first, and the used ones that no longer
     exist: (rows, gone). `taken_back` (refunds) uses the advances up, oldest first."""
@@ -101,7 +149,7 @@ def refuse_overused(rows, gone, action):
     bad = [r for r in rows if r['overused'] > Decimal('0.004')] + gone
     if bad:
         names = ', '.join(sorted({n for r in bad for n, _ in credit_usage_of(r['kind'], r['id'])}))[:200]
-        raise AccountingError(f"{action} would undo an advance that {names or 'an adjustment'} has already applied "
+        raise AccountingError(f"{action} would undo an advance or credit that {names or 'an adjustment'} has already applied "
                               f"to bills. Reverse that adjustment first.")
 
 
@@ -121,6 +169,17 @@ def dealer_credits(dealer, branch_ids=None, include_gone=False):
                      'ref': bill, 'amount': money(c.amount_paid), '_branch': c.branch_id,
                      'narration': f'Received against {bill} (bill cancelled)' if bill
                      else ' · '.join(x for x in ('On account', c.payment_method, c.reference_note) if x)[:200]})
+    notes = _credit_notes(dealer)
+    # The check after a change (include_gone) runs before the books catch up on commit, so it goes
+    # by the notes alone; only what is on the books can be picked.
+    booked = None if include_gone else _booked_notes([r.pk for r, _, _ in notes])
+    for r, amount, billed in notes:
+        if booked is not None and str(r.pk) not in booked:
+            continue
+        rows.append({'kind': NOTE_KIND, 'id': str(r.pk), 'number': r.return_number, 'date': r.return_date,
+                     'ref': r.invoice_number, 'amount': amount, '_branch': r.branch_id,
+                     'narration': f"{r.action_taken or 'Credit note'} on {r.invoice_number} "
+                                  f"({'beyond what the bill still owed' if billed else 'the bill is cancelled'})"[:200]})
     rows, gone = finish_rows(dealer.pk, rows, taken_back, branch_ids)
     return (rows, gone) if include_gone else rows
 
@@ -128,7 +187,7 @@ def dealer_credits(dealer, branch_ids=None, include_gone=False):
 def check_dealer_credits(dealer, action):
     """Refuse an action (raise -> its transaction rolls back) that leaves an adjustment using more
     of an advance than there now is."""
-    if dealer is not None:
+    if dealer is not None and _credit_usage(dealer.pk):
         rows, gone = dealer_credits(dealer, include_gone=True)
         refuse_overused(rows, gone, action)
 
@@ -194,6 +253,6 @@ def guard_adjusted_invoice(old, *, billing, total=None, party_id=None, kind=INVO
     elif total is not None and money(total) < applied:
         why = f'its total can’t go below {applied:,.2f}'
     if why:
-        raise AccountingError(f"An advance of {applied:,.2f} was applied to {old.invoice_number} by {names}, so {why}. "
+        raise AccountingError(f"An advance or credit of {applied:,.2f} was applied to {old.invoice_number} by {names}, so {why}. "
                               f"Reverse that adjustment first.")
     return applied

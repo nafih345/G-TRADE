@@ -26,7 +26,7 @@ supplier's balance does not move), whose metadata names both sides:
     bill_allocations   [{kind, id, number, amount}]  -> lowers those bills' dues
     credit_allocations [{kind, id, number, amount}]  -> uses up those credits
 
-Wholesale customers' advances (dealer_credits.py) are applied to their bills by the same voucher on
+Wholesale customers' advances and credit notes (dealer_credits.py) are applied to their bills by the same voucher on
 the customer's receivable, with party kind 'dealer'; a retail customer's (customer_credits.py) by one
 from Customer Advances to the receivable, with party kind 'customer'.
 
@@ -45,7 +45,7 @@ from .models import JournalEntry
 from .services import AccountingError, audit, create_journal, money
 
 ZERO = Decimal('0.00')
-CREDIT_KINDS = ('purchase_return', 'voucher', 'collection', 'receipt')
+CREDIT_KINDS = ('purchase_return', 'voucher', 'collection', 'receipt', 'credit_note')
 ADJUSTMENT_REFERENCE_TYPE = 'CREDIT_ADJUSTMENT'
 # Manual journals whose supplier lines are accounted elsewhere (opening balances / entries).
 _NOT_CREDIT_EVENTS = ('opening_entry', 'opening_balance')
@@ -380,7 +380,8 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
             credit_allocs.append({'kind': c['kind'], 'id': str(c['id']), 'number': credit['number'],
                                   'amount': str(c['amount'])})
             lines.append({'account': sources_at[str(c['id'])], 'debit': ZERO, 'credit': ZERO, use: c['amount'],
-                          'memo': f"{word.capitalize()} from {credit['number']} adjusted"[:255]})
+                          'memo': f"{'Credit note' if c['kind'] == dealer_credits.NOTE_KIND else word.capitalize() + ' from'} "
+                                  f"{credit['number']} adjusted"[:255]})
         sources = ', '.join(c['number'] for c in credit_allocs)
         for a in data['allocations']:
             bill = bills[str(a['bill'])]

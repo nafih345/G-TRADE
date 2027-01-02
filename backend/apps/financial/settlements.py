@@ -222,6 +222,7 @@ def _open_document_bills(kind, party_ids=None, bill_ids=None, lock=False, date_f
 
     if kind == 'dealer':
         from apps.sales.models import WholesaleInvoice, WholesaleReturn
+        from .dealer_credits import note_credits
         qs = WholesaleInvoice.objects.select_related('dealer__ledger_account__account_group',
                                                      'dealer__ledger_account__parent_account')
         if party_ids is not None:
@@ -239,7 +240,7 @@ def _open_document_bills(kind, party_ids=None, bill_ids=None, lock=False, date_f
         if invoices:
             # Credit notes / returns credit the receivable against the invoice (build_wholesale_return).
             for r in WholesaleReturn.objects.filter(invoice_number__in=[i.invoice_number for i in invoices]):
-                if 'replace' not in (r.action_taken or '').lower():
+                if note_credits(r):
                     credited[r.invoice_number] = credited.get(r.invoice_number, ZERO) + money(r.return_amount)
         for inv in invoices:
             paid = money(inv.paid_amount) + credited.get(inv.invoice_number, ZERO)
@@ -731,10 +732,11 @@ def _check_credit_parties(entry):
     from .supplier_credits import check_supplier_credits
     from .supplier_credits import credit_usage_of
     # A receipt's own journal: reversing it would leave the advance it holds without its money.
-    kind = {'sales.payment': 'receipt', 'sales.wholesale_collection': 'collection'}.get(entry.source_key)
+    kind = {'sales.payment': 'receipt', 'sales.wholesale_collection': 'collection',
+            'sales.wholesale_return': 'credit_note'}.get(entry.source_key)
     users = credit_usage_of(kind, entry.reference_id) if kind else []
     if users:
-        raise AccountingError(f"Reversing {entry.entry_number} would undo an advance that {users[0][0]} has already "
+        raise AccountingError(f"Reversing {entry.entry_number} would undo an advance or credit that {users[0][0]} has already "
                               f"applied to bills. Reverse that adjustment first.")
     party = (entry.metadata or {}).get('party') or {}
     for kind, check in (('supplier', check_supplier_credits), ('dealer', check_dealer_credits)):
@@ -761,6 +763,8 @@ def on_voucher_reversed(entry):
         if meta.get('credit_adjustment'):
             from .dealer_credits import move_bills_paid
             move_bills_paid(meta.get('bill_allocations'), -1)
+            # Its bills owe more again, so a credit note on one of them has less to spare.
+            _check_credit_parties(entry)
         return
     if party.get('kind') in ('customer', 'dealer'):
         # An Opening Entry receipt (RV journal): its bills re-open by themselves; the settlement

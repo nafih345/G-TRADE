@@ -1943,7 +1943,8 @@ export default function WholesaleSales() {
     let next = 0;
     const updated = customers.map(c => {
       if (c.id === dealerRef.id || c.code === dealerRef.code) {
-        next = Math.max(0, parseFloat(c.outstanding || 0) + delta);
+        // Below zero = the customer is in credit (an advance, a credit note on a paid bill).
+        next = Math.round((parseFloat(c.outstanding || 0) + delta) * 100) / 100;
         return { ...c, outstanding: next };
       }
       return c;
@@ -1964,16 +1965,19 @@ export default function WholesaleSales() {
   async function postWholesaleReturn(invoice, amount, reason, actionTaken) {
     const returnNo = `WRET-${Math.floor(100000 + Math.random() * 900000)}`;
     const record = { id: returnNo, returnNo, date: businessToday(), invoiceNo: invoice.invoiceNo, customer: invoice.customer, items: invoice.items, amount, reason: reason || actionTaken };
-    const returns = readLS(LS_KEYS.returns, []);
-    writeLS(LS_KEYS.returns, [record, ...returns]);
     if (isUuid(invoice.customer?.id)) {
       try {
         await axios.post(`${WHOLESALE_API}/returns/`, {
           return_number: returnNo, invoice_number: invoice.invoiceNo, dealer: invoice.customer.id,
           return_date: record.date, reason: reason || actionTaken, return_amount: amount, action_taken: actionTaken,
-        });
-      } catch (e) {}
+        }, { __silentError: true });
+      } catch (e) {
+        // Refused by the server: nothing was recorded. Unreachable: kept on this device only.
+        if (e?.response) return { ...record, refused: describeApiError(e) };
+        record.offline = true;
+      }
     }
+    writeLS(LS_KEYS.returns, [record, ...readLS(LS_KEYS.returns, [])]);
     return record;
   }
 
@@ -2002,9 +2006,12 @@ export default function WholesaleSales() {
     if (!printableInvoice) return;
     if (!await updateInvoiceInStorage(printableInvoice.invoiceNo, { stockReturned: 'Returned' })) return;
     restockInvoiceItems(printableInvoice);
-    if (printableInvoice.dueAmount > 0) adjustDealerOutstanding(printableInvoice.customer, -printableInvoice.dueAmount);
     const record = await postWholesaleReturn(printableInvoice, printableInvoice.summary?.grandTotal, '', 'Stock Return');
     setReturnConfirmOpen(false);
+    if (record.refused) { showToast(`The stock is back, but the return credit was NOT recorded: ${record.refused}`, 'error'); return; }
+    // The return credits the whole bill; what was already paid on it leaves the customer in credit.
+    adjustDealerOutstanding(printableInvoice.customer, -(parseFloat(printableInvoice.summary?.grandTotal) || 0));
+    if (record.offline) { showToast(`Sales return ${record.returnNo} kept on this device only — the server could not be reached.`, 'warning'); return; }
     showToast(`Sales return ${record.returnNo} processed for invoice ${printableInvoice.invoiceNo}.`, 'success');
   }
 
@@ -2014,7 +2021,8 @@ export default function WholesaleSales() {
     if (!printableInvoice) return;
     if (!await updateInvoiceInStorage(printableInvoice.invoiceNo, { stockReturned: 'Replaced' })) return;
     restockInvoiceItems(printableInvoice);
-    await postWholesaleReturn(printableInvoice, printableInvoice.summary?.grandTotal, 'Replacement requested', 'Replacement Issued');
+    const record = await postWholesaleReturn(printableInvoice, printableInvoice.summary?.grandTotal, 'Replacement requested', 'Replacement Issued');
+    if (record.refused) showToast(`The replacement was not recorded against ${printableInvoice.invoiceNo}: ${record.refused}`, 'error');
     setReplacementConfirmOpen(false);
     setSelectedCustomer(printableInvoice.customer);
     setCartItems([]);
@@ -2024,11 +2032,14 @@ export default function WholesaleSales() {
   async function handleCreateCreditNote({ amount, reason }) {
     if (!printableInvoice) return;
     const record = await postWholesaleReturn(printableInvoice, amount, reason, 'Credit Note Issued');
+    if (record.refused) { showToast(`Credit note was NOT created: ${record.refused}`, 'error'); return; }
     const notes = readLS(LS_KEYS.creditNotes, []);
     writeLS(LS_KEYS.creditNotes, [{ id: record.returnNo, noteNo: record.returnNo, date: record.date, invoiceNo: printableInvoice.invoiceNo, customer: printableInvoice.customer, amount, reason }, ...notes]);
     adjustDealerOutstanding(printableInvoice.customer, -amount);
     setCreditNoteOpen(false);
-    showToast(`Credit note ${record.returnNo} created for ${formatCurrency(amount)}.`, 'success');
+    showToast(record.offline
+      ? `Credit note ${record.returnNo} kept on this device only — the server could not be reached.`
+      : `Credit note ${record.returnNo} created for ${formatCurrency(amount)}.`, record.offline ? 'warning' : 'success');
   }
 
   // Record Payment (dealer ledger) — posts a real WholesalePaymentCollection row and reduces

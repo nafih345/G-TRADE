@@ -12,18 +12,20 @@ const num = (v) => parseFloat(v) || 0;
 const round2 = (v) => Math.round(v * 100) / 100;
 const KIND_LABELS = {
   supplier: { purchase_return: 'Purchase Return', voucher: 'Payment / Advance' },
-  customer: { voucher: 'Advance / Receipt', collection: 'On-account receipt', receipt: 'On-account receipt' },
+  customer: { voucher: 'Advance / Receipt', collection: 'On-account receipt', receipt: 'On-account receipt', credit_note: 'Credit Note' },
 };
 const WORDS = {
   supplier: { one: 'credit', many: 'credits', title: 'Adjust Supplier Credit',
     help: "Sets credits (returns, advances, payments to the ledger) against open bills. No money moves and the supplier's balance stays the same." },
   customer: { one: 'advance', many: 'advances', title: 'Apply Customer Advance',
     help: "Sets money the customer paid ahead against open bills. No money moves and the customer's balance stays the same." },
+  dealer: { one: 'advance or credit note', many: 'advances and credit notes', title: 'Apply Customer Advance / Credit Note',
+    help: "Sets money the customer paid ahead, and credit notes their own bill could not take, against open bills. No money moves and the customer's balance stays the same." },
 };
 
 /**
  * Adjust Credit: set a supplier's unapplied credits — purchase returns beyond their bill, "On
- * Account" advances, plain payments to its ledger — or a customer's advances against the
+ * Account" advances, plain payments to its ledger — or a customer's advances / credit notes against the
  * open bills.
  *
  * The server (POST settlements/adjust/) re-checks every figure under a lock and posts one Journal
@@ -33,7 +35,7 @@ const WORDS = {
 export default function CreditAdjustDialog({ open, party, onClose, onDone }) {
   const kind = party?.kind || 'supplier';   // supplier | dealer | customer
   const side = kind === 'supplier' ? 'supplier' : 'customer';
-  const words = WORDS[side];
+  const words = WORDS[kind];
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -65,10 +67,10 @@ export default function CreditAdjustDialog({ open, party, onClose, onDone }) {
         const picked = round2(Math.min(num(d.available_credit), totalDue));
         setBills(fifoAllocate((d.bills || []).map((b) => ({ ...b, amount: '', selected: false })), picked));
       })
-      .catch((e) => alive && setError(apiError(e, `Could not load the ${WORDS[side].many}.`)))
+      .catch((e) => alive && setError(apiError(e, `Could not load the ${WORDS[kind].many}.`)))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
-  }, [open, party?.id, kind, side]);
+  }, [open, party?.id, kind]);
 
   const creditTotal = useMemo(() => round2(credits.reduce((t, c) => t + num(c.use), 0)), [credits]);
   const billTotal = useMemo(() => round2(bills.reduce((t, b) => t + (b.selected ? num(b.amount) : 0), 0)), [bills]);

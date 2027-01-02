@@ -4,7 +4,7 @@ import uuid
 from apps.financial.accounts_reports import outstanding_report
 from apps.financial.dealer_credits import dealer_credits
 from apps.financial.models import FinancialAuditLog, JournalEntry
-from apps.sales.models import Dealer, WholesaleInvoice, WholesalePaymentCollection
+from apps.sales.models import Dealer, WholesaleInvoice, WholesalePaymentCollection, WholesaleReturn
 
 from .helpers import D, TODAY, balance, make_user, make_warehouse
 from .test_party_openings import Base
@@ -13,7 +13,7 @@ SETTLE = '/api/financial/settlements'
 INVOICES = '/api/sales/wholesale/invoices/'
 
 
-class DealerAdvanceTests(Base):
+class DealerBase(Base):
     def bill(self, number='WS-1', total='1000', dealer=None, **extra):
         with self.captureOnCommitCallbacks(execute=True):
             return WholesaleInvoice.objects.create(
@@ -52,6 +52,8 @@ class DealerAdvanceTests(Base):
         self.assertEqual(res.status_code, status, res.data)
         return res.data
 
+
+class DealerAdvanceTests(DealerBase):
     def test_opening_advance_pays_part_of_a_later_bill(self):
         adv, inv = self.advance(), self.bill()
         before = (balance(self.ar), Dealer.objects.get(pk=self.dealer.pk).outstanding_balance)
@@ -222,3 +224,118 @@ class DealerAdvanceTests(Base):
         self.assertEqual(JournalEntry.objects.get(pk=je['id']).status, 'REVERSED', res.data)
         inv.refresh_from_db()
         self.assertEqual(inv.paid_amount, D('0'))
+
+
+class DealerCreditNoteTests(DealerBase):
+    """Credit notes beyond their own bill, applied to later ones."""
+    def note(self, number='CN-1', amount='300', invoice='WS-1', **extra):
+        with self.captureOnCommitCallbacks(execute=True):
+            return WholesaleReturn.objects.create(**{
+                'return_number': number, 'invoice_number': invoice, 'dealer': self.dealer, 'return_date': TODAY,
+                'reason': 'Damaged', 'return_amount': D(amount), **extra})
+
+    def paid_bill(self, paid='1000', **extra):
+        inv = self.bill(paid_amount=paid, **extra)
+        with self.captureOnCommitCallbacks(execute=True):
+            WholesalePaymentCollection.objects.create(receipt_number='RC-1', dealer=self.dealer, invoice_number='WS-1',
+                                                      payment_date=TODAY, payment_method='Cash', amount_paid=D(paid))
+        return inv
+
+    def boss(self, method, url, body=None):
+        self.client.force_authenticate(make_user('ADMINISTRATOR', username=f'boss{uuid.uuid4().hex[:6]}'))
+        with self.captureOnCommitCallbacks(execute=True):
+            res = getattr(self.client, method)(url, body, format='json')
+        self.client.force_authenticate(self.user)
+        return res
+
+    def test_note_on_a_paid_bill_pays_a_later_one(self):
+        self.paid_bill()
+        cn, later = self.note(), self.bill('WS-2')
+        before = balance(self.ar)
+        got = self.screen()
+        self.assertEqual([(c['kind'], c['number'], c['available'], c['ref']) for c in got['credits']],
+                         [('credit_note', 'CN-1', '300.00', 'WS-1')])
+        je = self.apply([('credit_note', cn.pk, '300')], [(later.pk, '300')])
+        later.refresh_from_db()
+        self.assertEqual((later.paid_amount, later.due_amount, later.status), (D('300'), D('700'), 'Partial'))
+        self.assertEqual(balance(self.ar), before)
+        report = self.outstanding('customer')
+        self.assertEqual((report['summary']['due'], report['ledger']['difference']), ('700.00', '0.00'))
+        ledger = self.ledger_rows(self.dealer)
+        self.assertEqual((ledger['closing_balance'], ledger['outstanding_bills']), ('700.00', '700.00'))
+        self.apply([('credit_note', cn.pk, '1')], [(later.pk, '1')], ok=False)
+        self.reverse(je['entry_number'])
+        later.refresh_from_db()
+        self.assertEqual((later.paid_amount, self.screen()['available_credit']), (D('0'), '300.00'))
+
+    def test_only_what_its_own_bill_cannot_take_is_free(self):
+        self.paid_bill('800')
+        self.note()
+        self.assertEqual(self.screen()['available_credit'], '100.00')
+        self.note('CN-2', '50')
+        self.assertEqual({c['number']: c['available'] for c in self.screen()['credits']}, {'CN-1': '100.00', 'CN-2': '50.00'})
+        self.note('CN-3', '500', action_taken='Replacement Issued')
+        self.assertEqual(self.screen()['available_credit'], '150.00')
+
+    def test_note_on_an_open_bill_stays_there(self):
+        self.bill()
+        self.note()
+        got = self.screen()
+        self.assertEqual((got['credits'], got['total_due']), ([], '700.00'))
+
+    def test_note_of_a_cancelled_bill_is_free_and_the_bill_cannot_come_back(self):
+        inv = self.bill()
+        cn = self.note()
+        url = f'{INVOICES}{inv.pk}/'
+        self.assertEqual(self.boss('patch', url, {'status': 'Cancelled'}).status_code, 200)
+        later = self.bill('WS-2')
+        ledger = self.ledger_rows(self.dealer)
+        self.assertEqual(ledger['closing_balance'], '700.00')
+        je = self.apply([('credit_note', cn.pk, '300')], [(later.pk, '300')])
+        res = self.boss('patch', url, {'status': 'Unpaid'})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn(je['entry_number'], str(res.data))
+
+    def test_applied_note_is_locked(self):
+        inv = self.paid_bill()
+        cn, later = self.note(), self.bill('WS-2')
+        je = self.apply([('credit_note', cn.pk, '300')], [(later.pk, '300')])
+        url = f'/api/sales/wholesale/returns/{cn.pk}/'
+        for body in ({'return_amount': '200'}, {'action_taken': 'Replacement Issued'}):
+            res = self.boss('patch', url, body)
+            self.assertEqual(res.status_code, 400, body)
+            self.assertIn(je['entry_number'], str(res.data))
+        self.assertEqual(self.boss('patch', url, {'reason': 'Broken'}).status_code, 200)
+        why = {'reason_code': 'OTHER', 'reason_text': 'Entered twice'}
+        res = self.boss('delete', url, why)
+        self.assertGreaterEqual(res.status_code, 400)
+        self.assertIn(je['entry_number'], str(res.data))
+        self.assertTrue(WholesaleReturn.objects.filter(pk=cn.pk).exists())
+        # Its own bill owing more again would take the note back.
+        res = self.boss('patch', f'{INVOICES}{inv.pk}/', {'grand_total': '1200'})
+        self.assertEqual(res.status_code, 400, res.data)
+        journal = JournalEntry.objects.get(source_event='wholesale_return', reference_id=str(cn.pk))
+        res = self.client.post(f'/api/financial/journals/{journal.pk}/reverse/', {'reason': 'x', 'confirm_automated': True}, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn(je['entry_number'], str(res.data))
+        self.reverse(je['entry_number'])
+        res = self.boss('delete', url, why)
+        self.assertLess(res.status_code, 300, res.data)
+        self.assertEqual(self.screen()['credits'], [])
+
+    def test_undoing_what_paid_its_bill_needs_the_note_back_first(self):
+        adv, first = self.advance('1000'), self.bill()
+        paid = self.apply([('voucher', adv['id'], '1000')], [(first.pk, '1000')])
+        cn, later = self.note(), self.bill('WS-2')
+        used = self.apply([('credit_note', cn.pk, '300')], [(later.pk, '300')])
+        self.assertIn(used['entry_number'], str(self.reverse(paid['entry_number'], status=400)))
+        first.refresh_from_db()
+        self.assertEqual(first.paid_amount, D('1000'))
+        self.reverse(used['entry_number'])
+        self.reverse(paid['entry_number'])
+
+    def test_note_not_on_the_books_is_not_offered(self):
+        self.paid_bill()
+        WholesaleReturn.objects.create(return_number='CN-X', invoice_number='WS-1', dealer=self.dealer,
+                                       return_date=TODAY, reason='x', return_amount=D('50'))
+        self.assertEqual(self.screen()['credits'], [])
