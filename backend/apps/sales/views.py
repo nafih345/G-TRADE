@@ -2936,7 +2936,9 @@ class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScope
             self._sync_stock(serializer.save(**self._branch_stamp_kwargs(serializer)))
 
     def perform_update(self, serializer):
-        from apps.financial.dealer_credits import check_dealer_credits, guard_adjusted_invoice, shift_wholesale_paid
+        from apps.financial.dealer_credits import (
+            check_dealer_credits, guard_adjusted_invoice, guard_bill_covers_notes, shift_wholesale_paid,
+        )
         from .wholesale_delivery import guard_invoice_change
         from .wholesale_orders import _invoice_bills
         with transaction.atomic():
@@ -2947,6 +2949,7 @@ class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScope
             with accounting_refusals():
                 applied = guard_adjusted_invoice(old, billing=_invoice_bills(invoice), total=invoice.grand_total,
                                                  party_id=invoice.dealer_id)
+                guard_bill_covers_notes(old, invoice.grand_total)
                 if applied:
                     # The screen may have loaded the bill before the advance went on it: what was
                     # paid stays as recorded, only the due follows the new total.
@@ -3033,9 +3036,23 @@ class WholesaleReturnViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, views
     serializer_class = WholesaleReturnSerializer
     permission_classes = [permissions.AllowAny]
 
+    @action(detail=False, methods=['get'])
+    def room(self, request):
+        """?invoice_number= : how much can still be credited against that bill."""
+        from apps.common.branch_context import require_branch_permitted
+        from apps.financial.dealer_credits import note_room
+        bill, credited, left = note_room(request.query_params.get('invoice_number'))
+        if bill is None:
+            raise serializers.ValidationError({'detail': 'That bill was not found.'})
+        require_branch_permitted(request, bill.branch_id, 'That invoice belongs to a branch you cannot use.')
+        return Response({'bill_total': str(bill.grand_total), 'credited': str(credited), 'left': str(left)})
+
     def perform_create(self, serializer):
+        from apps.financial.dealer_credits import guard_note_size
         parent = _invoice_by_number(serializer.validated_data.get('invoice_number'))
-        serializer.save(**_inherit_branch(self, serializer, parent))
+        kwargs = _inherit_branch(self, serializer, parent)
+        with transaction.atomic(), accounting_refusals():
+            guard_note_size(serializer.save(**kwargs))
 
     def perform_update(self, serializer):
         number = serializer.validated_data.get('invoice_number')
@@ -3045,6 +3062,9 @@ class WholesaleReturnViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, views
                 from apps.common.branch_context import require_branch_permitted
                 require_branch_permitted(self.request, parent.branch_id,
                                          'That invoice belongs to a branch you cannot use.')
+        from apps.financial.dealer_credits import guard_note_size
         with keeping_applied_advances(serializer.instance, serializer.instance.return_number, 'Changing'):
-            serializer.save()
+            old = WholesaleReturn.objects.get(pk=serializer.instance.pk)
+            with accounting_refusals():
+                guard_note_size(serializer.save(), old)
 

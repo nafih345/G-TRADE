@@ -701,15 +701,30 @@ export function SchemeDialog({ open, onClose, dealer, schemes, products, invoice
 // ---------------------------------------------------------------------------
 // Create Credit Note (against last invoice)
 // ---------------------------------------------------------------------------
-export function CreditNoteDialog({ open, invoice, onClose, onCreate }) {
+export function CreditNoteDialog({ open, invoice, getCreditLeft, onClose, onCreate }) {
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [left, setLeft] = useState(null); // what the bill can still take; null = not known yet
 
   React.useEffect(() => {
-    if (open) { setAmount(invoice?.summary?.grandTotal || ''); setReason(''); }
+    if (!open) return undefined;
+    let live = true;
+    setAmount(invoice?.summary?.grandTotal || ''); setReason(''); setLeft(null);
+    getCreditLeft?.(invoice?.invoiceNo).then((v) => {
+      if (!live || v == null) return;
+      setLeft(v);
+      // Only lower the suggested amount; one typed meanwhile stays.
+      setAmount((a) => (a === (invoice?.summary?.grandTotal || '') ? (v || '') : a));
+    });
+    return () => { live = false; };
+    // getCreditLeft is rebuilt on every render of the page; asking once per opening is enough.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, invoice]);
 
   if (!invoice) return null;
+  const most = left ?? (parseFloat(invoice.summary?.grandTotal) || 0);
+  const tooMuch = parseFloat(amount) > most + 0.004;
+  const mostText = most > 0 ? `At most ${getCurrencySymbol()}${most.toFixed(2)} can be credited on this bill` : 'Nothing is left to credit on this bill';
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth {...navDialogProps}>
       <DialogTitle sx={{ fontWeight: 850 }}>Create Credit Note</DialogTitle>
@@ -718,7 +733,8 @@ export function CreditNoteDialog({ open, invoice, onClose, onCreate }) {
           <Typography variant="body2" color="text.secondary">
             Against Invoice <b>{invoice.invoiceNo}</b> — {invoice.customer?.name}
           </Typography>
-          <TextField fullWidth size="small" autoFocus type="number" label={`Credit Note Amount (${getCurrencySymbol()})`} value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <TextField fullWidth size="small" autoFocus type="number" label={`Credit Note Amount (${getCurrencySymbol()})`} value={amount} onChange={(e) => setAmount(e.target.value)}
+            error={tooMuch} helperText={mostText} />
           <TextField fullWidth size="small" multiline minRows={2} label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Stack>
       </DialogContent>
@@ -727,7 +743,7 @@ export function CreditNoteDialog({ open, invoice, onClose, onCreate }) {
         <Button
           variant="contained"
           data-nav-stop
-          disabled={!amount || parseFloat(amount) <= 0}
+          disabled={!(parseFloat(amount) > 0) || tooMuch}
           onClick={() => onCreate({ amount: parseFloat(amount) || 0, reason })}
           sx={{ backgroundColor: '#4f46e5', fontWeight: 800 }}
         >

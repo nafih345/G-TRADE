@@ -226,8 +226,7 @@ class DealerAdvanceTests(DealerBase):
         self.assertEqual(inv.paid_amount, D('0'))
 
 
-class DealerCreditNoteTests(DealerBase):
-    """Credit notes beyond their own bill, applied to later ones."""
+class NoteBase(DealerBase):
     def note(self, number='CN-1', amount='300', invoice='WS-1', **extra):
         with self.captureOnCommitCallbacks(execute=True):
             return WholesaleReturn.objects.create(**{
@@ -248,6 +247,9 @@ class DealerCreditNoteTests(DealerBase):
         self.client.force_authenticate(self.user)
         return res
 
+
+class DealerCreditNoteTests(NoteBase):
+    """Credit notes beyond their own bill, applied to later ones."""
     def test_note_on_a_paid_bill_pays_a_later_one(self):
         self.paid_bill()
         cn, later = self.note(), self.bill('WS-2')
@@ -339,3 +341,70 @@ class DealerCreditNoteTests(DealerBase):
         WholesaleReturn.objects.create(return_number='CN-X', invoice_number='WS-1', dealer=self.dealer,
                                        return_date=TODAY, reason='x', return_amount=D('50'))
         self.assertEqual(self.screen()['credits'], [])
+
+
+class CreditNoteSizeTests(NoteBase):
+    """A wholesale bill's credit notes together never come to more than the bill."""
+    URL = '/api/sales/wholesale/returns/'
+
+    def post(self, number, amount, status=201, **extra):
+        res = self.boss('post', self.URL, {'return_number': number, 'invoice_number': 'WS-1', 'dealer': str(self.dealer.pk),
+                                           'return_date': str(TODAY), 'reason': 'x', 'return_amount': amount, **extra})
+        self.assertEqual(res.status_code, status, res.data)
+        return res.data
+
+    def room(self):
+        return self.boss('get', f'{self.URL}room/?invoice_number=WS-1').data
+
+    def test_notes_together_stop_at_the_bill(self):
+        self.bill()
+        self.assertIn('1,000.00', str(self.post('CN-1', '1000.01', 400)))
+        self.post('CN-1', '700')
+        self.assertEqual(self.room(), {'bill_total': '1000.00', 'credited': '700.00', 'left': '300.00'})
+        self.assertIn('300.00', str(self.post('CN-2', '301', 400)))
+        self.assertEqual(WholesaleReturn.objects.count(), 1)
+        self.post('CN-2', '300')
+        self.post('CN-3', '1', 400)
+        self.post('CN-3', '1000', action_taken='Replacement Issued')  # moves no money
+        self.assertEqual(self.room()['left'], '0.00')
+        self.assertEqual(balance(self.ar), D('0'))
+
+    def test_changing_a_note_keeps_the_limit(self):
+        self.bill()
+        first = self.post('CN-1', '600')
+        swap = self.post('CN-2', '900', action_taken='Replacement Issued')
+        url = f"{self.URL}{first['id']}/"
+        self.assertEqual(self.boss('patch', url, {'return_amount': '1001'}).status_code, 400)
+        self.assertEqual(self.boss('patch', url, {'return_amount': '1000'}).status_code, 200)
+        self.assertEqual(self.boss('patch', f"{self.URL}{swap['id']}/", {'action_taken': 'Credit Note Issued'}).status_code, 400)
+        self.bill('WS-9', '500')
+        self.assertEqual(self.boss('patch', url, {'invoice_number': 'WS-9'}).status_code, 400)
+
+    def test_an_old_note_that_is_too_large_can_be_corrected(self):
+        self.bill()
+        url = f"{self.URL}{self.note(amount='5000').pk}/"
+        self.assertEqual(self.boss('patch', url, {'reason': 'Typing mistake'}).status_code, 200)
+        self.assertEqual(self.boss('patch', url, {'return_amount': '5001'}).status_code, 400)
+        self.assertEqual(self.boss('patch', url, {'return_amount': '500'}).status_code, 200)
+        self.assertEqual(self.room()['left'], '500.00')
+
+    def test_bill_cannot_be_cut_below_its_notes(self):
+        inv = self.bill()
+        self.post('CN-1', '600')
+        url = f'{INVOICES}{inv.pk}/'
+        self.assertEqual(self.boss('patch', url, {'grand_total': '599'}).status_code, 400)
+        self.assertEqual(self.boss('patch', url, {'grand_total': '600'}).status_code, 200)
+        self.assertEqual(self.boss('patch', url, {'status': 'Cancelled'}).status_code, 200)
+
+    def test_cancelled_or_unknown_bill_takes_no_note(self):
+        self.bill(status='Cancelled')
+        self.assertIn('cancelled', str(self.post('CN-1', '10', 400)))
+        self.assertIn('not found', str(self.post('CN-1', '10', 400, invoice_number='WS-404')))
+        self.assertEqual(self.boss('get', f'{self.URL}room/?invoice_number=WS-404').status_code, 400)
+
+    def test_a_voided_note_gives_its_room_back(self):
+        self.bill()
+        cn = self.post('CN-1', '1000')
+        res = self.boss('delete', f"{self.URL}{cn['id']}/", {'reason_code': 'OTHER', 'reason_text': 'Entered twice'})
+        self.assertLess(res.status_code, 300, res.data)
+        self.post('CN-2', '1000')

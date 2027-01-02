@@ -1981,6 +1981,16 @@ export default function WholesaleSales() {
     return record;
   }
 
+  // What can still be credited against a bill (its total less earlier credit notes), as a number.
+  // null = the server couldn't say; it checks again when the note is saved.
+  async function creditLeft(invoiceNo) {
+    try {
+      const { data } = await axios.get(`${WHOLESALE_API}/returns/room/`, { params: { invoice_number: invoiceNo }, __silentError: true });
+      const left = parseFloat(data?.left);
+      return Number.isFinite(left) ? left : null;
+    } catch { return null; }
+  }
+
   // Prints the latest return / credit note recorded against this invoice with the template
   // assigned to SALES_RETURN (Settings → Bill & Invoice Designer). Uses the record as stored.
   function printLastReturn() {
@@ -2006,11 +2016,18 @@ export default function WholesaleSales() {
     if (!printableInvoice) return;
     if (!await updateInvoiceInStorage(printableInvoice.invoiceNo, { stockReturned: 'Returned' })) return;
     restockInvoiceItems(printableInvoice);
-    const record = await postWholesaleReturn(printableInvoice, printableInvoice.summary?.grandTotal, '', 'Stock Return');
+    // Earlier credit notes already gave part of the bill back: credit only the rest.
+    const credit = await creditLeft(printableInvoice.invoiceNo) ?? (parseFloat(printableInvoice.summary?.grandTotal) || 0);
+    if (credit <= 0) {
+      setReturnConfirmOpen(false);
+      showToast(`The stock is back. Nothing is left to credit on ${printableInvoice.invoiceNo}.`, 'info');
+      return;
+    }
+    const record = await postWholesaleReturn(printableInvoice, credit, '', 'Stock Return');
     setReturnConfirmOpen(false);
     if (record.refused) { showToast(`The stock is back, but the return credit was NOT recorded: ${record.refused}`, 'error'); return; }
-    // The return credits the whole bill; what was already paid on it leaves the customer in credit.
-    adjustDealerOutstanding(printableInvoice.customer, -(parseFloat(printableInvoice.summary?.grandTotal) || 0));
+    // What was already paid on the bill leaves the customer in credit.
+    adjustDealerOutstanding(printableInvoice.customer, -credit);
     if (record.offline) { showToast(`Sales return ${record.returnNo} kept on this device only — the server could not be reached.`, 'warning'); return; }
     showToast(`Sales return ${record.returnNo} processed for invoice ${printableInvoice.invoiceNo}.`, 'success');
   }
@@ -3481,7 +3498,7 @@ export default function WholesaleSales() {
       />
       <ExcelImportDialog open={excelImportOpen} onClose={() => setExcelImportOpen(false)} onImport={handleExcelImport} />
       <SchemeDialog open={schemeOpen} onClose={() => setSchemeOpen(false)} dealer={selectedCustomer} schemes={schemes} products={products} invoiceDiscount={invoiceDiscount} onApply={handleApplyScheme} />
-      <CreditNoteDialog open={creditNoteOpen} invoice={printableInvoice} onClose={() => setCreditNoteOpen(false)} onCreate={handleCreateCreditNote} />
+      <CreditNoteDialog open={creditNoteOpen} invoice={printableInvoice} getCreditLeft={creditLeft} onClose={() => setCreditNoteOpen(false)} onCreate={handleCreateCreditNote} />
       <CompletionDialog
         open={completionOpen} invoice={printableInvoice}
         onPrint={() => { setPreviewDoc(null); setPrintModalOpen(true); }}

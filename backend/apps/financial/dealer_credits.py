@@ -92,6 +92,50 @@ def billed_invoices(numbers):
             if (i.status or '').strip().lower() not in _NOT_BILLED and money(i.grand_total) > 0}
 
 
+def note_room(number, exclude=None, lock=False):
+    """(bill, credited, left): what the credit notes on a wholesale bill come to, and what it can
+    still take. A cancelled, draft or unknown bill takes nothing; bill is None when there is none."""
+    from apps.sales.models import WholesaleInvoice, WholesaleReturn
+    bills = WholesaleInvoice.objects.select_for_update() if lock else WholesaleInvoice.objects
+    bill = bills.filter(invoice_number=number).first() if number else None
+    if bill is None:
+        return None, ZERO, ZERO
+    credited = sum((money(r.return_amount) for r in WholesaleReturn.objects.filter(invoice_number=number).exclude(pk=exclude)
+                    if note_credits(r)), ZERO)
+    live = (bill.status or '').strip().lower() not in _NOT_BILLED
+    return bill, credited, max(money(bill.grand_total) - credited, ZERO) if live else ZERO
+
+
+def guard_note_size(ret, old=None):
+    """Refuse a credit note that takes its bill's notes above the bill's total. Runs inside the
+    save's transaction and holds the bill, so two notes saved together can't both fit. An older
+    note that is already too large can still be corrected downwards, or have its reason changed."""
+    amount = money(ret.return_amount) if note_credits(ret) else ZERO
+    if old is not None and old.invoice_number == ret.invoice_number:
+        if amount <= (money(old.return_amount) if note_credits(old) else ZERO):
+            return
+    if not amount:
+        return
+    bill, credited, left = note_room(ret.invoice_number, exclude=ret.pk, lock=True)
+    if bill is None:
+        raise AccountingError(f"Bill {ret.invoice_number} was not found, so a credit note can't be made against it.")
+    if (bill.status or '').strip().lower() in _NOT_BILLED:
+        raise AccountingError(f"Bill {bill.invoice_number} is {bill.status.strip().lower()}, so a credit note can't be made against it.")
+    if amount > left:
+        already = f" and {credited:,.2f} is already credited" if credited else ''
+        raise AccountingError(f"A credit note can't be larger than its bill: {bill.invoice_number} is "
+                              f"{money(bill.grand_total):,.2f}{already}, so at most {left:,.2f} can be credited.")
+
+
+def guard_bill_covers_notes(old, total):
+    """Refuse cutting a bill below the credit notes already made against it."""
+    if money(total) < money(old.grand_total):
+        credited = note_room(old.invoice_number)[1]
+        if money(total) < credited:
+            raise AccountingError(f"Credit notes of {credited:,.2f} were made against {old.invoice_number}, so its total "
+                                  f"can't go below that. Change or void the credit note first.")
+
+
 def _credit_notes(dealer):
     """[(credit note, amount its own bill could not take, that bill is live)]."""
     from apps.sales.models import WholesaleReturn
