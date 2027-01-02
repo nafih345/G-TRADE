@@ -52,6 +52,7 @@ export const SOURCE_LABELS = {
   'products.opening_stock': 'Product opening stock',
   'financial.voucher': 'Manual voucher',
   'financial.opening_balance': 'Opening balance',
+  'financial.party_opening': 'Opening balance',
 };
 
 export const sourceLabel = (entry) => {

@@ -59,6 +59,7 @@ TXN_TYPES = {
     'products.opening_stock': 'Opening Stock',
     'financial.opening_entry': 'Opening Entry',
     'financial.opening_balance': 'Opening Balance',
+    'financial.party_opening': 'Opening Balance',
 }
 
 # Documents that belong to one party: kind -> [(source_module, source_event, model, party filter)].

@@ -21,10 +21,12 @@ import { canUseFeature } from '../utils/moduleAccess';
 import useVoucherMasters from '../components/accounts/useVoucherMasters';
 import { apiError, finPost } from '../components/financial/financialApi';
 import { notify } from '../utils/notify';
+import RecentVouchers from '../components/accounts/RecentVouchers';
+import { announceVouchers } from '../utils/openingBalance';
 
 const ACCOUNTS_VOUCHER_TABS = [
-  { path: '/accounts/vouchers/payment', label: 'Payment Voucher', voucherType: 'PAYMENT' },
-  { path: '/accounts/vouchers/receipt', label: 'Receipt Voucher', voucherType: 'RECEIPT' },
+  { path: '/accounts/vouchers/payment', label: 'Payment Voucher', voucherType: 'PAYMENT', recent: 'PV' },
+  { path: '/accounts/vouchers/receipt', label: 'Receipt Voucher', voucherType: 'RECEIPT', recent: 'RV' },
   { path: '/accounts/vouchers/contra', label: 'Contra Entry', voucherType: 'CONTRA' },
   { path: '/accounts/vouchers/journal', label: 'Journal Voucher', voucherType: 'JOURNAL' },
 ];
@@ -47,12 +49,13 @@ function ReportView({ tab }) {
 function VoucherEntry({ tab }) {
   const { accounts, cashOrBankAccounts, partiesList, reloadAccounts } = useVoucherMasters();
 
+  const posted = () => { reloadAccounts(); announceVouchers(); };
   // A voucher is never "saved" unless the posting service put it on the books.
   const postVoucher = async (payload) => {
     try {
       const entry = await finPost('journals/', payload);
       notify(`${entry.voucher_type_name || 'Voucher'} ${entry.entry_number} posted.`, 'success');
-      reloadAccounts();
+      posted();
       return entry;
     } catch (e) {
       notify(apiError(e, 'The voucher could not be posted.'), 'error');
@@ -65,16 +68,19 @@ function VoucherEntry({ tab }) {
   }
 
   return (
-    <StandardVoucherForm
-      key={tab.voucherType}
-      voucherType={tab.voucherType}
-      accounts={accounts}
-      cashOrBankAccounts={cashOrBankAccounts}
-      partiesList={partiesList}
-      showToast={notify}
-      onSaveVoucher={postVoucher}
-      onPosted={reloadAccounts}
-    />
+    <>
+      <StandardVoucherForm
+        key={tab.voucherType}
+        voucherType={tab.voucherType}
+        accounts={accounts}
+        cashOrBankAccounts={cashOrBankAccounts}
+        partiesList={partiesList}
+        showToast={notify}
+        onSaveVoucher={postVoucher}
+        onPosted={posted}
+      />
+      {tab.recent && <RecentVouchers key={tab.recent} voucher={tab.recent} title={`Recent ${tab.label}s`} />}
+    </>
   );
 }
 

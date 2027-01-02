@@ -46,10 +46,23 @@ class VoucherReportError(ValueError):
 
 
 def _origin_label(je):
+    if _opening_of(je):
+        return {'RV': 'Opening Balance Receipt', 'PV': 'Opening Balance Payment'}[je.voucher_type.code]
     if je.source_key in ('financial.voucher', '') or not je.source_module:
         meta = je.metadata or {}
         return f"{TITLES[je.voucher_type.code]} (Bill to Bill)" if meta.get('bill_allocations') else TITLES[je.voucher_type.code]
     return SOURCES.get(je.source_key, (je.source_key,))[0]
+
+
+def _opening_of(je):
+    """{id, number} of the opening balance a receipt / payment came from (party_openings.py), or None."""
+    if je.voucher_type.code not in ('RV', 'PV'):
+        return None
+    meta = je.metadata or {}
+    if je.source_key == 'financial.party_opening':
+        return {'id': str(je.pk), 'number': je.entry_number}
+    made_from = meta.get('party_opening_receipt')
+    return {'id': made_from, 'number': meta.get('reference') or ''} if made_from else None
 
 
 def _row(je, lines, money_ids, look):
@@ -59,6 +72,8 @@ def _row(je, lines, money_ids, look):
     if manual:
         party = (meta.get('party') or {}).get('name') or je.source_number or ''
         reference = meta.get('reference') or ''
+    elif je.source_key == 'financial.party_opening':
+        party, reference = (meta.get('party') or {}).get('name') or je.source_number, 'Opening balance'
     else:
         reference, party = _reference_and_party(je, None, look)
     accounts, payments = OrderedDict(), OrderedDict()
@@ -94,7 +109,7 @@ def _row(je, lines, money_ids, look):
         'status': je.status, 'reversed_by': reversed_by,
         'origin': 'manual' if manual else 'auto', 'origin_label': _origin_label(je),
         'source_key': je.source_key, 'source_number': je.source_number or '',
-        'reference': reference or '', 'party': party or '',
+        'reference': reference or '', 'party': party or '', 'opening': _opening_of(je),
         'narration': je.narration or '',
         'amount': str(money(je.total_amount or 0)),
         'accounts': [{**a, 'amount': str(money(a['amount'])), 'memo': ' · '.join(a['memo'])} for a in accounts.values()],
@@ -169,6 +184,33 @@ def voucher_print(pk=None, number=None):
     return row
 
 
+def _rows(entries):
+    lines_by_entry = defaultdict(list)
+    for l in (LedgerEntry.objects.filter(journal_entry_id__in=[je.pk for je in entries])
+              .select_related('account__account_group').order_by('id')):
+        lines_by_entry[l.journal_entry_id].append(l)
+    look = _source_lookups(entries)
+    money_ids = _money_account_ids()
+    rows = [_row(je, lines_by_entry[je.pk], money_ids, look) for je in entries]
+    _resolve_banks(rows)
+    return rows
+
+
+def recent_vouchers(voucher, limit=20, branch_ids=None):
+    """The last vouchers entered, newest first, whatever date they carry: the list under the voucher
+    entry screens. An opening balance receipt is often dated before this month."""
+    voucher = (voucher or '').upper()
+    if voucher not in TITLES:
+        raise VoucherReportError('voucher must be RV (Receipt), PV (Payment), CV (Contra) or JV (Journal).')
+    qs = (JournalEntry.objects.filter(voucher_type__code=voucher, is_reversal=False, is_deleted=False, status__in=STATUSES)
+          .select_related('voucher_type', 'branch', 'reversed_entry', 'created_by').order_by('-created_at', '-entry_number'))
+    if branch_ids is not None:
+        qs = qs.filter(branch_id__in=branch_ids)
+    rows = _rows(list(qs[:max(1, min(int(limit or 20), 100))]))
+    return {'voucher': voucher, 'title': TITLES[voucher],
+            'rows': [{k: v for k, v in r.items() if not k.startswith('_')} for r in rows]}
+
+
 def voucher_report(voucher, date_from, date_to, branch_ids=None, search='', status='', origin='all', modes=None,
                    account=None, page=1, page_size=100, export=False):
     """`voucher`: RV, PV, CV or JV. `branch_ids`: None = every branch, else the branches the vouchers must
@@ -198,16 +240,7 @@ def voucher_report(voucher, date_from, date_to, branch_ids=None, search='', stat
         qs = qs.filter(status=status)
     if account:
         qs = qs.filter(lines__account_id=account).distinct()
-    entries = list(qs)
-
-    lines_by_entry = defaultdict(list)
-    for l in (LedgerEntry.objects.filter(journal_entry_id__in=[je.pk for je in entries])
-              .select_related('account__account_group').order_by('id')):
-        lines_by_entry[l.journal_entry_id].append(l)
-    look = _source_lookups(entries)
-    money_ids = _money_account_ids()
-    rows = [_row(je, lines_by_entry[je.pk], money_ids, look) for je in entries]
-    _resolve_banks(rows)
+    rows = _rows(list(qs))
 
     modes = [m for m in (modes or []) if m in MODES]
     if modes:

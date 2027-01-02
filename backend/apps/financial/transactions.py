@@ -332,6 +332,9 @@ def edit_text(entry, narration=None, reference=None, user=None):
     amount, account or date, so the books are unchanged; the change is audited."""
     if entry.is_deleted:
         raise AccountingError('This entry was deleted.')
+    from .party_openings import refuse_direct_reversal
+    if refuse_direct_reversal(entry):
+        raise AccountingError(refuse_direct_reversal(entry))
     before = {'narration': entry.narration or '', 'reference': (entry.metadata or {}).get('reference', '')}
     fields = []
     if narration is not None and narration.strip() != (entry.narration or ''):
@@ -361,6 +364,9 @@ def correct_entry(entry, data, reason, user=None, branch=None):
     if not _is_manual(entry.source_module):
         raise AccountingError(f"{entry.entry_number} was posted automatically from {entry.source_key} "
                               f"{entry.source_number}. Correct the source document instead.")
+    from .party_openings import refuse_direct_reversal
+    if refuse_direct_reversal(entry):
+        raise AccountingError(refuse_direct_reversal(entry))
     if entry.status != 'POSTED' or entry.is_reversal:
         raise AccountingError(f"{entry.entry_number} is {'a reversal' if entry.is_reversal else entry.status} "
                               "and cannot be corrected.")

@@ -7,7 +7,7 @@ import {
 } from '@mui/material';
 import {
   Search as SearchIcon, Add as AddIcon, Edit as EditIcon, Refresh as RefreshIcon,
-  PointOfSale as SaleIcon, Storefront as DealersIcon, TableChart as ExcelIcon, DeleteOutline as DeleteIcon,
+  PointOfSale as SaleIcon, AccountBalanceWallet as OpeningIcon, Storefront as DealersIcon, TableChart as ExcelIcon, DeleteOutline as DeleteIcon,
 } from '@mui/icons-material';
 import ConfirmActionDialog from '../components/common/ConfirmActionDialog';
 import axios from 'axios';
@@ -16,6 +16,9 @@ import {
 } from './wholesale/wholesaleConstants';
 import { describeApiError } from '../utils/apiWriteGuard';
 import { notify } from '../utils/notify';
+import { useAuth } from '../context/AuthContext';
+import OpeningBalanceDialog, { OpeningBalanceFields } from '../components/accounts/OpeningBalance';
+import { announceVouchers, blankOpening, canEnterOpening, openingPayload } from '../utils/openingBalance';
 import { formatCurrency, getCurrencySymbol, getTaxRegLabel } from '../utils/localeFormat.js';
 
 const inr = (n) => `${formatCurrency(parseFloat(n) || 0)}`;
@@ -44,6 +47,7 @@ function rowFromApi(r) {
 
 export default function WholesaleDealers() {
   const navigate = useNavigate();
+  const canOpening = canEnterOpening(useAuth().user);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -51,6 +55,7 @@ export default function WholesaleDealers() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [dueOnly, setDueOnly] = useState(false);
   const [form, setForm] = useState(null); // null = closed; { ...BLANK, id? }
+  const [openingFor, setOpeningFor] = useState(null);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deletingId, setDeletingId] = useState('');
@@ -91,7 +96,7 @@ export default function WholesaleDealers() {
     due: filtered.reduce((a, r) => a + r.billsDue, 0),
   }), [filtered]);
 
-  const openNew = () => setForm({ ...BLANK });
+  const openNew = () => setForm({ ...BLANK, opening: blankOpening('dealer') });
   const openEdit = (r) => setForm({
     ...BLANK, ...r,
     shippingAddress: r.shippingOwn || '',
@@ -103,6 +108,8 @@ export default function WholesaleDealers() {
   const save = async () => {
     if (!form.name.trim() || !form.phone.trim()) { notify('Shop / Firm Name and Phone are required.', 'warning'); return; }
     if (form.gstin && !/^[0-9A-Z]{15}$/i.test(form.gstin.trim())) { notify(`${getTaxRegLabel()} must be 15 letters / digits.`, 'warning'); return; }
+    const opening = form.id || !canOpening ? { payload: null } : openingPayload('dealer', form.opening);
+    if (opening.error) { notify(opening.error, 'warning'); return; }
     setSaving(true);
     const local = {
       ...form,
@@ -114,12 +121,14 @@ export default function WholesaleDealers() {
     const payload = mapDealerToApi(local);
     // The balance column is moved by sales and receipts, never by editing the profile.
     delete payload.outstanding_balance;
+    if (opening.payload) payload.opening = opening.payload;
     payload.shipping_address = form.sameAsBilling ? '' : (form.shippingAddress || '');
     try {
       if (form.id) await axios.patch(`${WHOLESALE_API}/dealers/${form.id}/`, payload, { __silentError: true });
       else await axios.post(`${WHOLESALE_API}/dealers/`, payload, { __silentError: true });
       notify(form.id ? `Dealer ${local.name} updated.` : `Dealer ${local.name} registered.`, 'success');
       setForm(null);
+      if (opening.payload) announceVouchers();
       load();
     } catch (e) {
       notify(`Dealer not saved: ${describeApiError(e)}`, 'error');
@@ -238,6 +247,11 @@ export default function WholesaleDealers() {
                       <Tooltip title={`${r.openBills} open bill(s) · credit limit ${inr(r.creditLimit)} · ${r.creditDays} day terms${r.openingBalance ? ` · opening balance ${inr(r.openingBalance)}` : ''}`}>
                         <span>{inr(r.billsDue)}</span>
                       </Tooltip>
+                      {Math.abs(r.openingBalance) > 0.009 && (
+                        <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                          Opening {inr(Math.abs(r.openingBalance))} {r.openingBalance < 0 ? 'advance' : 'receivable'}
+                        </Typography>
+                      )}
                       {overLimit && <Typography variant="caption" color="error" display="block" fontWeight={800}>Over limit</Typography>}
                     </TableCell>
                     <TableCell align="center">
@@ -245,6 +259,7 @@ export default function WholesaleDealers() {
                     </TableCell>
                     <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
                       <Tooltip title="Edit profile"><IconButton size="small" aria-label={`Edit ${r.name}`} onClick={() => openEdit(r)}><EditIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>
+                      <Tooltip title="Opening balance"><span><IconButton size="small" aria-label={`Opening balance of ${r.name}`} disabled={!canOpening} onClick={() => setOpeningFor(r)}><OpeningIcon sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
                       <Tooltip title="New wholesale sale for this dealer"><IconButton size="small" aria-label={`New sale for ${r.name}`} onClick={() => navigate(`/wholesale/pos?dealer=${r.id}`)}><SaleIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>
                       <Tooltip title={r.invoiceCount ? 'Has invoices — set it Inactive instead of deleting' : 'Delete dealer'}>
                         <span>
@@ -272,7 +287,7 @@ export default function WholesaleDealers() {
         </TableContainer>
       </Paper>
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
-        Outstanding = unpaid balance of the dealer's confirmed invoices (paid amounts and credit notes deducted). Drafts and cancelled bills are not counted.
+        Outstanding = unpaid balance of the dealer's confirmed invoices and opening balance (paid amounts and credit notes deducted). An opening advance is shown separately. Drafts and cancelled bills are not counted.
       </Typography>
 
       <ConfirmActionDialog
@@ -281,6 +296,8 @@ export default function WholesaleDealers() {
         onClose={() => setDeleteTarget(null)}
         onConfirm={confirmDelete}
       />
+
+      {openingFor && <OpeningBalanceDialog kind="dealer" party={openingFor} canWrite={canOpening} onClose={() => setOpeningFor(null)} onSaved={load} />}
 
       <Dialog open={Boolean(form)} onClose={() => !saving && setForm(null)} maxWidth="md" fullWidth>
         <DialogTitle sx={{ fontWeight: 900 }}>{form?.id ? `Edit Dealer — ${form.name}` : 'New Wholesale Dealer'}</DialogTitle>
@@ -317,10 +334,16 @@ export default function WholesaleDealers() {
               <Grid item xs={12} sm={3}><TextField fullWidth size="small" type="number" label={`Credit Limit (${getCurrencySymbol()})`} value={form.creditLimit} onChange={(e) => set({ creditLimit: e.target.value })} /></Grid>
               <Grid item xs={12} sm={3}><TextField fullWidth size="small" type="number" label="Payment Terms (days)" value={form.creditDays} onChange={(e) => set({ creditDays: e.target.value })} /></Grid>
               <Grid item xs={12} sm={3}><TextField fullWidth size="small" label="Sales Executive" value={form.salesExec} onChange={(e) => set({ salesExec: e.target.value })} /></Grid>
+              {!form.id && canOpening && (
+                <Grid item xs={12}>
+                  <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Opening Balance (optional)</Typography>
+                  <OpeningBalanceFields kind="dealer" value={form.opening} onChange={(opening) => set({ opening })} disabled={saving} />
+                </Grid>
+              )}
               {form.id && (
                 <Grid item xs={12}>
                   <Alert severity="info" sx={{ py: 0 }}>
-                    Outstanding {inr(form.billsDue)} across {form.openBills} open bill(s). Balances change only through sales, receipts and credit notes — not from this profile.
+                    Outstanding {inr(form.billsDue)} across {form.openBills} open bill(s). Balances change only through sales, receipts, credit notes and the Opening Balance button in the list — not from this profile.
                   </Alert>
                 </Grid>
               )}

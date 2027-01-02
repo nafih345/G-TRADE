@@ -78,10 +78,12 @@ def ensure_party_ledger(party, kind=None):
         account = next((a for a in found if a.code == code), None)
         if account is None:
             control = _control_account(role)
+            from .services import live_entry
+            posted = live_entry('financial', 'party_opening', party.pk)  # already on the books: not typed again
             fields = dict(code=code, account_group=_group(group_name, acc_type), parent_account=control,
                           account_subtype=subtype, status='Active',
                           # Typed only; reaches the books via "Post opening balances", like any account.
-                          opening_balance=getattr(party, opening_attr, 0) or 0,
+                          opening_balance=0 if posted else getattr(party, opening_attr, 0) or 0,
                           description=f"{label} sub-ledger, created automatically with the {label.lower()}.")
             if any(a.name == name for a in found):
                 name = f"{name[:140]} [{code}]"[:150]

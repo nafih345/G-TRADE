@@ -577,6 +577,7 @@ class UnbalancedConfirmationRequired(OpeningEntryError):
 
 
 def _duplicate_problems(entry, lines, row_errors, errors, warnings):
+    from .party_openings import live_journals
     adj = entry.kind == 'ADJUSTMENT'
     add = lambda pos, msg: row_errors.setdefault(pos, []).append(msg)
     live = _live_entry_ids(exclude=entry)
@@ -652,6 +653,10 @@ def _duplicate_problems(entry, lines, row_errors, errors, warnings):
             je = _legacy_opening_journal(l.account_id)
             if je and l.party_kind != 'customer':
                 add(l.position, f"{l.party_name}'s ledger already has an opening balance posted ({je.entry_number}).")
+        own = live_journals(l.party_kind, [l.party_id]).first()
+        if own:
+            add(l.position, f"{l.party_name} already has an opening balance, {own.entry_number}, entered on the "
+                            f"{'supplier' if l.party_kind == 'supplier' else 'customer'} itself. Change it there.")
         same = live_lines.filter(party_kind=l.party_kind, party_id=l.party_id).select_related('entry')
         if ref:
             dup = same.filter(bill_reference__iexact=l.bill_reference).first()
@@ -995,6 +1000,9 @@ def opening_bill_lines(kind, party_ids=None, bill_ids=None, lock=False, date_fro
     if lock:
         qs = qs.select_for_update(of=('self',))
     lines = list(qs.order_by('entry__opening_date', 'position'))
+    # Opening balances entered on the customer / supplier itself are open bills too.
+    from .party_openings import bill_lines
+    lines += bill_lines(kind, party_ids, None if bill_ids is None else ids, lock=lock, branch_ids=branch_ids)
 
     def bill_date(l):
         return l.bill_date or l.entry.opening_date
@@ -1028,8 +1036,10 @@ def opening_bills(kind, **kwargs):
 
 
 def opening_bill_branches(bill_ids):
-    return dict(OpeningEntryLine.objects.filter(pk__in=[i for i in (_uuid(b) for b in bill_ids) if i])
-                .values_list('pk', 'entry__branch_id'))
+    from .party_openings import live_journals
+    ids = [i for i in (_uuid(b) for b in bill_ids) if i]
+    return {**dict(OpeningEntryLine.objects.filter(pk__in=ids).values_list('pk', 'entry__branch_id')),
+            **dict(live_journals(bill_ids=ids).values_list('pk', 'branch_id'))}
 
 
 # ---------------------------------------------------------------------------
@@ -1246,16 +1256,18 @@ def summary():
         valuation += money((stock or 0) * (cost or 0))
 
     # Parties: opened vs still outstanding.
+    from .party_openings import bill_lines
     party = {}
     for side, kinds in (('receivable', ('customer', 'dealer')), ('payable', ('supplier',))):
-        opened = sum(((l.debit if side == 'receivable' else l.credit) for l in lines
+        own = [l for k in kinds for l in bill_lines(k)]  # entered on the customer / supplier itself
+        opened = sum(((l.debit if side == 'receivable' else l.credit) for l in [*lines, *own]
                       if l.category in PARTY_CATEGORIES and l.party_kind in kinds), ZERO)
         due = ZERO
         for k in kinds:
             due += sum((b['due'] for _p, b in opening_bills(k)), ZERO)
         party[side] = {'opened': str(money(opened)), 'outstanding': str(money(due)),
                        'settled': str(money(opened - due)),
-                       'parties': len({l.party_id for l in lines if l.party_kind in kinds})}
+                       'parties': len({l.party_id for l in [*lines, *own] if l.party_kind in kinds})}
 
     capital = sum((l.credit - l.debit for l in lines if l.category == 'CAPITAL'), ZERO)
     entries = OpeningEntry.objects.filter(status='POSTED', is_deleted=False)

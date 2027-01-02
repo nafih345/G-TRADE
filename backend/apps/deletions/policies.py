@@ -737,6 +737,11 @@ class SupplierPolicy(Policy):
             if n:
                 deps.append(dep(kind, f'{n} on record', True,
                                 'A supplier with transactions keeps its history — mark it inactive instead.'))
+        from apps.financial.party_openings import live_journals
+        opening = live_journals('supplier', [obj.pk]).first()
+        if opening:
+            deps.append(dep('Opening balance', opening.entry_number, True,
+                            'Remove the opening balance first, or mark the supplier inactive instead.'))
         return deps
 
 
@@ -917,9 +922,12 @@ class JournalPolicy(Policy):
             deps.append(dep('Audit history', 'Reversed or reversal entry', True,
                             'Reversed vouchers stay on the books for audit; there is nothing more to undo.'))
         elif state == POSTED:
+            from apps.financial.party_openings import refuse_direct_reversal
             if obj.source_event == 'opening_entry':
                 deps.append(dep('Opening Entry', obj.source_number, True,
                                 'Reverse it from Accounts → Opening Entries so its stock and balances go too.'))
+            elif refuse_direct_reversal(obj):
+                deps.append(dep('Opening balance', obj.source_number, True, refuse_direct_reversal(obj)))
             elif obj.source_module not in ('financial', ''):
                 deps.append(dep('Posted automatically', f'{obj.source_key} {obj.source_number}'.strip(), True,
                                 'Void or correct the source document instead; its journal follows.'))

@@ -61,6 +61,7 @@
     "test:bill-math": "node --test src/utils/__tests__/billMath.test.js",
     "test:bulk-discount": "node --test src/utils/__tests__/bulkDiscount.test.js",
     "test:client-access": "node --test src/utils/__tests__/clientAccess.test.js",
+    "test:opening-balance": "node --test src/utils/__tests__/openingBalance.test.js",
     "test:payment-history": "node --test src/utils/__tests__/paymentHistory.test.js"
   },
   "dependencies": {

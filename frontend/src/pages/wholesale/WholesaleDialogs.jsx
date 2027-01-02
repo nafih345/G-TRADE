@@ -12,6 +12,8 @@ import {
 } from '@mui/icons-material';
 import { ORDER_STATUS_COLORS, SCHEME_TYPES, PRICE_LIST_OPTIONS, fmtINR } from './wholesaleConstants';
 import { navDialogProps } from './keyboardNav';
+import { OpeningBalanceFields } from '../../components/accounts/OpeningBalance';
+import { blankOpening } from '../../utils/openingBalance';
 import PaymentModeDetails from '../../components/common/PaymentModeDetails';
 import { needsBank } from '../../utils/paymentModes';
 import { WHOLESALE_SHORTCUTS } from './posShortcuts';
@@ -20,7 +22,7 @@ import { currencyPrefix, getCurrencySymbol, getCurrencyCode, getTaxRegLabel } fr
 // ---------------------------------------------------------------------------
 // New Dealer
 // ---------------------------------------------------------------------------
-export function NewDealerDialog({ open, value, onChange, onClose, onSave, saving }) {
+export function NewDealerDialog({ open, value, onChange, onClose, onSave, saving, canOpening = false }) {
   return (
     // Keyboard-only entry: Enter / ArrowDown → next field, ArrowUp → previous; the last field's
     // Enter lands on "Register Dealer" (a second Enter saves) so nothing submits prematurely.
@@ -61,6 +63,12 @@ export function NewDealerDialog({ open, value, onChange, onClose, onSave, saving
             </Grid>
           </Grid>
           <TextField fullWidth size="small" label="Sales Representative" value={value.salesExec} onChange={(e) => onChange({ ...value, salesExec: e.target.value })} />
+          {canOpening && (
+            <Box>
+              <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Opening Balance (optional)</Typography>
+              <OpeningBalanceFields kind="dealer" value={value.opening || blankOpening('dealer')} onChange={(opening) => onChange({ ...value, opening })} disabled={saving} />
+            </Box>
+          )}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2 }}>
@@ -107,7 +115,7 @@ export function DealerProfileDialog({ open, dealer, onClose }) {
         <ProfileRow label="Payment Terms" value={`Net ${dealer.creditDays || 30}`} />
         <ProfileRow label="Sales Representative" value={dealer.salesExec} />
         <ProfileRow label="Credit Limit" value={fmtINR(dealer.creditLimit)} />
-        <ProfileRow label="Opening Balance" value={fmtINR(dealer.openingBalance)} />
+        <ProfileRow label="Opening Balance" value={`${fmtINR(Math.abs(dealer.openingBalance || 0))}${dealer.openingBalance < 0 ? ' (advance)' : dealer.openingBalance > 0 ? ' (receivable)' : ''}`} />
         <ProfileRow label="Current Outstanding" value={fmtINR(dealer.outstanding)} />
         <ProfileRow label="Status" value={dealer.status} />
       </DialogContent>

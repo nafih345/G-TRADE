@@ -107,12 +107,14 @@ class SupplierViewSet(ManagedDeleteMixin, viewsets.ModelViewSet):
     permission_classes = [permissions.AllowAny]
 
     def perform_create(self, serializer):
+        from apps.financial.party_openings import save_with_party
         supplier_code = serializer.validated_data.get('supplier_code')
         if not supplier_code:
             supplier_code = reserve_supplier_codes()[0]
         try:
             with transaction.atomic():
                 supplier = serializer.save(supplier_code=supplier_code)
+                save_with_party(self.request, 'supplier', supplier)
         except IntegrityError:
             # Lost a race with a concurrent save of the same name (uniq_live_supplier_name_ci).
             raise serializers.ValidationError({'name': [f"A supplier named '{serializer.validated_data.get('name')}' already exists."]})

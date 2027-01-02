@@ -30,7 +30,8 @@ import {
   Edit as EditIcon,
   Print as PrintIcon,
   Visibility as LensIcon,
-  QrCode2 as BarcodeIcon
+  QrCode2 as BarcodeIcon,
+  AccountBalanceWallet as OpeningIcon
 } from '@mui/icons-material';
 
 import axios from 'axios';
@@ -48,6 +49,9 @@ import {
   blankSupplierInput, toSupplierRow, findDuplicateSupplier, supplierPayloadFromInput,
   describeSupplierApiError as describeSupplierError, mergeSupplierRow,
 } from '../utils/supplierQuickAdd';
+import { useAuth } from '../context/AuthContext';
+import OpeningBalanceDialog, { OpeningBalanceFields } from '../components/accounts/OpeningBalance';
+import { announceVouchers, blankOpening, canEnterOpening, openingPayload } from '../utils/openingBalance';
 
 // Purchase → Purchase Return (components/returns, backend apps/inventory/returns.py).
 const ReturnEntryView = lazy(() => import('../components/returns/ReturnEntryView'));
@@ -177,6 +181,9 @@ export default function Purchases() {
   // Modal Dialog States
   const [addSupplierOpen, setAddSupplierOpen] = useState(false);
   const [editSupplierId, setEditSupplierId] = useState(null);
+  const canOpening = canEnterOpening(useAuth().user);
+  const [openingFor, setOpeningFor] = useState(null);
+  const [supplierOpening, setSupplierOpening] = useState(() => blankOpening('supplier'));
   const savingSupplierRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
   // Shown inside the Supplier dialog: a failed save keeps the dialog (and whatever screen opened
@@ -480,6 +487,7 @@ export default function Purchases() {
     setEditSupplierId(null);
     setSupplierFormError('');
     setSupplierInput(blankSupplierInput());
+    setSupplierOpening(blankOpening('supplier'));
     setAddSupplierOpen(true);
   };
 
@@ -551,6 +559,11 @@ export default function Purchases() {
       return;
     }
 
+    if (!editSupplierId && canOpening) {
+      const opening = openingPayload('supplier', supplierOpening);
+      if (opening.error) { setSupplierFormError(opening.error); return; }
+      if (opening.payload) payload.opening = opening.payload;
+    }
     savingSupplierRef.current = true;
     setSavingSupplier(true);
     try {
@@ -598,6 +611,7 @@ export default function Purchases() {
       return;
     }
 
+    if (payload.opening) announceVouchers();
     const newSupp = toSupplierRow(created);
     setSuppliers(prev => mergeSupplierRow(prev, newSupp));
     // So the Purchase Entry tab picks the newly-created supplier as the selected one, whether
@@ -1153,6 +1167,13 @@ export default function Purchases() {
                               >
                                 Create PO
                               </Button>
+                              <Tooltip title="Opening Balance">
+                                <span>
+                                  <IconButton size="small" color="primary" aria-label={`Opening balance of ${s.name}`} disabled={!canOpening || !isServerId(s.id)} onClick={() => setOpeningFor(s)}>
+                                    <OpeningIcon fontSize="small" />
+                                  </IconButton>
+                                </span>
+                              </Tooltip>
                               <Tooltip title="Edit Supplier">
                                 <IconButton
                                   size="small"
@@ -1518,6 +1539,11 @@ export default function Purchases() {
         </Suspense>
       )}
 
+      {openingFor && (
+        <OpeningBalanceDialog kind="supplier" party={openingFor} canWrite={canOpening} onClose={() => setOpeningFor(null)}
+          onSaved={() => window.dispatchEvent(new Event('optical_suppliers_updated'))} />
+      )}
+
       {/* --- DIALOG: ADD NEW SUPPLIER --- */}
       <Dialog open={addSupplierOpen} onClose={closeSupplierDialog} maxWidth="sm" fullWidth
         PaperProps={{
@@ -1631,6 +1657,13 @@ export default function Purchases() {
               />
             </Grid>
           </Grid>
+
+          {!editSupplierId && canOpening && (
+            <Box sx={{ mt: 2 }}>
+              <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Opening Balance (optional)</Typography>
+              <OpeningBalanceFields kind="supplier" value={supplierOpening} onChange={setSupplierOpening} disabled={savingSupplier} />
+            </Box>
+          )}
 
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
             A Chart of Accounts ledger under "Sundry Creditors" is created automatically for this supplier, so their dues track individually in Financial → Chart of Accounts / Ledger.

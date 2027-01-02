@@ -92,6 +92,8 @@ import {
   parseTaxPercent, productPriceTiers, shownPrice, setLinePrice, setLineTax, setLineTaxMode, pricedLine,
   zeroTaxLabel, lineMargin, priceChoices, taxBreakup, round2,
 } from '../utils/wholesalePricing';
+import { announceVouchers, canEnterOpening, openingPayload } from '../utils/openingBalance';
+import { finGet } from '../components/financial/financialApi';
 import { reconcileLocalInventory } from '../utils/inventoryCache';
 import SearchOrdersDialog from './wholesale/SearchOrdersDialog';
 import {
@@ -525,10 +527,24 @@ export default function WholesaleSales() {
       .sort((a, b) => new Date(b.date) - new Date(a.date));
   }, [selectedCustomer, printableInvoice, invoicesVersion]);
 
+  // Receipt Vouchers that settled the opening balance live on the books only (Accounts); a user
+  // without finance access simply does not see those rows.
+  const [openingReceipts, setOpeningReceipts] = useState({ dealer: '', rows: [] });
+  useEffect(() => {
+    const id = selectedCustomer?.id;
+    if (!ledgerOpen || !id || !(selectedCustomer.openingBalance > 0)) return undefined;
+    let live = true;
+    finGet(`party-openings/dealer/${id}/`).then((d) => {
+      if (live) setOpeningReceipts({ dealer: id, rows: (d.current?.vouchers || []).map(v => ({ customer: { id }, date: v.date, receiptNo: v.number, amount: v.amount })) });
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [ledgerOpen, selectedCustomer]);
+
   const dealerLedger = useMemo(() => {
     if (!selectedCustomer) return [];
-    return buildDealerLedger(selectedCustomer, readLS(LS_KEYS.invoices, []), readLS(LS_KEYS.returns, []).concat(readLS(LS_KEYS.creditNotes, [])), readLS(LS_KEYS.payments, []));
-  }, [selectedCustomer, printableInvoice, invoicesVersion]);
+    const receipts = openingReceipts.dealer === selectedCustomer.id ? openingReceipts.rows : [];
+    return buildDealerLedger(selectedCustomer, readLS(LS_KEYS.invoices, []), readLS(LS_KEYS.returns, []).concat(readLS(LS_KEYS.creditNotes, [])), readLS(LS_KEYS.payments, []).concat(receipts));
+  }, [selectedCustomer, printableInvoice, invoicesVersion, openingReceipts]);
 
   // A time-boxed scheme (startDate/endDate) is only live "today" — outside that window it's
   // treated as inactive rather than silently discounting the invoice.
@@ -1179,13 +1195,17 @@ export default function WholesaleSales() {
       showToast('Please provide Business Name and Phone number.', 'error');
       return;
     }
+    const opening = canEnterOpening(user) && newDealer.opening ? openingPayload('dealer', newDealer.opening) : { payload: null };
+    if (opening.error) { showToast(opening.error, 'error'); return; }
     setSavingDealer(true);
     // The real Dealer model requires a unique dealer_code with no server-side auto-numbering,
     // so the POS mints one client-side when the user leaves it blank.
     const code = newDealer.code || `DL-${Math.floor(1000 + Math.random() * 9000)}`;
     try {
       const payload = mapDealerToApi({ ...newDealer, code, outstanding: 0 });
+      if (opening.payload) payload.opening = opening.payload;
       const res = await axios.post(`${WHOLESALE_API}/dealers/`, payload);
+      if (opening.payload) announceVouchers();
       const createdCust = mapDealerFromApi(res.data);
       createdCust.billingAddress = newDealer.billingAddress || createdCust.billingAddress;
       createdCust.shippingAddress = newDealer.shippingAddress || createdCust.shippingAddress;
@@ -1197,6 +1217,12 @@ export default function WholesaleSales() {
       setNewDealer(NEW_DEALER_DEFAULTS);
       showToast(`Wholesale Dealer registered: ${createdCust.name}`, 'success');
     } catch (e) {
+      // The server answered and refused (or an opening balance needs it): nothing was saved, so
+      // keep the form open with the reason. Only an unreachable server falls back to a local dealer.
+      if (e?.response || opening.payload) {
+        showToast(`Dealer not saved: ${describeApiError(e)}`, 'error');
+        return;
+      }
       const createdCust = {
         id: uid('c'), code,
         name: newDealer.name, contactPerson: newDealer.contactPerson || newDealer.name, phone: newDealer.phone,
@@ -3413,7 +3439,7 @@ export default function WholesaleSales() {
       </Grid>
 
       {/* ============ DIALOGS ============ */}
-      <NewDealerDialog open={newDealerOpen} value={newDealer} onChange={setNewDealer} onClose={() => setNewDealerOpen(false)} onSave={handleSaveNewDealer} saving={savingDealer} />
+      <NewDealerDialog open={newDealerOpen} value={newDealer} onChange={setNewDealer} onClose={() => setNewDealerOpen(false)} onSave={handleSaveNewDealer} saving={savingDealer} canOpening={canEnterOpening(user)} />
       <DealerProfileDialog open={dealerProfileOpen} dealer={selectedCustomer} onClose={() => setDealerProfileOpen(false)} />
       <LedgerDialog
         open={ledgerOpen} dealer={selectedCustomer} ledger={dealerLedger} onClose={() => setLedgerOpen(false)}

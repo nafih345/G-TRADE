@@ -9,6 +9,7 @@
     python manage.py accounting link-party-ledgers [--party supplier|dealer] [--commit]
     python manage.py accounting supplier-balances [--supplier SUP-1001] [--commit]
     python manage.py accounting purchase-audit [--tenant 3] [--supplier SUP-1001]
+    python manage.py accounting party-openings [--tenant 3] [--commit]
 
 backfill and restore-defaults are dry runs unless --commit is given. Run reconcile first and
 review the list. restore-defaults puts back missing default accounts / posting-role mappings
@@ -21,6 +22,8 @@ the ledger is complete for that supplier (see apps/purchasing/supplier_balances.
 purchase-audit is a read-only reconciliation report of purchase accounting (missing / duplicate /
 mismatched journals, wrong allocations, overpaid bills, unattributed vouchers, balances, credits);
 see apps/financial/purchase_audit.py. It never writes.
+party-openings checks every customer / supplier opening balance; --commit takes a client backup
+first and then repairs the fixable ones by reversal and re-posting (apps/financial/party_openings.py).
 """
 import json
 
@@ -39,10 +42,10 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('action', choices=['status', 'reconcile', 'backfill', 'retry-failures', 'recompute-balances', 'restore-defaults',
-                                               'link-party-ledgers', 'supplier-balances', 'purchase-audit'])
+                                               'link-party-ledgers', 'supplier-balances', 'purchase-audit', 'party-openings'])
         parser.add_argument('--party', choices=list(PARTIES), help='link-party-ledgers: only suppliers or only dealers')
         parser.add_argument('--supplier', help='supplier-balances / purchase-audit: only this supplier code')
-        parser.add_argument('--tenant', type=int, help='purchase-audit: only this tenant (company) id')
+        parser.add_argument('--tenant', type=int, help='purchase-audit / party-openings: only this tenant (company) id')
         parser.add_argument('--source', choices=list(SOURCES))
         parser.add_argument('--from', dest='date_from')
         parser.add_argument('--to', dest='date_to')
@@ -107,5 +110,21 @@ class Command(BaseCommand):
                 self.stdout.write(style(f"[{r['tenant']}] {r['name']}: {total} problem(s); "
                                         f"{r['summary']['credits_to_adjust']} supplier credit(s) open."))
             self.stdout.write('Read-only audit: nothing was changed.')
+        elif action == 'party-openings':
+            from apps.common.models import Tenant
+            from apps.common.tenancy import use_tenant
+            from apps.financial.party_openings import audit_openings, reconcile
+            from apps.security.backup import service
+            for t in Tenant.objects.filter(pk=tenant) if tenant else Tenant.objects.order_by('pk'):
+                with use_tenant(t.pk):
+                    found = audit_openings()
+                    self.out({'tenant': t.pk, 'name': t.name, **found})
+                    if commit and found['fixable']:
+                        backup = service.start_client_backup(t, run_async=False)
+                        if backup.status != 'SUCCESS':
+                            raise CommandError(f'[{t.pk}] backup failed, nothing changed: {backup.error_summary}')
+                        self.out({'backup': backup.backup_identifier, 'results': reconcile()})
+            if not commit:
+                self.stdout.write('Read-only audit: nothing was changed. Re-run with --commit to repair.')
         elif action == 'recompute-balances':
             self.stdout.write(f"{recompute_balance_cache()} cached balance(s) corrected.")

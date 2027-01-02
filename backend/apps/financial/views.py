@@ -21,6 +21,7 @@ from .models import (
     AccountGroup, ChartOfAccount, VoucherType, JournalEntry, LedgerEntry, AccountMapping, PostingFailure,
     FiscalPeriod, AccountingPolicy, FinancialAuditLog, Cheque, PendingBankSettlement, OpeningEntryLine,
 )
+from .party_openings import refuse_direct_reversal
 from .permissions import FinancePermission, FINANCE_OVERRIDE_ROLES, user_role
 from .serializers import (
     AccountGroupSerializer, ChartOfAccountSerializer, VoucherTypeSerializer, JournalEntrySerializer,
@@ -440,6 +441,8 @@ class JournalEntryViewSet(EditApprovalMixin, FinanceViewSetMixin, viewsets.Model
         if entry.source_event == 'opening_entry':
             return _error(f"{entry.entry_number} is an Opening Entry ({entry.source_number}). Reverse it from "
                           f"Accounts → Opening Entries so its opening stock and party balances are reversed too.")
+        if refuse_direct_reversal(entry):
+            return _error(refuse_direct_reversal(entry))
         if entry.source_module not in ('financial', '') and not request.data.get('confirm_automated'):
             return _error(f"{entry.entry_number} was posted automatically from {entry.source_key} {entry.source_number}. "
                           f"Correct or cancel the source document instead; pass confirm_automated to override.")
@@ -770,6 +773,17 @@ def voucher_report_view(request):
     data['branch'] = {'id': (p.get('branch') or 'all') if getattr(request, 'multi_branch_enabled', False) else 'all',
                       'label': branch_label}
     return data
+
+
+@_report
+def recent_vouchers_view(request):
+    """The latest vouchers by entry time, whatever date they carry (?voucher=RV&limit=25): the list under
+    the voucher entry screens of both accounting modules (the report above is Accounts only)."""
+    p = request.query_params
+    try:
+        return voucher_report.recent_vouchers(p.get('voucher'), _int(p.get('limit'), 25), _cashbook_branches(request)[0])
+    except voucher_report.VoucherReportError as exc:
+        raise AccountingError(str(exc))
 
 
 @_report

@@ -146,7 +146,7 @@ export default function OutstandingReport({ side }) {
         <tr><td>${r.row_no}</td><td><b>${esc(r.name)}</b><br><small>${esc([r.kind_label, r.code, r.mobile].filter(Boolean).join(' · '))}</small></td>
           <td class="r">${r.bill_count}</td><td class="r">${esc(money(r.total))}</td><td class="r">${esc(money(r.paid))}</td>
           ${all.aging_buckets.map(b => `<td class="r">${Number(r.aging[b.key]) ? esc(money(r.aging[b.key])) : '—'}</td>`).join('')}
-          <td class="r"><b>${esc(money(r.due))}</b></td>
+          <td class="r"><b>${esc(money(r.due))}</b>${Number(r.advance) ? `<br><small>Advance ${esc(money(r.advance))}</small>` : ''}</td>
           <td class="nw">${r.last_payment_date ? `${esc(formatDate(r.last_payment_date))}<br><small>${esc(money(r.last_payment_amount))}</small>` : '—'}</td>
           <td>${esc(r.collection_status)}</td></tr>
         ${r.bills.map(b => `<tr class="sub"><td></td><td style="padding-left:14px">${esc(b.number)}${b.ref ? ` (${esc(b.ref)})` : ''} · ${esc(b.date ? formatDate(b.date) : '')}${b.due_date ? ` · due ${esc(formatDate(b.due_date))}` : ''} · ${b.days} days</td>
@@ -180,6 +180,8 @@ export default function OutstandingReport({ side }) {
       all.rows.forEach(r => r.bills.forEach(b => lines.push([r.row_no, r.kind_label, r.code, r.name, r.mobile, r.area, b.number, b.ref, b.date,
         b.due_date || '', b.days, label[b.aging], b.account, b.total, b.paid, b.due, b.status, b.overdue ? 'Yes' : '', r.due,
         r.last_payment_date ? `${r.last_payment_date} (${r.last_payment_amount})` : '', r.collection_status])));
+      all.rows.filter(r => Number(r.advance)).forEach(r => lines.push([r.row_no, r.kind_label, r.code, r.name, r.mobile, r.area, 'Opening advance',
+        '', '', '', '', '', '', '', '', `-${r.advance}`]));
       lines.push([], ['', '', '', 'Total outstanding', '', '', '', '', '', '', '', '', '', all.summary.total, all.summary.paid, all.summary.due]);
       all.aging_buckets.forEach(b => lines.push(['', '', '', b.label, '', '', '', '', '', '', '', '', '', '', '', all.summary.aging[b.key]]));
       downloadCsv(`${meta.file}_${all.as_of}.csv`, header, lines);
@@ -236,7 +238,8 @@ export default function OutstandingReport({ side }) {
         <Grid item xs={6} md={3}><SummaryCard label="OVERDUE" value={s?.overdue} color="#b91c1c" accent="#dc2626"
           onClick={() => run({ ...draft, overdue: !draft.overdue })} active={applied.overdue} hint={s ? `${s.status_counts.Overdue + s.status_counts.Critical} parties` : ''} /></Grid>
         <Grid item xs={6} md={3}><SummaryCard label="NOT YET DUE" value={s?.not_due} color="#166534" accent="#16a34a" /></Grid>
-        <Grid item xs={6} md={3}><SummaryCard label={`BILLED / ${meta.paidWord.toUpperCase()}`} value={s ? `${money(s.total)} / ${money(s.paid)}` : '—'} plain accent="#64748b" /></Grid>
+        <Grid item xs={6} md={3}><SummaryCard label={`BILLED / ${meta.paidWord.toUpperCase()}`} value={s ? `${money(s.total)} / ${money(s.paid)}` : '—'} plain accent="#64748b"
+          hint={Number(s?.advance) ? `Opening advances ${money(s.advance)} · net ${money(s.net_due)}` : ''} /></Grid>
       </Grid>
 
       {s && (
@@ -305,7 +308,9 @@ export default function OutstandingReport({ side }) {
                       <Typography variant="caption" color="text.secondary">{[showKind && r.kind_label, r.code, r.mobile].filter(Boolean).join(' · ')}</Typography>
                     </TableCell>
                     <TableCell align="right">{r.bill_count}</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 850, color: NAVY, whiteSpace: 'nowrap' }}>{money(r.due)}</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 850, color: NAVY, whiteSpace: 'nowrap' }}>{money(r.due)}
+                      {Number(r.advance) > 0 && <Typography variant="caption" color="success.main" display="block">Advance {money(r.advance)}</Typography>}
+                    </TableCell>
                     {buckets.map(b => (
                       <TableCell key={b.key} align="right" sx={{ whiteSpace: 'nowrap', color: Number(r.aging[b.key]) ? AGING_COLORS[b.key] : 'text.disabled' }}>
                         {Number(r.aging[b.key]) ? money(r.aging[b.key]) : '—'}

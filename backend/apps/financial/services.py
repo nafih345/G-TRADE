@@ -331,12 +331,13 @@ def _sync_supplier_outstanding(entry, parsed):
     bill-to-bill vouchers already do — so the supplier screens agree with the ledger.
 
     Skipped: automated postings (their documents move the figure themselves), Opening Entries /
-    typed opening balances (opening_entries.py does it), and journals carrying bill_allocations
+    typed or party opening balances (opening_entries.py / party_openings.py do it), and journals carrying bill_allocations
     (settlements.py moves the figure for bill-to-bill vouchers; a credit adjustment is net zero).
     What moved is kept in metadata[SUPPLIER_SYNC_KEY]; a reversal undoes it only when the
     original carries that mark, so vouchers posted before this sync existed stay as they were
     (`accounting supplier-balances` repairs those against the ledger)."""
-    if entry.source_module not in ('', 'financial') or entry.source_event in ('opening_entry', 'opening_balance'):
+    if entry.source_module not in ('', 'financial') or entry.source_event in (
+            'opening_entry', 'opening_balance', 'party_opening'):
         return
     governing = entry.reversed_entry if entry.is_reversal else entry
     meta = (getattr(governing, 'metadata', None) or {})
@@ -499,6 +500,8 @@ def post_opening_balances(user=None, as_of=None, account_ids=None):
     in_opening_entries = dict(OpeningEntryLine.objects.filter(entry__status='POSTED', entry__is_deleted=False)
                               .exclude(category__in=('RECEIVABLE', 'PAYABLE', 'INVENTORY'))
                               .values_list('account_id', 'entry__number'))
+    from .party_openings import info_of, live_journals
+    in_party_openings = {info_of(je).get('ledger_account'): je.entry_number for je in live_journals()}
     results = []
     for acc in qs:
         amount = money(acc.opening_balance)
@@ -508,6 +511,10 @@ def post_opening_balances(user=None, as_of=None, account_ids=None):
                 raise AccountingError(f"{acc.name} already has its opening balance in opening entry "
                                       f"{in_opening_entries[acc.pk]}. Correct it there with an Opening Adjustment.")
             results.append({'account': acc.code, 'outcome': 'skipped', 'entry': in_opening_entries[acc.pk]})
+            continue
+        if str(acc.pk) in in_party_openings:  # entered on the customer / supplier itself
+            if amount != 0:
+                results.append({'account': acc.code, 'outcome': 'skipped', 'entry': in_party_openings[str(acc.pk)]})
             continue
         date = acc.opening_balance_date or as_of or timezone.localdate()
         plan = None

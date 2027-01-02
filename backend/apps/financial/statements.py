@@ -535,7 +535,7 @@ def vouchers(params, date_from, date_to, branch_ids):
             'txn_type': acs.txn_type(je),
             'debit_accounts': ', '.join(dr), 'credit_accounts': ', '.join(cr),
             'reference': reference, 'narration': je.narration or '',
-            'origin': 'Manual' if (je.source_module in ('', 'financial') and je.source_event != 'opening_entry') else
+            'origin': 'Manual' if (je.source_module in ('', 'financial') and je.source_event not in ('opening_entry', 'party_opening')) else
             SOURCES.get(je.source_key, (acs.TXN_TYPES.get(je.source_key, je.source_key),))[0],
             'amount': m(sign * amount) if counted else None,
             'amount_off': m(amount) if not counted else None,

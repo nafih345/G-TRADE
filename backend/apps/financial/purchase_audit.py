@@ -131,7 +131,7 @@ def _audit(supplier_code, limit):
     rows = (LedgerEntry.objects.filter(account_id__in=list(control), journal_entry__status='POSTED',
                                        journal_entry__is_reversal=False, journal_entry__is_deleted=False,
                                        journal_entry__source_module__in=('', 'financial'))
-            .exclude(journal_entry__source_event__in=('opening_entry', 'opening_balance'))
+            .exclude(journal_entry__source_event__in=('opening_entry', 'opening_balance', 'party_opening'))
             .exclude(journal_entry__metadata__has_key='party')
             .select_related('journal_entry', 'account').order_by('journal_entry__date'))
     out['unattributed'] = [

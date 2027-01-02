@@ -386,9 +386,14 @@ def _opening_entries(party_kind, party_id, branch_ids):
     settled them. Supplier payments are already listed from their BillSettlement, so only the
     bills' settled_by links are added for suppliers."""
     from .opening_entries import BILL_KIND, opening_bill_lines
+    from .party_openings import ADVANCE, live_journals
+    advances = [_entry(_d(je.date), 'PAYMENT' if party_kind == 'supplier' else 'RECEIPT', je.entry_number,
+                       'Opening balance — advance', paid=je.total_amount, created=_d(je.created_at))
+                for je in live_journals(party_kind, [party_id], branch_ids=branch_ids)
+                .filter(metadata__party_opening__balance_type=ADVANCE)]
     lines = opening_bill_lines(party_kind, party_ids=[party_id], branch_ids=branch_ids)
     if not lines:
-        return []
+        return advances
     ids = {str(l.pk) for l in lines}
     settled_by, receipts = {}, []
     for je in JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
@@ -415,7 +420,7 @@ def _opening_entries(party_kind, party_id, branch_ids):
         bills.append(_entry(_d(l.bill_date or l.entry.opening_date), 'BILL', number,
                             f"Opening balance ({l.entry.number})", bill=amount, ref=l.entry.number,
                             settled_by=settled_by.get(str(l.pk)), created=_d(l.entry.created_at), bill_id=str(l.pk)))
-    return bills + receipts
+    return bills + receipts + advances
 
 
 def party_ledger(party_kind, party_id, date_from=None, date_to=None, branch_ids=None):

@@ -51,6 +51,8 @@ import { apiError, finGet, finPost, finDelete } from '../components/financial/fi
 import { LedgerPanel, TrialBalancePanel, ProfitLossPanel, BalanceSheetPanel, FinancialReportsPanel } from '../components/financial/LedgerReports';
 import VoucherRegister from '../components/financial/VoucherRegister';
 import StandardVoucherForm from '../components/financial/StandardVoucherForm';
+import RecentVouchers from '../components/accounts/RecentVouchers';
+import { announceVouchers } from '../utils/openingBalance';
 import JournalVoucherForm from '../components/financial/JournalVoucherForm';
 import AccountingIntegrationPanel from '../components/financial/AccountingIntegrationPanel';
 import CashbookPanel from '../components/financial/Cashbook';
@@ -274,6 +276,7 @@ function FinancialManagementView() {
   const handleSaveStandardVoucher = postVoucher;
   // Bill-to-bill vouchers post through /settlements/ (they toast for themselves); refresh the books.
   const handleVoucherPosted = () => {
+    announceVouchers();
     setLedgerRefreshKey(k => k + 1);
     loadAccounts();
   };
@@ -1201,6 +1204,7 @@ function FinancialManagementView() {
 
       {/* 2. RECEIPT VOUCHER VIEW */}
       {topTab === 2 && voucherSubTab === 'receipt' && (
+        <>
         <StandardVoucherForm 
           voucherType="RECEIPT"
           accounts={accounts}
@@ -1210,10 +1214,13 @@ function FinancialManagementView() {
           onSaveVoucher={handleSaveStandardVoucher}
           onPosted={handleVoucherPosted}
         />
+        <RecentVouchers key="RV" voucher="RV" title="Recent Receipt Vouchers" />
+        </>
       )}
 
       {/* 3. PAYMENT VOUCHER VIEW */}
       {topTab === 2 && voucherSubTab === 'payment' && (
+        <>
         <StandardVoucherForm 
           voucherType="PAYMENT"
           accounts={accounts}
@@ -1223,6 +1230,8 @@ function FinancialManagementView() {
           onSaveVoucher={handleSaveStandardVoucher}
           onPosted={handleVoucherPosted}
         />
+        <RecentVouchers key="PV" voucher="PV" title="Recent Payment Vouchers" />
+        </>
       )}
 
       {/* 4. CONTRA ENTRY VIEW */}

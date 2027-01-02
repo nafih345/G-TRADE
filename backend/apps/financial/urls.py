@@ -3,6 +3,8 @@ from rest_framework.routers import DefaultRouter
 
 from . import views
 from .opening_views import OpeningEntryViewSet
+from .party_opening_views import (party_opening_view, party_openings_audit_view, party_openings_reconcile_view,
+                                  party_openings_view)
 from .banks import (bank_accounts_view, bank_history_view, bank_master_detail_view, bank_master_list_view,
                     bank_reveal_view)
 
@@ -20,12 +22,17 @@ router.register(r'integration/audit-log', views.FinancialAuditLogViewSet, basena
 
 urlpatterns = [
     path('bank-accounts/', bank_accounts_view),
+    path('party-openings/', party_openings_view),
+    path('party-openings/audit/', party_openings_audit_view),
+    path('party-openings/reconcile/', party_openings_reconcile_view),
+    path('party-openings/<str:kind>/<uuid:pk>/', party_opening_view),
     path('banks/', bank_master_list_view),
     path('banks/<uuid:pk>/', bank_master_detail_view),
     path('banks/<uuid:pk>/reveal/', bank_reveal_view),
     path('banks/<uuid:pk>/history/', bank_history_view),
     path('voucher-print/<uuid:pk>/', views.voucher_print_view),
     path('voucher-print/', views.voucher_print_view),
+    path('recent-vouchers/', views.recent_vouchers_view),
     path('voucher-print-settings/', views.voucher_print_settings_view),
     path('reports/trial-balance/', views.trial_balance_view),
     path('reports/profit-loss/', views.profit_loss_view),

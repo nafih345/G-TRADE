@@ -18,6 +18,7 @@ import {
   ExpandLess, ExpandMore, Print as PrintIcon, Save as SaveIcon, Undo as UndoIcon, UploadFile as UploadIcon,
   Visibility as ViewIcon, Edit as EditIcon, PlaylistAdd as AdjustIcon,
 } from '@mui/icons-material';
+import PartyOpeningAudit from './PartyOpeningAudit';
 import { apiError, FIN_API, finGet, finPost, newIdempotencyKey } from '../financial/financialApi';
 import { formatMoney } from '../../utils/localeFormat';
 import { notify } from '../../utils/notify';
@@ -804,6 +805,7 @@ export default function OpeningEntries() {
         <Tab value="editor" label={editing?.id ? 'Entry' : editing?.adjusts ? 'New Adjustment' : 'New Opening Entry'} onClick={() => { if (!editing) setEditing({}); }} />
         <Tab value="summary" label="Opening Balance Summary" />
         <Tab value="tb" label="Opening Trial Balance" />
+        <Tab value="parties" label="Customer & Supplier Openings" />
       </Tabs>
       {tab === 'entries' && <>
         <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
@@ -824,6 +826,7 @@ export default function OpeningEntries() {
       )}
       {tab === 'summary' && <Summary key={rows.length} />}
       {tab === 'tb' && <OpeningTrialBalance key={rows.length} />}
+      {tab === 'parties' && <PartyOpeningAudit />}
     </Box>
   );
 }

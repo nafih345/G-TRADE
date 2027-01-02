@@ -2263,6 +2263,11 @@ class DealerSerializer(ModelSerializer):
         model = Dealer
         fields = '__all__'
 
+    def update(self, instance, validated_data):
+        # The posted opening balance changes only through its own screen (financial.party_openings).
+        validated_data.pop('opening_balance', None)
+        return super().update(instance, validated_data)
+
 class WholesalePriceListSerializer(ModelSerializer):
     class Meta:
         model = WholesalePriceList
@@ -2356,6 +2361,11 @@ class DealerViewSet(viewsets.ModelViewSet):
     serializer_class = DealerSerializer
     permission_classes = [permissions.AllowAny]
 
+    def perform_create(self, serializer):
+        from apps.financial.party_openings import save_with_party
+        with transaction.atomic():
+            save_with_party(self.request, 'dealer', serializer.save())
+
     def perform_destroy(self, instance):
         """Only a dealer nothing was ever billed / received / returned against can go: its
         invoices, receipts and returns all point at it (and its receivable ledger). Those
@@ -2367,6 +2377,9 @@ class DealerViewSet(viewsets.ModelViewSet):
             used.append('payments')
         if WholesaleReturn.all_objects.filter(dealer=instance, is_deleted=False).exists():
             used.append('returns / credit notes')
+        from apps.financial.party_openings import live_journals
+        if live_journals('dealer', [instance.pk]).exists():
+            used.append('an opening balance')
         if used:
             raise serializers.ValidationError({'detail': (
                 f"{instance.business_name} has {', '.join(used)} on record, so it can't be deleted. "

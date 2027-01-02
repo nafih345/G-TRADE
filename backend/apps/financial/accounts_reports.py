@@ -343,6 +343,7 @@ def outstanding_report(side, date_from=None, date_to=None, branch_ids=None, sear
     (side='payable') dues as on today, one row per party with its open bills. date_from /
     date_to narrow by bill date. Bills are aged from their due date when they have one, else
     from the bill date. A branch filter keeps only bills of those branches (wholesale too, P1 Task 5)."""
+    from .party_openings import advances
     from .settlements import _party_models, _party_row, open_bills
 
     if side not in SIDES:
@@ -362,14 +363,17 @@ def outstanding_report(side, date_from=None, date_to=None, branch_ids=None, sear
             allowed = {str(b) for b in branch_ids}
             bills_by_party = {pid: kept for pid, bills in bills_by_party.items()
                               if (kept := [b for b in bills if str(branch_of.get(_as_uuid(b['id']))) in allowed])}
-        if not bills_by_party:
+        # A bill-date range lists bills of those dates; an advance is not a bill, so it stays out.
+        held = advances(k, branch_ids) if not (date_from or date_to) else {}
+        ids = list(dict.fromkeys([*bills_by_party, *held]))
+        if not ids:
             continue
         model = _party_models()[k]
-        records = {p.pk: p for p in model._base_manager.filter(pk__in=list(bills_by_party))}
-        last = _last_payments(k, list(bills_by_party))
-        for pid, bills in bills_by_party.items():
-            p = records.get(pid)
-            parties.append(_party_outstanding(k, p, pid, bills, last.get(pid), today, _party_row))
+        records = {p.pk: p for p in model._base_manager.filter(pk__in=ids)}
+        last = _last_payments(k, ids)
+        for pid in ids:
+            parties.append(_party_outstanding(k, records.get(pid), pid, bills_by_party.get(pid, []), last.get(pid),
+                                              today, _party_row, held.get(pid, ZERO)))
 
     totals_all = _outstanding_totals(parties)
     s = (search or '').strip().lower()
@@ -393,10 +397,10 @@ def outstanding_report(side, date_from=None, date_to=None, branch_ids=None, sear
         'aging_buckets': [{'key': key, 'label': label} for key, label, _lo, _hi in AGING],
         'dealers_hidden': False,  # wholesale bills are branch-scoped since P1 Task 5
         'summary': summary,
-        # Ledger cross-check over every open bill (before search / aging filters). A difference is
-        # money on the control accounts that no bill explains: on-account vouchers, opening balances.
-        'ledger': {'accounts': ledger, 'ledger_total': str(money(ledger_total)), 'bills_total': totals_all['due'],
-                   'difference': str(money(ledger_total - Decimal(totals_all['due']))),
+        # Ledger cross-check over every open bill less the unused opening advances (before search / aging
+        # filters). A difference is money on the control accounts that neither explains: on-account vouchers.
+        'ledger': {'accounts': ledger, 'ledger_total': str(money(ledger_total)), 'bills_total': totals_all['net_due'],
+                   'difference': str(money(ledger_total - Decimal(totals_all['net_due']))),
                    'comparable': not (date_from or date_to or kind)},
         **_paginate(parties, page, page_size, export),
     }
@@ -409,7 +413,7 @@ def _as_uuid(value):
         return value
 
 
-def _party_outstanding(kind, record, pid, bills, last, today, party_row):
+def _party_outstanding(kind, record, pid, bills, last, today, party_row, advance=ZERO):
     if record is not None:
         info = party_row(kind, record)
     else:
@@ -447,6 +451,8 @@ def _party_outstanding(kind, record, pid, bills, last, today, party_row):
     row = {
         **info, 'kind_label': KIND_LABELS[kind], 'bills': out_bills, 'bill_count': len(out_bills),
         'total': str(money(total)), 'paid': str(money(paid)), 'due': str(money(due)), 'overdue': str(money(overdue)),
+        # Opening advance not used yet: money this party already holds with us (or we with them).
+        'advance': str(money(advance)), 'net_due': str(money(due - advance)),
         'collected_pct': str(money(paid * 100 / total)) if total else '0.00',
         'aging': {k: str(money(v)) for k, v in aging.items()},
         'oldest_bill': oldest.isoformat() if oldest else None, 'max_days': max_days,
@@ -461,7 +467,7 @@ def _party_outstanding(kind, record, pid, bills, last, today, party_row):
 
 def _outstanding_totals(parties):
     aging = dict.fromkeys((a[0] for a in AGING), ZERO)
-    total = paid = due = overdue = ZERO
+    total = paid = due = overdue = advance = ZERO
     statuses = defaultdict(int)
     by_kind = OrderedDict()
     for r in parties:
@@ -469,6 +475,7 @@ def _outstanding_totals(parties):
         paid += Decimal(r['paid'])
         due += Decimal(r['due'])
         overdue += Decimal(r['overdue'])
+        advance += Decimal(r['advance'])
         statuses[r['collection_status']] += 1
         for k in aging:
             aging[k] += Decimal(r['aging'][k])
@@ -478,6 +485,7 @@ def _outstanding_totals(parties):
     return {
         'parties': len(parties), 'bills': sum(r['bill_count'] for r in parties),
         'total': str(money(total)), 'paid': str(money(paid)), 'due': str(money(due)),
+        'advance': str(money(advance)), 'net_due': str(money(due - advance)),
         'overdue': str(money(overdue)), 'not_due': str(money(due - overdue)),
         'aging': {k: str(money(v)) for k, v in aging.items()},
         'status_counts': {s: statuses[s] for s in ('Current', 'Overdue', 'Critical')},
