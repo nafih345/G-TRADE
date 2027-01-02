@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q
 from rest_framework import viewsets, permissions, serializers, status
@@ -8,6 +9,7 @@ from rest_framework.serializers import ModelSerializer, SerializerMethodField
 from .models import ProductCategory, Brand, Unit, Tax, StorageRack, HSNMaster, BrandHSNMapping
 from . import hsn_mapping
 from .product_modes import category_mode, brand_mode, brand_usage
+from apps.products.categories import move_products, product_ids_by_category
 
 class ProductCategorySerializer(ModelSerializer):
     products_count = SerializerMethodField()
@@ -16,37 +18,54 @@ class ProductCategorySerializer(ModelSerializer):
     class Meta:
         model = ProductCategory
         fields = '__all__'
+        extra_kwargs = {'code': {'validators': []}}  # checked in validate()
 
     def get_resolved_mode(self, obj):
         return category_mode(obj)
 
     def get_products_count(self, obj):
-        # Products linked by FK, or whose free-text category_name names/contains this category's
-        # name or code. Counted in Python from one shared read of every product's (category,
-        # category_name) — a COUNT query per category made the list one network round trip per
-        # row on the hosted database. `context` is shared by every row of a list response.
-        try:
-            rows = self.context.get('_product_category_rows')
-            if rows is None:
-                from apps.products.models import Product
-                rows = list(Product.objects.values_list('category_id', 'category_name'))
-                self.context['_product_category_rows'] = rows
-            name_str = (obj.name or '').strip().lower()
-            code_str = (obj.code or '').strip().lower()
-            count = 0
-            for category_id, category_name in rows:
-                if category_id == obj.pk:
-                    count += 1
-                elif category_name is not None:
-                    cname = category_name.lower()
-                    if name_str in cname or code_str in cname:
-                        count += 1
-            return count
-        except Exception:
-            try:
-                return obj.products.count()
-            except Exception:
-                return 0
+        # The same rule the product list shows categories by, from one shared read of the products:
+        # `context` is shared by every row of a list response.
+        name = (obj.name or '').strip()
+        if self.context.get('_created'):  # just added: only products already carrying its name
+            from apps.products.models import Product
+            return Product.objects.filter(category_name__iexact=name).count()
+        rows = self.context.get('_products_by_category')
+        if rows is None:
+            rows = self.context['_products_by_category'] = product_ids_by_category()
+        return len(rows.get(name.lower(), ()))
+
+    def validate(self, attrs):
+        """Name and code belong to one live category each: one read covers both checks. Codes still
+        held by deleted categories are left in `_freed_codes` for the save to release."""
+        was_name, was_code = ((self.instance.name or '').strip().lower(), self.instance.code) if self.instance else ('', '')
+        for field in ('name', 'code'):
+            if field in attrs:
+                attrs[field] = (attrs[field] or '').strip()
+        # Two older categories may share a name: each can still be edited.
+        name = attrs.get('name', '').lower() if attrs.get('name', '').lower() != was_name else ''
+        code = attrs.get('code', '') if attrs.get('code', '') != was_code else ''
+        errors, self._freed_codes = {}, []
+        if name or code:
+            for pk, n, k, deleted in ProductCategory.all_objects.values_list('pk', 'name', 'code', 'is_deleted'):
+                if self.instance is not None and pk == self.instance.pk:
+                    continue
+                if deleted:
+                    if code and k == code:
+                        self._freed_codes.append(pk)
+                    continue
+                if name and (n or '').strip().lower() == name:
+                    errors['name'] = [f"Category {attrs['name']} already exists."]
+                if code and k == code:
+                    errors['code'] = [f'Code {code} is already used by {n}.']
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+    def free_codes(self):
+        """A deleted category still holds its code in the unique index: let it go for this one."""
+        for pk in self._freed_codes:
+            ProductCategory.all_objects.filter(pk=pk).update(code=f"{self.validated_data['code'][:40]}~{str(pk)[:8]}")
 
 class BrandSerializer(ModelSerializer):
     products_count = SerializerMethodField()
@@ -249,6 +268,62 @@ class ProductCategoryViewSet(viewsets.ModelViewSet):
         except Exception:
             pass
         return ProductCategory.objects.all().order_by('name')
+
+    def perform_create(self, serializer):
+        if serializer._freed_codes:
+            with transaction.atomic():
+                serializer.free_codes()
+                serializer.save()
+        else:
+            serializer.save()
+        serializer.context['_created'] = True
+
+    def perform_update(self, serializer):
+        """Renaming a category takes its products along."""
+        old_name = (serializer.instance.name or '').strip()
+        new_name = serializer.validated_data.get('name', old_name)
+        with transaction.atomic():
+            # Which products it holds depends on the category names: read them before the change.
+            ids = product_ids_by_category().get(old_name.lower(), []) if new_name != old_name else []
+            serializer.free_codes()
+            category = serializer.save()
+            twin = ProductCategory.objects.filter(name__iexact=old_name).exclude(pk=category.pk).exists()
+            if new_name != old_name and not twin:
+                move_products(old_name, category, ids)
+        serializer.context.pop('_products_by_category', None)
+
+    def perform_destroy(self, instance):
+        name = (instance.name or '').strip()
+        count = len(product_ids_by_category().get(name.lower(), []))
+        twin = ProductCategory.objects.filter(name__iexact=name).exclude(pk=instance.pk).exists()
+        if count and not twin:
+            raise serializers.ValidationError(
+                {'detail': f'{name} still has {count} product(s). Move them to another category first.'})
+        instance.delete()
+
+    @action(detail=False, methods=['post'], url_path='move-products')
+    def move_products(self, request):
+        """{from_name, to (id), delete_source}: every product of one category into another, and with
+        delete_source the emptied category removed, all or nothing. from_name may be a name that
+        only products carry (no category record)."""
+        from_name = str(request.data.get('from_name') or '').strip()
+        with transaction.atomic():
+            try:
+                target = ProductCategory.objects.select_for_update().filter(pk=request.data.get('to')).first()
+            except (ValueError, ValidationError):
+                target = None
+            if not from_name or target is None:
+                raise serializers.ValidationError({'detail': 'Choose the category to move the products to.'})
+            sources = list(ProductCategory.objects.filter(name__iexact=from_name).exclude(pk=target.pk))
+            if from_name.lower() == target.name.strip().lower():
+                raise serializers.ValidationError({'detail': 'Choose a different category to move the products to.'})
+            ids = product_ids_by_category().get(from_name.lower(), [])
+            moved = move_products(from_name, target, ids)
+            for source in sources:
+                move_products(from_name, target, [], source=source)
+                if request.data.get('delete_source') is True:
+                    source.delete()
+        return Response({'moved': moved, 'to': target.name})
 
 class BrandViewSet(viewsets.ModelViewSet):
     queryset = Brand.objects.all().order_by('name')

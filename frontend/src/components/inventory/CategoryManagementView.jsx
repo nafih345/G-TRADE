@@ -16,7 +16,6 @@ import {
   Search as SearchIcon,
   Refresh as RefreshIcon,
   FileDownload as ExportIcon,
-  FileUpload as ImportIcon,
   Visibility as ViewIcon,
   ContentCopy as DuplicateIcon,
   FilterList as FilterIcon,
@@ -33,135 +32,17 @@ import { loadMaster } from '../../utils/masterDataCache';
 import { formatCurrency, getTaxLabel } from '../../utils/localeFormat.js';
 import { taxRateChoices } from '../../utils/taxRates.js';
 
-const OPTICAL_CATEGORY_MASTER_DEFAULTS = {
-  'frames': {
-    code: 'FRA',
-    name: 'Spectacle Frames',
-    description: 'Spectacle frames (Full Rim, Supra / Semi-Rimless, Rimless, Titanium & Acetate)',
-    gst_percentage: '18%',
-    hsn_code: '90031100'
-  },
-  'frame': {
-    code: 'FRA',
-    name: 'Spectacle Frames',
-    description: 'Spectacle frames (Full Rim, Supra / Semi-Rimless, Rimless, Titanium & Acetate)',
-    gst_percentage: '18%',
-    hsn_code: '90031100'
-  },
-  'sunglasses': {
-    code: 'SUN',
-    name: 'Sunglasses',
-    description: 'Sunglasses & UV Protection Eyewear (Polarized, Aviator, Wayfarer, Sports)',
-    gst_percentage: '18%',
-    hsn_code: '90041000'
-  },
-  'sunglass': {
-    code: 'SUN',
-    name: 'Sunglasses',
-    description: 'Sunglasses & UV Protection Eyewear (Polarized, Aviator, Wayfarer, Sports)',
-    gst_percentage: '18%',
-    hsn_code: '90041000'
-  },
-  'prescription lenses': {
-    code: 'LNS',
-    name: 'Prescription Lenses',
-    description: 'Ophthalmic Prescription Lenses (Single Vision, Bifocal, Progressive Digital, Blue Cut)',
-    gst_percentage: '12%',
-    hsn_code: '90014010'
-  },
-  'lenses': {
-    code: 'LNS',
-    name: 'Prescription Lenses',
-    description: 'Ophthalmic Prescription Lenses (Single Vision, Bifocal, Progressive Digital, Blue Cut)',
-    gst_percentage: '12%',
-    hsn_code: '90014010'
-  },
-  'contact lenses': {
-    code: 'CLN',
-    name: 'Contact Lenses',
-    description: 'Contact Lenses & Lens Care (Daily Disposable, Monthly, Toric, Color Cosmetic)',
-    gst_percentage: '12%',
-    hsn_code: '90013000'
-  },
-  'reading glasses': {
-    code: 'RDG',
-    name: 'Reading Glasses',
-    description: 'Ready Readers (+1.00 to +3.50), Folding Readers & Anti-Blue Light Reading Glasses',
-    gst_percentage: '18%',
-    hsn_code: '90049090'
-  },
-  'accessories': {
-    code: 'ACC',
-    name: 'Accessories',
-    description: 'Spectacle Chains & Cords, Microfiber Cloths, Nose Pads, Screws & Optical Tools',
-    gst_percentage: '18%',
-    hsn_code: '90039000'
-  },
-  'lens solutions': {
-    code: 'SOL',
-    name: 'Lens Solutions',
-    description: 'Multi-Purpose Contact Lens Solutions, Saline Rinsing Liquids & Disinfecting Cleaners',
-    gst_percentage: '18%',
-    hsn_code: '33079090'
-  },
-  'cleaning kits': {
-    code: 'CLK',
-    name: 'Cleaning Kits',
-    description: 'Lens Cleaning Sprays, Anti-Fog Microfiber Wipes & Lens Care Maintenance Fluid',
-    gst_percentage: '18%',
-    hsn_code: '34022090'
-  },
-  'cases': {
-    code: 'CAS',
-    name: 'Cases & Pouches',
-    description: 'Hard Shell Eyeglass Cases, Soft Leather Pouches & Contact Lens Storage Boxes',
-    gst_percentage: '18%',
-    hsn_code: '42029200'
-  },
-  'eye drops': {
-    code: 'EYD',
-    name: 'Eye Drops',
-    description: 'Lubricating Artificial Tears, Anti-Allergy Eye Drops & Contact Lens Relief Drops',
-    gst_percentage: '12%',
-    hsn_code: '30049099'
-  }
-};
+// A product is in exactly one category: the one the server lists it under.
+const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+const productMatchesCategory = (product, catName) => sameName(product.category || product.category_name, catName);
 
-const productMatchesCategory = (product, catName) => {
-  const pCat = String(product.category || product.category_name || '').trim().toLowerCase();
-  const target = String(catName || '').trim().toLowerCase();
-  if (!pCat || !target) return false;
-  if (pCat === target) return true;
-  if (target.includes('frame') && (pCat.includes('frame') || pCat.includes('spectacle'))) return true;
-  if (target.includes('lens') && (pCat.includes('lens') || pCat.includes('lenses') || pCat.includes('ophthalmic'))) return true;
-  if (target.includes('sunglass') && pCat.includes('sunglass')) return true;
-  if (target.includes('contact') && pCat.includes('contact')) return true;
-  if (target.includes('reading') && (pCat.includes('reading') || pCat.includes('reader'))) return true;
-  if (target.includes('accessori') && pCat.includes('accessori')) return true;
-  if (target.includes('solution') && pCat.includes('solution')) return true;
-  if (target.includes('clean') && (pCat.includes('clean') || pCat.includes('kit'))) return true;
-  if (target.includes('case') && pCat.includes('case')) return true;
-  if (target.includes('drop') && pCat.includes('drop')) return true;
-  return false;
-};
-
-const getValidCategoryDefaults = (categoryName) => {
-  const nameLower = String(categoryName || '').trim().toLowerCase();
-  if (OPTICAL_CATEGORY_MASTER_DEFAULTS[nameLower]) {
-    return OPTICAL_CATEGORY_MASTER_DEFAULTS[nameLower];
-  }
-  for (const [key, val] of Object.entries(OPTICAL_CATEGORY_MASTER_DEFAULTS)) {
-    if (nameLower.includes(key) || key.includes(nameLower)) {
-      return val;
-    }
-  }
-  return {
-    code: categoryName.slice(0, 3).toUpperCase(),
-    name: categoryName,
-    description: `Optical ${categoryName} category master management record`,
-    gst_percentage: '18%',
-    hsn_code: '90031100'
-  };
+// Categories only products carry (no record in the category list yet) get a made-up CAT-… id.
+const isServerRow = (cat) => Boolean(cat) && !String(cat.id).startsWith('CAT-');
+const shownDate = (value) => (value ? new Date(value).toLocaleDateString('en-IN') : '—');
+// "18", "18.00%" and "18%" are the same choice in the tax picker.
+const taxText = (value) => { const n = parseFloat(value); return Number.isFinite(n) ? `${n}%` : '18%'; };
+const firstFree = (base, taken) => {
+  for (let n = 1; ; n += 1) { const s = n === 1 ? base : `${base} ${n}`; if (!taken.some((t) => sameName(t, s))) return s; }
 };
 
 export default function CategoryManagementView({ products = [] }) {
@@ -187,7 +68,6 @@ export default function CategoryManagementView({ products = [] }) {
   const [reassigning, setReassigning] = useState(false);
   const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
   const [viewingCategory, setViewingCategory] = useState(null);
-  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Form State
   const [formState, setFormState] = useState({
@@ -259,21 +139,22 @@ export default function CategoryManagementView({ products = [] }) {
       // Every page (not just the first 20), and the shared cache the pickers paint from.
       const rawCats = await loadMaster('categories', { force: true });
       if (Array.isArray(rawCats)) {
-        fetchedCategories = rawCats.map(c => {
-          const defaults = getValidCategoryDefaults(c.name);
-          return {
-            id: String(c.id),
-            name: c.name,
-            code: c.code || defaults.code,
-            description: (c.description && c.description !== 'Database Registered Category') ? c.description : defaults.description,
-            gst_percentage: (c.gst_percentage && c.gst_percentage !== '18%') ? c.gst_percentage : defaults.gst_percentage,
-            hsn_code: (c.hsn_code && c.hsn_code !== '90031100') ? c.hsn_code : defaults.hsn_code,
-            status: c.status || 'Active',
-            display_order: parseInt(c.display_order || 1),
-            created_at: c.created_at ? new Date(c.created_at).toLocaleDateString('en-IN') : new Date().toLocaleDateString('en-IN'),
-            updated_at: c.updated_at ? new Date(c.updated_at).toLocaleDateString('en-IN') : new Date().toLocaleDateString('en-IN')
-          };
-        });
+        // Shown as saved: a built-in tax % or HSN never stands in for the one on file.
+        fetchedCategories = rawCats.map(c => ({
+          id: String(c.id),
+          name: c.name,
+          code: c.code || '',
+          description: c.description === 'Database Registered Category' ? '' : (c.description || ''),
+          gst_percentage: taxText(c.gst_percentage),
+          hsn_code: c.hsn_code || '',
+          status: c.status || 'Active',
+          display_order: parseInt(c.display_order || 1),
+          product_mode: c.product_mode || '',
+          products_count: c.products_count || 0,
+          created: c.created_at || '',
+          created_at: shownDate(c.created_at),
+          updated_at: shownDate(c.updated_at)
+        }));
       }
     } catch (e) {
       console.warn("Category API notice:", e);
@@ -286,18 +167,19 @@ export default function CategoryManagementView({ products = [] }) {
 
     prodCatNames.forEach(cName => {
       if (!catMap.has(cName.toLowerCase())) {
-        const defaults = getValidCategoryDefaults(cName);
         catMap.set(cName.toLowerCase(), {
           id: `CAT-DB-${cName.replace(/\s+/g, '-').toUpperCase()}`,
-          name: defaults.name || cName,
-          code: defaults.code,
-          description: defaults.description,
-          gst_percentage: defaults.gst_percentage,
-          hsn_code: defaults.hsn_code,
+          name: cName,
+          code: firstFree(cName.replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase() || 'CAT', [...catMap.values()].map(c => c.code)).replace(' ', '-'),
+          description: '',
+          gst_percentage: '18%',
+          hsn_code: '90031100',
           status: 'Active',
           display_order: catMap.size + 1,
-          created_at: new Date().toLocaleDateString('en-IN'),
-          updated_at: new Date().toLocaleDateString('en-IN')
+          products_count: 0,
+          created: '',
+          created_at: '—',
+          updated_at: '—'
         });
       }
     });
@@ -328,19 +210,8 @@ export default function CategoryManagementView({ products = [] }) {
     return map;
   }, [dbProducts]);
 
-  const getProductCountForCat = (catName, catObj = null) => {
-    const apiCount = catObj?.products_count || 0;
-    const target = String(catName || '').trim().toLowerCase();
-
-    let localCount = 0;
-    if (categoryProductMap[target] !== undefined) {
-      localCount = categoryProductMap[target];
-    } else {
-      localCount = dbProducts.filter(p => productMatchesCategory(p, catName)).length;
-    }
-
-    return Math.max(apiCount, localCount);
-  };
+  const getProductCountForCat = (catName) => categoryProductMap[String(catName || '').trim().toLowerCase()]
+    ?? categories.find((c) => sameName(c.name, catName))?.products_count ?? 0;
 
   // KPI Dashboard Statistics Calculations
   const stats = useMemo(() => {
@@ -385,11 +256,14 @@ export default function CategoryManagementView({ products = [] }) {
         if (sortBy === 'name_desc') return b.name.localeCompare(a.name);
         if (sortBy === 'code_asc') return a.code.localeCompare(b.code);
         if (sortBy === 'products_desc') return getProductCountForCat(b.name) - getProductCountForCat(a.name);
-        if (sortBy === 'newest') return b.id.localeCompare(a.id);
-        if (sortBy === 'oldest') return a.id.localeCompare(b.id);
+        if (sortBy === 'newest') return b.created.localeCompare(a.created);
+        if (sortBy === 'oldest') return a.created.localeCompare(b.created);
         return 0;
       });
   }, [categories, searchQuery, statusFilter, sortBy, categoryProductMap]);
+
+  // A search or filter starts again at the first page (the page you were on may no longer exist).
+  useEffect(() => { setPage(0); }, [searchQuery, statusFilter]);
 
   // Pagination Handler
   const paginatedCategories = useMemo(() => {
@@ -445,6 +319,9 @@ export default function CategoryManagementView({ products = [] }) {
     setAddEditModalOpen(true);
   };
 
+  const moveProducts = async (fromName, toId, deleteSource = false) => (await axios.post('/api/masters/categories/move-products/',
+    { from_name: fromName, to: toId, delete_source: deleteSource }, { __silentError: true })).data;
+
   // Save Category Handler with Validation Rules
   const handleSaveCategory = async (saveAndNew = false) => {
     const errors = {};
@@ -481,37 +358,23 @@ export default function CategoryManagementView({ products = [] }) {
       display_order: parseInt(formState.display_order || 1)
     };
 
-    // Only the server's answer counts: a failed save is reported and the form stays open (it used
-    // to be kept as a browser-only row under a made-up id that later edits/deletes 404'd on).
-    let saved;
+    // Only the server's answer counts: a failed save is reported and the form stays open.
     try {
-      const res = (editingCategory && !String(editingCategory.id).startsWith('CAT-'))
-        ? await axios.put(`/api/masters/categories/${editingCategory.id}/`, payload, { __silentError: true })
-        : await axios.post('/api/masters/categories/', payload, { __silentError: true });
-      saved = res.data || {};
+      if (isServerRow(editingCategory)) {
+        // A new name takes the category's products along (the server does both together).
+        await axios.patch(`/api/masters/categories/${editingCategory.id}/`, payload, { __silentError: true });
+      } else {
+        const saved = (await axios.post('/api/masters/categories/', payload, { __silentError: true })).data || {};
+        // First save of a category only products carried, under another name: bring them along.
+        if (editingCategory && !sameName(editingCategory.name, payload.name)) {
+          await moveProducts(editingCategory.name, saved.id);
+        }
+      }
     } catch (err) {
       setSnackbar({ open: true, message: `Category '${payload.name}' was not saved: ${describeApiError(err)}`, severity: 'error' });
       return;
     }
-
-    const updatedCatObj = {
-      ...payload,
-      id: saved.id ? String(saved.id) : (editingCategory ? editingCategory.id : `CAT-${Date.now()}`),
-      created_at: editingCategory ? editingCategory.created_at : new Date().toLocaleDateString('en-IN'),
-      updated_at: new Date().toLocaleDateString('en-IN')
-    };
-
-    let updatedList = [];
-    if (editingCategory) {
-      updatedList = categories.map(c => c.id === editingCategory.id ? updatedCatObj : c);
-    } else {
-      updatedList = [updatedCatObj, ...categories];
-    }
-
-    setCategories(updatedList);
-    try {
-      localStorage.setItem('optical_categories_db', JSON.stringify(updatedList));
-    } catch (e) {}
+    await fetchCategoryMasterData();
 
     setSnackbar({
       open: true,
@@ -534,76 +397,28 @@ export default function CategoryManagementView({ products = [] }) {
     setDeleteModalOpen(true);
   };
 
-  // Reassigns every product in categoryToDelete to the chosen target category, then deletes it.
+  // Moves every product of categoryToDelete to the chosen category, then deletes it.
   const handleReassignAndDelete = async () => {
     if (!categoryToDelete || !moveToCategoryId) return;
     const targetCat = categories.find(c => c.id === moveToCategoryId);
     if (!targetCat) return;
-
-    const assigned = dbProducts.filter(p => productMatchesCategory(p, categoryToDelete.name));
     setReassigning(true);
-
-    const failedMoves = [];
-    for (const p of assigned) {
-      try {
-        await axios.patch(`/api/products/items/${p.id}/`, {
-          category_name: targetCat.name,
-          category: targetCat.name
-        }, { __silentError: true });
-      } catch (e) {
-        failedMoves.push(p.name || p.id);
-      }
-    }
-    if (failedMoves.length) {
-      // Deleting the category now would orphan the products that didn't move.
-      setReassigning(false);
-      setSnackbar({ open: true, severity: 'error',
-        message: `${failedMoves.length} product(s) could not be moved (${failedMoves.slice(0, 3).join(', ')}${failedMoves.length > 3 ? '…' : ''}); '${categoryToDelete.name}' was kept. Try again.` });
-      return;
-    }
-
     try {
-      const assignedIds = new Set(assigned.map(p => String(p.id)));
-      const local = JSON.parse(localStorage.getItem('optical_inventory_items') || '[]');
-      const localUpdated = local.map(p => assignedIds.has(String(p.id)) ? { ...p, category: targetCat.name } : p);
-      localStorage.setItem('optical_inventory_items', JSON.stringify(localUpdated));
-    } catch (e) {}
-
-    try {
-      if (!String(categoryToDelete.id).startsWith('CAT-')) {
-        await axios.delete(`/api/masters/categories/${categoryToDelete.id}/`, { __silentError: true });
-      }
+      // One request: every product moves and the category goes, or nothing changes.
+      const { moved } = await moveProducts(categoryToDelete.name, targetCat.id, true);
+      setSnackbar({ open: true, severity: 'success',
+        message: `Moved ${moved} product(s) to '${targetCat.name}' and deleted category '${categoryToDelete.name}'.` });
+      setDeleteModalOpen(false);
+      setCategoryToDelete(null);
+      setMoveToCategoryId('');
+      // Reloads this list and every other product screen.
+      window.dispatchEvent(new Event('optical_stock_updated'));
     } catch (e) {
-      // 404 = already gone on the server; anything else means it is still there.
-      if (e?.response?.status !== 404) {
-        setReassigning(false);
-        setDeleteModalOpen(false);
-        setSnackbar({ open: true, message: `Category '${categoryToDelete.name}' was not removed: ${describeApiError(e)}`, severity: 'error' });
-        return;
-      }
+      setSnackbar({ open: true, severity: 'error',
+        message: `Nothing was moved and '${categoryToDelete.name}' was kept: ${describeApiError(e)}` });
+    } finally {
+      setReassigning(false);
     }
-
-    const updatedCategories = categories.filter(c => c.id !== categoryToDelete.id);
-    setCategories(updatedCategories);
-    try {
-      localStorage.setItem('optical_categories_db', JSON.stringify(updatedCategories));
-    } catch (e) {}
-
-    setDbProducts(prev => prev.map(p =>
-      assigned.some(a => a.id === p.id) ? { ...p, category: targetCat.name, category_name: targetCat.name } : p
-    ));
-    window.dispatchEvent(new Event('optical_stock_updated'));
-
-    setSnackbar({
-      open: true,
-      message: `Moved ${assigned.length} product(s) to '${targetCat.name}' and deleted category '${categoryToDelete.name}'.`,
-      severity: 'success'
-    });
-
-    setReassigning(false);
-    setDeleteModalOpen(false);
-    setCategoryToDelete(null);
-    setMoveToCategoryId('');
   };
 
   const handleConfirmDelete = async () => {
@@ -614,7 +429,7 @@ export default function CategoryManagementView({ products = [] }) {
     }
 
     try {
-      if (!String(categoryToDelete.id).startsWith('CAT-')) {
+      if (isServerRow(categoryToDelete)) {
         await axios.delete(`/api/masters/categories/${categoryToDelete.id}/`, { __silentError: true });
       }
     } catch (e) {
@@ -642,10 +457,6 @@ export default function CategoryManagementView({ products = [] }) {
     setCategoryToDelete(null);
   };
 
-  // Server-backed rows have the API's UUID; CAT-… ids are browser-only (derived from product
-  // category names or left by older versions) and have nothing to update on the server.
-  const isServerRow = (cat) => cat && !String(cat.id).startsWith('CAT-');
-
   const storeCategories = (updated) => {
     setCategories(updated);
     try {
@@ -659,7 +470,7 @@ export default function CategoryManagementView({ products = [] }) {
     const failed = [];
     for (const cat of cats) {
       try {
-        if (isServerRow(cat)) await request(cat);
+        await request(cat);
         done.push(cat.id);
       } catch (e) {
         if (e?.response?.status === 404 && request.allow404) done.push(cat.id);
@@ -679,36 +490,29 @@ export default function CategoryManagementView({ products = [] }) {
 
   // Duplicate Category Handler
   const handleDuplicateCategory = async (cat) => {
-    const newCode = `${cat.code}-COPY`.slice(0, 50);
-    const newName = `${cat.name} (Copy)`;
-    let saved;
+    const newCode = firstFree(`${cat.code}-COPY`.slice(0, 46), categories.map(c => c.code)).replace(' ', '-');
+    const newName = firstFree(`${cat.name} (Copy)`, categories.map(c => c.name));
     try {
-      saved = (await axios.post('/api/masters/categories/', {
+      await axios.post('/api/masters/categories/', {
         name: newName, code: newCode, description: cat.description || '', gst_percentage: cat.gst_percentage,
         hsn_code: cat.hsn_code, status: cat.status || 'Active', display_order: cat.display_order || 1,
         ...(cat.product_mode ? { product_mode: cat.product_mode } : {}),
-      }, { __silentError: true })).data || {};
+      }, { __silentError: true });
     } catch (err) {
       setSnackbar({ open: true, message: `Category was not duplicated: ${describeApiError(err)}`, severity: 'error' });
       return;
     }
-    const newCat = {
-      ...cat,
-      id: saved.id ? String(saved.id) : `CAT-${Date.now()}`,
-      code: newCode,
-      name: newName,
-      created_at: new Date().toLocaleDateString('en-IN'),
-      updated_at: new Date().toLocaleDateString('en-IN')
-    };
-    storeCategories([newCat, ...categories]);
+    await fetchCategoryMasterData();
     setSnackbar({ open: true, message: `Category duplicated as '${newName}'`, severity: 'success' });
   };
 
   const setStatusFor = async (cats, nextStatus) => {
-    const { done, failed } = await applyToServer(cats, (c) =>
-      axios.patch(`/api/masters/categories/${c.id}/`, { status: nextStatus }, { __silentError: true }));
-    const doneSet = new Set(done);
-    storeCategories(categories.map(c => doneSet.has(c.id) ? { ...c, status: nextStatus } : c));
+    // A category only products carry has no record to change yet: save it with the new status.
+    const { done, failed } = await applyToServer(cats, (c) => (isServerRow(c)
+      ? axios.patch(`/api/masters/categories/${c.id}/`, { status: nextStatus }, { __silentError: true })
+      : axios.post('/api/masters/categories/', { name: c.name, code: c.code, gst_percentage: c.gst_percentage,
+        hsn_code: c.hsn_code, status: nextStatus }, { __silentError: true })));
+    await fetchCategoryMasterData();
     return { done, failed };
   };
 
@@ -817,12 +621,6 @@ export default function CategoryManagementView({ products = [] }) {
               sx={{ borderRadius: 2.5, fontWeight: 700, textTransform: 'none', color: '#475569', borderColor: '#cbd5e1' }}
             >
               Export
-            </Button>
-            <Button 
-              variant="outlined" startIcon={<ImportIcon />} onClick={() => setImportModalOpen(true)} 
-              sx={{ borderRadius: 2.5, fontWeight: 700, textTransform: 'none', color: '#475569', borderColor: '#cbd5e1' }}
-            >
-              Import
             </Button>
             <Button 
               variant="contained" startIcon={<AddIcon />} onClick={handleOpenAddModal} 
@@ -1053,7 +851,7 @@ export default function CategoryManagementView({ products = [] }) {
               ) : (
                 paginatedCategories.map((cat) => {
                   const isSelected = selectedIds.includes(cat.id);
-                  const prodCount = getProductCountForCat(cat.name, cat);
+                  const prodCount = getProductCountForCat(cat.name);
 
                   return (
                     <TableRow key={cat.id} hover selected={isSelected} sx={{ cursor: 'pointer' }}>
@@ -1069,6 +867,11 @@ export default function CategoryManagementView({ products = [] }) {
                         <Typography variant="body2" fontWeight={800} color="#0f172a">
                           {cat.name}
                         </Typography>
+                        {!isServerRow(cat) && (
+                          <Typography variant="caption" color="warning.main" title="Products use this name, but it has no category record. Edit and save it to add one.">
+                            Not in the category list yet
+                          </Typography>
+                        )}
                       </TableCell>
 
                       <TableCell onClick={() => handleOpenDetailDrawer(cat)} sx={{ maxWidth: 220 }}>
@@ -1306,7 +1109,7 @@ export default function CategoryManagementView({ products = [] }) {
                 size="small"
                 sx={{ mt: 2.5 }}
               >
-                {categories.filter(c => c.id !== categoryToDelete.id).map(c => (
+                {categories.filter(c => isServerRow(c) && c.id !== categoryToDelete.id && !sameName(c.name, categoryToDelete.name)).map(c => (
                   <MenuItem key={c.id} value={c.id}>{c.name} ({c.code})</MenuItem>
                 ))}
               </TextField>

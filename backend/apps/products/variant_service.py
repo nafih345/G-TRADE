@@ -419,7 +419,7 @@ def _extra_data(existing, r):
 
 
 def _apply_row(product, r, context, masters, group_obj, is_new, can_set_cost=True):
-    from .views import infer_category_name
+    from .categories import resolve_category
 
     product.name = r['name']
     product.sku = r['sku']
@@ -427,7 +427,7 @@ def _apply_row(product, r, context, masters, group_obj, is_new, can_set_cost=Tru
         product.barcode = r['barcode']
     elif is_new:
         product.barcode = None
-    product.category_name = infer_category_name(r['category_name'], r['name']) if r['category_name'] or is_new else product.category_name
+    product.category_name = resolve_category(r['category_name'], r['name'], masters['known_categories']) if r['category_name'] or is_new else product.category_name
     product.brand_name = r['brand_name'] or product.brand_name
     product.category = masters['category'].get(r['category_name'].lower()) if r['category_name'] else product.category
     product.brand = masters['brand'].get(r['brand_name'].lower()) if r['brand_name'] else product.brand
@@ -511,7 +511,10 @@ def save_variants(payload, *, user=None, branch=None, changed_by='Administrator'
         }
 
     from apps.masters.models import Brand, ProductCategory, Unit
+
+    from .categories import known_categories
     masters = {
+        'known_categories': known_categories(),
         'category': {c.name.lower(): c for c in ProductCategory.objects.filter(name__in={r['category_name'] for r in rows if r['category_name']})},
         'brand': {b.name.lower(): b for b in Brand.objects.filter(name__in={r['brand_name'] for r in rows if r['brand_name']})},
         'unit': _lookup_master(Unit, group['unit_name']),

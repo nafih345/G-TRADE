@@ -9,59 +9,13 @@ from django.db import transaction, IntegrityError
 from django.db.models import Q
 from .models import Product, BarcodeHistory, ProductBarcode
 from .barcode_utils import find_barcode_owner, reserve_product_barcodes
+from .categories import known_categories, product_category, resolve_category
 
 
 class ProductPagination(PageSizePagination):
     page_size = 100
     page_size_query_param = 'page_size'
     max_page_size = 500
-
-def infer_category_name(category_name, product_name):
-    cat = (category_name or '').strip()
-    name = (product_name or '').strip().lower()
-    
-    if cat and cat.lower() not in ('frames', 'general', 'all', 'none', ''):
-        lower_cat = cat.lower()
-        if 'sunglass' in lower_cat:
-            return 'Sunglasses'
-        if 'lens' in lower_cat or 'ophthalmic' in lower_cat:
-            return 'Prescription Lenses'
-        if 'contact' in lower_cat:
-            return 'Contact Lenses'
-        if 'reading' in lower_cat or 'reader' in lower_cat:
-            return 'Reading Glasses'
-        if 'accessori' in lower_cat:
-            return 'Accessories'
-        if 'solution' in lower_cat:
-            return 'Lens Solutions'
-        if 'clean' in lower_cat or 'kit' in lower_cat:
-            return 'Cleaning Kits'
-        if 'case' in lower_cat:
-            return 'Cases'
-        if 'drop' in lower_cat:
-            return 'Eye Drops'
-        return cat
-
-    if 'sunglass' in name:
-        return 'Sunglasses'
-    if any(k in name for k in ['lens', 'crizal', 'essilor', 'hoya', 'zeiss', 'kodak', 'progressive', 'bifocal', 'single vision', 'arc', 'blue cut', 'photochromic']):
-        return 'Prescription Lenses'
-    if any(k in name for k in ['contact', 'bausch', 'freshlook', 'acuvue', 'air optix']):
-        return 'Contact Lenses'
-    if any(k in name for k in ['reading', 'reader']):
-        return 'Reading Glasses'
-    if 'solution' in name:
-        return 'Lens Solutions'
-    if any(k in name for k in ['clean', 'cloth', 'spray', 'kit']):
-        return 'Cleaning Kits'
-    if any(k in name for k in ['case', 'cover', 'pouch', 'box']):
-        return 'Cases'
-    if any(k in name for k in ['drop', 'tear', 'lubricant']):
-        return 'Eye Drops'
-    if any(k in name for k in ['chain', 'cord', 'screw', 'pad']):
-        return 'Accessories'
-
-    return cat or 'Frames'
 
 
 class ProductSerializer(ModelSerializer):
@@ -164,8 +118,10 @@ class ProductSerializer(ModelSerializer):
         return None if pct is None else f"{pct:g}%"
 
     def get_category(self, obj):
-        cat_val = obj.category_name or (obj.category.name if obj.category else None)
-        return infer_category_name(cat_val, obj.name)
+        return product_category(obj.category_name, obj.category.name if obj.category else None, obj.name, self._known())
+
+    def _known(self):
+        return self.context.setdefault('_known_categories', known_categories())  # one read for a whole list
 
     def get_brand(self, obj):
         return obj.brand_name or (obj.brand.name if obj.brand else None) or 'Generic'
@@ -279,7 +235,7 @@ class ProductSerializer(ModelSerializer):
         input_data = request.data if request else {}
         cat_val = input_data.get('category') or input_data.get('category_name') or validated_data.get('category_name')
         name_val = input_data.get('name') or validated_data.get('name')
-        validated_data['category_name'] = infer_category_name(cat_val, name_val)
+        validated_data['category_name'] = resolve_category(cat_val, name_val, self._known())
 
         brand_val = input_data.get('brand') or input_data.get('brand_name') or validated_data.get('brand_name')
         if brand_val:
@@ -293,9 +249,17 @@ class ProductSerializer(ModelSerializer):
         if not self._can_view_cost():
             # A form that never received the cost would send it back blank / 0: keep the saved one.
             validated_data.pop('cost_price', None)
-        cat_val = input_data.get('category') or input_data.get('category_name') or validated_data.get('category_name') or instance.category_name
-        name_val = input_data.get('name') or validated_data.get('name') or instance.name
-        validated_data['category_name'] = infer_category_name(cat_val, name_val)
+        cat_val = input_data.get('category') or input_data.get('category_name') or validated_data.get('category_name')
+        if cat_val:
+            name_val = input_data.get('name') or validated_data.get('name') or instance.name
+            chosen = validated_data['category_name'] = resolve_category(cat_val, name_val, self._known())
+            # A product linked to a category record follows the new choice (reports and category
+            # offers read the link). Unlinked products stay unlinked: the link can carry a tax rate.
+            if instance.category_id and instance.category.name.strip().lower() != chosen.lower():
+                from apps.masters.models import ProductCategory
+                validated_data['category'] = ProductCategory.objects.filter(name__iexact=chosen).first()
+        else:
+            validated_data.pop('category_name', None)  # a blank never clears or re-guesses it
 
         brand_val = input_data.get('brand') or input_data.get('brand_name') or validated_data.get('brand_name') or instance.brand_name
         if brand_val:

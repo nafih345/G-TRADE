@@ -394,19 +394,8 @@ export default function Products() {
       const pCat = String(product.category || product.category_name || '').trim().toLowerCase();
       const filterCat = String(categoryFilter).trim().toLowerCase();
 
-      if (pCat === filterCat) return true;
-
-      // Category alias matching
-      if (filterCat === 'frames' && (pCat.includes('frame') || pCat.includes('spectacle'))) return true;
-      if (filterCat === 'prescription lenses' && (pCat.includes('lens') || pCat.includes('lenses') || pCat.includes('ophthalmic'))) return true;
-      if (filterCat === 'sunglasses' && pCat.includes('sunglass')) return true;
-      if (filterCat === 'contact lenses' && pCat.includes('contact')) return true;
-      if (filterCat === 'reading glasses' && (pCat.includes('reading') || pCat.includes('reader'))) return true;
-      if (filterCat === 'accessories' && pCat.includes('accessori')) return true;
-      if (filterCat === 'lens solutions' && pCat.includes('solution')) return true;
-      if (filterCat === 'cleaning kits' && (pCat.includes('clean') || pCat.includes('kit'))) return true;
-      if (filterCat === 'cases' && pCat.includes('case')) return true;
-      if (filterCat === 'eye drops' && pCat.includes('drop')) return true;
+      // The server lists every product under one category, so that is the whole answer.
+      if (pCat) return pCat === filterCat;
 
       // Name fallback matching if product category was not explicitly assigned
       const pName = String(product.name || '').toLowerCase();
@@ -422,6 +411,16 @@ export default function Products() {
       return false;
     });
   }, [products, debouncedSearchQuery, categoryFilter]);
+
+  // The standard categories plus every other one in use (your own categories).
+  const filterCategories = useMemo(() => {
+    const seen = new Map(opticalCategories.map((n) => [n.toLowerCase(), n]));
+    products.forEach((p) => {
+      const n = String(p.category || p.category_name || '').trim();
+      if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), n);
+    });
+    return [...seen.values()];
+  }, [products]);
 
   // Search and filters run over the whole catalogue, but only one page of rows is rendered. Every
   // row mounts ~40 MUI components (checkbox, chips, five icon buttons), so a 3,000-product catalogue
@@ -525,7 +524,7 @@ export default function Products() {
                   sx={{ minWidth: 180 }}
                 >
                   <MenuItem value="All">All Categories</MenuItem>
-                  {opticalCategories.map(cat => (
+                  {filterCategories.map(cat => (
                     <MenuItem key={cat} value={cat}>{cat}</MenuItem>
                   ))}
                 </TextField>

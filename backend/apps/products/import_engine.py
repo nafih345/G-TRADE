@@ -40,7 +40,7 @@ from django.utils import timezone
 from openpyxl import load_workbook
 
 from .models import Product, ImportBatch, ImportBarcodeRow, ImportErrorLog, ImportPreviewRow
-from .views import infer_category_name
+from .categories import known_categories, resolve_category
 from .barcode_utils import (
     advance_series_past, detect_file_sequence, next_sequence_codes, settings_sequence, taken_barcodes,
 )
@@ -584,6 +584,7 @@ class ImportState:
         for code, pname, psku in (Product.objects.exclude(secondary_barcode__isnull=True)
                                   .exclude(secondary_barcode='').values_list('secondary_barcode', 'name', 'sku')):
             self.barcodes.setdefault(code, (pname, psku))
+        self.known_categories = known_categories()
         self.deleted_codes = set()
         for pair in Product.all_objects.filter(is_deleted=True).values_list('barcode', 'secondary_barcode'):
             self.deleted_codes.update(c for c in pair if c)
@@ -846,7 +847,7 @@ def _classify(row_index, row_dict, resolved, strategy, state, where=None):
         note = '. '.join(t for t in (note, f"Check barcode {barcode}: Excel keeps only the first 15 digits of a number. "
                                            f"Format the column as Text for longer codes") if t)
 
-    category = get('category') or 'Frames'
+    category = resolve_category(get('category'), name, state.known_categories)  # blank: by the item's name
     supplier = get('supplier')
     plan = dict(
         kind='create', sku=target, target=target, barcode=barcode, counter='imported', replace=False, revive=False,
@@ -854,7 +855,7 @@ def _classify(row_index, row_dict, resolved, strategy, state, where=None):
         new_barcode=bool(barcode) and barcode not in state.barcodes,
         payload=dict(
             name=name,
-            category_name=(infer_category_name(category, name) or category)[:140],
+            category_name=category[:140],
             brand_name=(get('brand') or 'Generic')[:140],
             supplier_name=supplier[:140] if supplier else '',
             color=color or None,
