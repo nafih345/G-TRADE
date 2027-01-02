@@ -580,6 +580,7 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
                     receipts.setdefault(str(inv.pk), []).append(f"{number}/{n}")
         else:
             from apps.sales.models import Dealer, WholesaleInvoice, WholesalePaymentCollection
+            from .dealer_credits import shift_wholesale_paid
             n = 0
             for a, pay, amount in _pair(data['allocations'], data['payments'], on_account):
                 if a['bill'] is not None and str(a['bill']) in opening_ids:
@@ -600,15 +601,8 @@ def _settle_receipt(data, user=None, book=None, branch=None, branch_ids=None):
                 if on_bill:
                     receipts.setdefault(str(a['bill']), []).append(f"{number}/{n}")
             for a in data['allocations']:
-                if str(a['bill']) in opening_ids:
-                    continue
-                inv = WholesaleInvoice.objects.get(pk=a['bill'])
-                paid = money(inv.paid_amount) + a['amount']
-                due = max(money(inv.grand_total) - paid, ZERO)
-                # update(): only the running totals change, the invoice's own posting is untouched.
-                WholesaleInvoice.objects.filter(pk=inv.pk).update(
-                    paid_amount=paid, due_amount=due, status='Paid' if due <= 0 else 'Partial',
-                    updated_at=timezone.now())
+                if str(a['bill']) not in opening_ids:
+                    shift_wholesale_paid(a['bill'], a['amount'])
             total = sum((a['amount'] for a in data['allocations']), ZERO) + on_account
             Dealer.objects.filter(pk=party.pk).update(outstanding_balance=F('outstanding_balance') - total)
 
@@ -730,16 +724,19 @@ def post_bill_payment(data, user=None, book=None, branch=None, branch_ids=None):
     return entry, True
 
 
-def _check_credit_suppliers(entry):
-    """After a manual journal is reversed: its suppliers' credit adjustments must still be covered."""
-    from apps.purchasing.models import Supplier
+def _check_credit_parties(entry):
+    """After a manual journal is reversed: the credit adjustments of its suppliers and wholesale
+    customers must still be covered."""
+    from .dealer_credits import check_dealer_credits
     from .supplier_credits import check_supplier_credits
-    ids = set(Supplier.all_objects.filter(ledger_account_id__in=entry.lines.values('account_id')).values_list('pk', flat=True))
     party = (entry.metadata or {}).get('party') or {}
-    if party.get('kind') == 'supplier' and party.get('id'):
-        ids.add(party['id'])
-    for s in Supplier.all_objects.filter(pk__in=list(ids)).order_by('pk'):
-        check_supplier_credits(s, f"Reversing {entry.entry_number}")
+    for kind, check in (('supplier', check_supplier_credits), ('dealer', check_dealer_credits)):
+        model = _party_models()[kind]
+        ids = set(model.all_objects.filter(ledger_account_id__in=entry.lines.values('account_id')).values_list('pk', flat=True))
+        if party.get('kind') == kind and party.get('id'):
+            ids.add(party['id'])
+        for p in model.all_objects.filter(pk__in=list(ids)).order_by('pk'):
+            check(p, f"Reversing {entry.entry_number}")
 
 
 def on_voucher_reversed(entry):
@@ -748,12 +745,15 @@ def on_voucher_reversed(entry):
     from apps.purchasing.models import Supplier
     meta = entry.metadata or {}
     party = meta.get('party') or {}
-    # A voucher whose supplier credit (advance / plain payment) an adjustment has used — or whose
+    # A voucher whose credit (advance / plain payment or receipt) an adjustment has used — or whose
     # reversal shrinks a credit an adjustment relies on — cannot be undone underneath it.
-    _check_credit_suppliers(entry)
+    _check_credit_parties(entry)
     if 'bill_allocations' not in meta or meta.get('credit_adjustment'):
-        # A credit adjustment moves nothing on the supplier's balance (net zero on the payable):
+        # A credit adjustment moves nothing on the party's balance (net zero on its ledger):
         # reversing it simply re-opens its bills and frees its credits.
+        if meta.get('credit_adjustment'):
+            from .dealer_credits import undo_invoice_allocations
+            undo_invoice_allocations(entry)
         return
     if party.get('kind') in ('customer', 'dealer'):
         # An Opening Entry receipt (RV journal): its bills re-open by themselves; the settlement

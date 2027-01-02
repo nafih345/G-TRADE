@@ -20,7 +20,7 @@ What is booked
 
 A receivable / payable is an open bill (opening_entries.opening_bill_lines adds it), so Outstanding,
 the party ledger and the Receipt / Payment Voucher "Bill to Bill" screens treat it like any bill. A
-supplier advance is a supplier credit (supplier_credits.py) that can be adjusted against its bills.
+advance is a credit (supplier_credits.py / dealer_credits.py) that can be adjusted against later bills.
 
 Changing one reverses its journal and posts a new one; nothing is edited or deleted. It is refused
 while another voucher has settled it. Every step is written to the Financial audit log.
@@ -130,16 +130,15 @@ def bill_lines(kind, party_ids=None, bill_ids=None, lock=False, branch_ids=None)
 
 
 def advances(kind, branch_ids=None):
-    """{party pk: advance still unused} from live opening advances. A supplier's is net of what
-    credit adjustments used; a customer's stays on its ledger until it is refunded or billed."""
+    """{party pk: advance still unused} from live opening advances, net of what credit adjustments
+    applied to bills."""
     if kind not in KINDS:
         return {}
     used = {}
-    if kind == 'supplier':
-        for meta in JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
-                                                metadata__credit_adjustment=True).values_list('metadata', flat=True):
-            for c in (meta or {}).get('credit_allocations') or []:
-                used[str(c.get('id'))] = used.get(str(c.get('id')), ZERO) + money(c.get('amount'))
+    for meta in JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
+                                            metadata__credit_adjustment=True).values_list('metadata', flat=True):
+        for c in (meta or {}).get('credit_allocations') or []:
+            used[str(c.get('id'))] = used.get(str(c.get('id')), ZERO) + money(c.get('amount'))
     out = {}
     for je in live_journals(kind, branch_ids=branch_ids).filter(metadata__party_opening__balance_type=ADVANCE):
         left = money(je.total_amount) - used.get(str(je.pk), ZERO)
@@ -148,13 +147,19 @@ def advances(kind, branch_ids=None):
     return out
 
 
+def _touched(je):
+    """(opening id, amount) pairs a voucher settles (an opening bill) or uses up (an opening advance)."""
+    for key in ('bill_allocations', 'credit_allocations'):
+        for a in (je.metadata or {}).get(key) or []:
+            yield str(a.get('id')), money(a.get('amount'))
+
+
 def _allocating(je_id):
-    """[(journal, amount)] of the live vouchers that settled this opening bill."""
+    """[(journal, amount)] of the live vouchers that settled this opening bill / used this advance."""
     out = []
     for je in JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
                                           metadata__has_key='bill_allocations').order_by('created_at'):
-        amount = sum((money(a.get('amount')) for a in je.metadata.get('bill_allocations') or []
-                      if str(a.get('id')) == str(je_id)), ZERO)
+        amount = sum((a for i, a in _touched(je) if i == str(je_id)), ZERO)
         if amount:
             out.append((je, amount))
     return out
@@ -168,7 +173,7 @@ def serialize(je, settled_by=None):
     """One live opening balance, with the vouchers that settled it."""
     info, party = info_of(je), (je.metadata or {}).get('party') or {}
     owed = info.get('balance_type') != ADVANCE
-    vouchers = (_allocating(je.pk) if settled_by is None else settled_by) if owed else []
+    vouchers = _allocating(je.pk) if settled_by is None else settled_by
     amount = money(je.total_amount)
     settled = sum((a for _, a in vouchers), ZERO)
     others = [v.entry_number for v, _ in vouchers if not _is_own_receipt(v, je)]
@@ -180,6 +185,7 @@ def serialize(je, settled_by=None):
         'payment_method': info.get('payment_method', ''), 'bank_account': info.get('bank_account'),
         'ref_no': info.get('ref_no', ''), 'received': info.get('received') if any(_is_own_receipt(v, je) for v, _ in vouchers) else None,
         'settled': str(settled), 'due': str(amount - settled if owed else ZERO),
+        'unused': str(ZERO if owed else amount - settled),
         'vouchers': ([{'id': str(je.pk), 'number': je.entry_number, 'type': code, 'amount': str(amount),
                        'date': je.date.isoformat(), 'automatic': True}] if code in ('RV', 'PV') else [])
         + [{'id': str(v.pk), 'number': v.entry_number, 'type': v.voucher_type.code if v.voucher_type_id else '',
@@ -192,8 +198,8 @@ def list_openings(kind):
     settled = {}
     for v in JournalEntry.objects.filter(status='POSTED', is_reversal=False, source_module='financial',
                                          metadata__has_key='bill_allocations').select_related('voucher_type'):
-        for a in v.metadata.get('bill_allocations') or []:
-            settled.setdefault(str(a.get('id')), []).append((v, money(a.get('amount'))))
+        for opening_id, amount in _touched(v):
+            settled.setdefault(opening_id, []).append((v, amount))
     return [serialize(je, settled.get(str(je.pk), [])) for je in
             live_journals(kind).select_related('voucher_type').order_by('date', 'created_at')]
 
@@ -337,14 +343,13 @@ def _undo(kind, je, user, reason):
     vouchers = _allocating(je.pk)
     others = [v.entry_number for v, _ in vouchers if not _is_own_receipt(v, je)]
     if others:
-        raise PartyOpeningError(f"{je.entry_number} has already been settled by {', '.join(others[:5])}. "
+        raise PartyOpeningError(f"{je.entry_number} has already been {'used' if info_of(je).get('balance_type') == ADVANCE else 'settled'} by {', '.join(others[:5])}. "
                                 f"Reverse {'that voucher' if len(others) == 1 else 'those vouchers'} first.")
-    from .settlements import _check_credit_suppliers, on_voucher_reversed
+    from .settlements import _check_credit_parties, on_voucher_reversed
     for v, _ in reversed(vouchers):
         reverse_entry(v, user=user, reason=reason)
         on_voucher_reversed(v)
-    return lambda: (reverse_entry(je, user=user, reason=reason),
-                    _check_credit_suppliers(je) if kind == 'supplier' else None)
+    return lambda: (reverse_entry(je, user=user, reason=reason), _check_credit_parties(je))
 
 
 def _post(kind, party, info, user, branch, replaces):

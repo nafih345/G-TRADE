@@ -26,6 +26,9 @@ supplier's balance does not move), whose metadata names both sides:
     bill_allocations   [{kind, id, number, amount}]  -> lowers those bills' dues
     credit_allocations [{kind, id, number, amount}]  -> uses up those credits
 
+Wholesale customers' advances (dealer_credits.py) are applied to their bills by the same voucher on
+the customer's receivable, with party kind 'dealer'.
+
 Reversing it puts both back. A credit that an adjustment uses cannot be undone or shrunk (its
 voucher reversed, its return cancelled, a payment reversed so a return's spare credit falls back
 onto its own bill) until that adjustment is reversed — check_supplier_credits().
@@ -41,7 +44,7 @@ from .models import JournalEntry
 from .services import AccountingError, audit, create_journal, money
 
 ZERO = Decimal('0.00')
-CREDIT_KINDS = ('purchase_return', 'voucher')
+CREDIT_KINDS = ('purchase_return', 'voucher', 'collection')
 ADJUSTMENT_REFERENCE_TYPE = 'CREDIT_ADJUSTMENT'
 # Manual journals whose supplier lines are accounted elsewhere (opening balances / entries).
 _NOT_CREDIT_EVENTS = ('opening_entry', 'opening_balance')
@@ -295,6 +298,7 @@ class CreditPickSerializer(serializers.Serializer):
 
 
 class CreditAdjustmentSerializer(serializers.Serializer):
+    party_kind = serializers.ChoiceField(choices=('supplier', 'dealer'), required=False, default='supplier')
     party = serializers.UUIDField()
     date = serializers.DateField()
     narration = serializers.CharField(required=False, allow_blank=True, default='', max_length=500)
@@ -324,63 +328,81 @@ class CreditAdjustmentSerializer(serializers.Serializer):
 
 
 def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
-    """Apply supplier credits to its open bills. Returns (journal, created)."""
-    from apps.purchasing.models import Supplier
-    from .settlements import _checked_bills, supplier_payable
+    """Apply a supplier's credits / a wholesale customer's advances to their open bills.
+    Returns (journal, created)."""
+    from . import dealer_credits
+    from .settlements import _checked_bills, _party_models, _party_row, dealer_receivable, supplier_payable
 
     key = data['idempotency_key'].strip()[:100]
     existing = JournalEntry.all_objects.filter(idempotency_key=key).first()
     if existing:
         return existing, False
-    supplier = Supplier.objects.select_related('ledger_account').filter(pk=data['party']).first()
-    if supplier is None:
-        raise AccountingError('That supplier was not found.')
+    kind = data.get('party_kind') or 'supplier'
+    dealer = kind == 'dealer'
+    model = _party_models()[kind]
+    party = model.objects.select_related('ledger_account').filter(pk=data['party']).first()
+    if party is None:
+        raise AccountingError(f"That {'customer' if dealer else 'supplier'} was not found.")
+    who = _party_row(kind, party)
+    word = 'advance' if dealer else 'credit'
 
     with transaction.atomic():
-        # One adjustment / payment of this supplier at a time: dues and credits are recomputed
+        # One adjustment / payment of this party at a time: dues and credits are recomputed
         # under the lock, so two screens cannot spend the same credit or overpay a bill.
-        Supplier.objects.select_for_update().filter(pk=supplier.pk).first()
-        bills = _checked_bills('supplier', supplier.pk, data, branch_ids)
-        available = {(c['kind'], c['id']): c for c in supplier_credits(supplier, branch_ids=branch_ids)}
-        account = supplier_payable(supplier)
+        model.objects.select_for_update().filter(pk=party.pk).first()
+        again = JournalEntry.all_objects.filter(idempotency_key=key).first()
+        if again:  # the same save finished while this one waited for the lock
+            return again, False
+        bills = _checked_bills(kind, party.pk, data, branch_ids)
+        if dealer and dealer_credits.held_bill_ids([b['id'] for b in bills.values() if b['kind'] == dealer_credits.INVOICE_KIND]):
+            raise AccountingError('One of the selected bills is waiting for delivery and is not in Accounts yet. '
+                                  'Mark it Delivered first.')
+        credits = dealer_credits.dealer_credits if dealer else supplier_credits
+        available = {(c['kind'], c['id']): c for c in credits(party, branch_ids=branch_ids)}
+        account = dealer_receivable(party) if dealer else supplier_payable(party)
+        # What uses the credit up / what settles the bill: a receivable is debited / credited,
+        # a payable the other way round.
+        use, settle = ('debit', 'credit') if dealer else ('credit', 'debit')
         lines, bill_allocs, credit_allocs = [], [], []
         for c in data['credits']:
             credit = available.get((c['kind'], str(c['id'])))
             if credit is None or credit['available'] <= 0:
-                raise AccountingError('One of the picked credits is no longer available (already adjusted, '
-                                      'reversed or cancelled). Reload the supplier credits.')
+                raise AccountingError(f'One of the picked {word}s is no longer available (already adjusted, '
+                                      f'reversed or cancelled). Reload the {word}s.')
             if c['amount'] > credit['available']:
                 raise AccountingError(f"₹{c['amount']:,.2f} from {credit['number']} is more than its available "
-                                      f"credit ₹{credit['available']:,.2f}.")
+                                      f"{word} ₹{credit['available']:,.2f}.")
             credit_allocs.append({'kind': c['kind'], 'id': str(c['id']), 'number': credit['number'],
                                   'amount': str(c['amount'])})
-            lines.append({'account': account, 'debit': ZERO, 'credit': c['amount'],
-                          'memo': f"Credit from {credit['number']} adjusted"[:255]})
+            lines.append({'account': account, 'debit': ZERO, 'credit': ZERO, use: c['amount'],
+                          'memo': f"{word.capitalize()} from {credit['number']} adjusted"[:255]})
         sources = ', '.join(c['number'] for c in credit_allocs)
         for a in data['allocations']:
             bill = bills[str(a['bill'])]
             bill_allocs.append({'kind': bill['kind'], 'id': bill['id'], 'number': bill['number'],
                                 'amount': str(a['amount'])})
-            lines.append({'account': bill['account_id'], 'debit': a['amount'], 'credit': ZERO,
+            lines.append({'account': bill['account_id'], 'debit': ZERO, 'credit': ZERO, settle: a['amount'],
                           'memo': ' · '.join(x for x in (f"Adjusted against {bill['number']}"
                                                          + (f" (bill {bill['ref']})" if bill['ref'] else ''),
                                                          a.get('narration') or '') if x)[:255]})
         total = sum((a['amount'] for a in data['allocations']), ZERO)
         narration = (data.get('narration') or '').strip() or \
-            f"Credit adjustment — {supplier.name}: {sources} against {', '.join(b['number'] for b in bill_allocs)}"
+            f"{word.capitalize()} adjustment — {who['name']}: {sources} against {', '.join(b['number'] for b in bill_allocs)}"
         try:
             entry = create_journal(
                 lines=lines, date=data['date'], voucher_type_code='JV', narration=narration[:500],
-                source_module='financial', source_event='voucher', source_number=supplier.name[:80],
+                source_module='financial', source_event='voucher', source_number=who['name'][:80],
                 reference_type=ADJUSTMENT_REFERENCE_TYPE, user=user, idempotency_key=key, branch=branch,
                 metadata={'credit_adjustment': True, 'bill_allocations': bill_allocs, 'credit_allocations': credit_allocs,
-                          'party': {'kind': 'supplier', 'id': str(supplier.pk), 'name': supplier.name,
-                                    'code': supplier.supplier_code or ''}},
+                          'party': {'kind': kind, 'id': str(party.pk), 'name': who['name'], 'code': who['code'] or ''}},
             )
         except IntegrityError:  # same key saved concurrently
             return JournalEntry.all_objects.get(idempotency_key=key), False
+        for b in bill_allocs:
+            if b['kind'] == dealer_credits.INVOICE_KIND:
+                dealer_credits.shift_wholesale_paid(b['id'], money(b['amount']))
     audit('CREDIT_ADJUSTED', 'journal', entry.pk,
-          f"{entry.entry_number} supplier {supplier.name}: ₹{total} of {sources} adjusted against "
+          f"{entry.entry_number} {'customer' if dealer else 'supplier'} {who['name']}: ₹{total} of {sources} adjusted against "
           f"{', '.join(b['number'] for b in bill_allocs)}", user=user,
           after={'bill_allocations': bill_allocs, 'credit_allocations': credit_allocs})
     return entry, True

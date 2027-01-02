@@ -379,7 +379,7 @@ function PartyLedgerView({ company, logo, onBreakdown }) {
                               {links.map((x, j) => (
                                 <Typography key={j} variant="body2">
                                   {r.type === 'BILL'
-                                    ? <>{x.kind === 'at_entry' ? 'Paid at entry' : x.kind === 'return' ? `Return ${x.number}` : x.number}{x.receipt && x.receipt !== x.number ? ` (${x.receipt})` : ''} · {x.date ? formatDate(x.date) : ''} · <b>{money(x.amount)}</b></>
+                                    ? <>{x.kind === 'at_entry' ? 'Paid at entry' : x.kind === 'return' ? `Return ${x.number}` : x.kind === 'advance' ? `Advance applied ${x.number}` : x.number}{x.receipt && x.receipt !== x.number ? ` (${x.receipt})` : ''} · {x.date ? formatDate(x.date) : ''} · <b>{money(x.amount)}</b></>
                                     : <>{x.bill_number} · <b>{money(x.amount)}</b></>}
                                 </Typography>
                               ))}

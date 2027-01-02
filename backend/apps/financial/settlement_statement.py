@@ -292,6 +292,7 @@ def _customer_entries(party_id, branch_ids):
 def _dealer_entries(party_id, branch_ids):
     from apps.financial.accounting_catalog import is_credit_method
     from apps.sales.models import WholesaleInvoice, WholesalePaymentCollection, WholesaleReturn
+    from .supplier_credits import bill_settlements
     invoices = WholesaleInvoice.objects.filter(dealer_id=party_id)
     if branch_ids is not None:
         invoices = invoices.filter(branch_id__in=[str(b) for b in branch_ids])
@@ -312,6 +313,11 @@ def _dealer_entries(party_id, branch_ids):
         settled_by.setdefault(r.invoice_number, []).append(
             {'number': r.return_number, 'receipt': r.return_number, 'date': _d(getattr(r, 'return_date', None)),
              'amount': _s(r.return_amount), 'kind': 'return'})
+    applied = bill_settlements([i.pk for i in invoices], kind='wholesale_invoice')
+    for i in invoices:
+        for number, day, amount in (applied.get(str(i.pk)) or {}).get('adjustments', []):
+            settled_by.setdefault(i.invoice_number, []).append(
+                {'number': number, 'receipt': number, 'date': _d(day), 'amount': _s(amount), 'kind': 'advance'})
     entries = [_entry(_d(i.invoice_date), 'BILL', i.invoice_number, 'Wholesale Invoice', bill=i.grand_total,
                       settled_by=settled_by.get(i.invoice_number), created=_d(i.created_at), bill_id=str(i.pk))
                for i in invoices]
@@ -405,7 +411,8 @@ def _opening_entries(party_kind, party_id, branch_ids):
         for a in mine:
             settled_by.setdefault(a['id'], []).append({'number': je.entry_number, 'receipt': '', 'date': _d(je.date),
                                                        'amount': _s(money(a.get('amount')))})
-        if party_kind != 'supplier':
+        # An advance applied to the bill is no new money: it was listed when it came in.
+        if party_kind != 'supplier' and not (je.metadata or {}).get('credit_adjustment'):
             amount = sum((money(a.get('amount')) for a in mine), ZERO)
             receipts.append(_entry(_d(je.date), 'RECEIPT', je.entry_number,
                                    'Receipt Voucher — opening balance' + (f" ({je.metadata.get('settlement_number')})"

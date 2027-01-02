@@ -1335,13 +1335,12 @@ def settlement_due_bills_view(request):
     total_due = sum((settlements.money(b['due']) for b in bills), settlements.ZERO)
     bills = [{k: (str(v) if k in money_fields else v) for k, v in b.items()} for b in bills]
     body = {'party_kind': kind, 'party': str(party), 'bills': bills, 'total_due': str(total_due)}
-    if kind == 'supplier':
+    if kind in ('supplier', 'dealer'):
         # Unapplied supplier credits (returns beyond their bill, advances, plain payments to the
-        # ledger): what Adjust Credit can set off against these bills.
-        from apps.purchasing.models import Supplier
-        from .supplier_credits import serialize_credit, supplier_credits
-        sup = Supplier.objects.filter(pk=party).first()
-        credits = supplier_credits(sup, branch_ids=settlement_branches(request)) if sup else []
+        # ledger) / wholesale customer advances: what can be set off against these bills.
+        from .supplier_credits import serialize_credit
+        row = settlements._party_models()[kind].objects.filter(pk=party).first()
+        credits = _party_credits(kind)(row, branch_ids=settlement_branches(request)) if row else []
         credits = [c for c in credits if c['available'] > 0]
         available = sum((c['available'] for c in credits), settlements.ZERO)
         body.update(credits=[serialize_credit(c) for c in credits], available_credit=str(available),
@@ -1418,28 +1417,40 @@ def settlement_batch_view(request, voucher):
                     status=status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED)
 
 
+def _party_credits(kind):
+    from .dealer_credits import dealer_credits
+    from .supplier_credits import supplier_credits
+    return dealer_credits if kind == 'dealer' else supplier_credits
+
+
 @_report
 def supplier_credits_view(request):
-    """GET settlements/supplier-credits/?party=<supplier id>[&all=1] — the supplier's credits
-    (purchase returns beyond their bill, advances, plain payments to its ledger) with what is
-    used / still available, plus its open bills: what the Adjust Credit dialog works from."""
-    from apps.purchasing.models import Supplier
-    from .supplier_credits import serialize_credit, supplier_credits
+    """GET settlements/supplier-credits/?party=<id>[&party_kind=dealer][&all=1] — a supplier's
+    credits (purchase returns beyond their bill, advances, plain payments to its ledger), or a
+    wholesale customer's advances, with what is used / still available, plus the open bills: what
+    the Adjust Credit dialog works from."""
+    from .dealer_credits import open_dealer_bills
+    from .supplier_credits import serialize_credit
+    kind = request.query_params.get('party_kind') or 'supplier'
+    if kind not in ('supplier', 'dealer'):
+        raise AccountingError('party_kind must be supplier or dealer.')
     try:
         party = uuid.UUID(str(request.query_params.get('party')))
     except (ValueError, TypeError):
-        raise AccountingError('party must be a valid supplier id.')
-    supplier = Supplier.objects.filter(pk=party).first()
-    if supplier is None:
-        raise AccountingError('That supplier was not found.')
+        raise AccountingError('party must be a valid id.')
+    row = settlements._party_models()[kind].objects.filter(pk=party).first()
+    if row is None:
+        raise AccountingError(f"That {'customer' if kind == 'dealer' else 'supplier'} was not found.")
     scope = settlement_branches(request)
-    credits = supplier_credits(supplier, branch_ids=scope)
+    credits = _party_credits(kind)(row, branch_ids=scope)
     if request.query_params.get('all') not in ('1', 'true'):
         credits = [c for c in credits if c['available'] > 0]
-    bills = settlements.open_bills('supplier', party_ids=[party], branch_ids=scope).get(party, [])
+    bills = (open_dealer_bills(row, branch_ids=scope) if kind == 'dealer'
+             else settlements.open_bills('supplier', party_ids=[party], branch_ids=scope).get(party, []))
+    who = settlements._party_row(kind, row)
     money_fields = ('total', 'paid', 'due', 'returned', 'adjusted')
     return {
-        'party': str(party), 'name': supplier.name, 'code': supplier.supplier_code or '',
+        'party': str(party), 'party_kind': kind, 'name': who['name'], 'code': who['code'] or '',
         'credits': [serialize_credit(c) for c in credits],
         'available_credit': str(sum((c['available'] for c in credits), settlements.ZERO)),
         'bills': [{k: (str(v) if k in money_fields else v) for k, v in b.items()} for b in bills],
@@ -1450,7 +1461,8 @@ def supplier_credits_view(request):
 @api_view(['POST'])
 @permission_classes([FinancePermission])
 def credit_adjustment_view(request):
-    """POST settlements/adjust/ — apply supplier credits to its open bills (supplier_credits.py)."""
+    """POST settlements/adjust/ — apply a supplier's credits / a wholesale customer's advances to
+    their open bills (supplier_credits.py)."""
     from .supplier_credits import CreditAdjustmentSerializer, post_credit_adjustment
     ser = CreditAdjustmentSerializer(data=request.data)
     ser.is_valid(raise_exception=True)

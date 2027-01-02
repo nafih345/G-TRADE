@@ -108,12 +108,13 @@ export default function OpeningBalanceDialog({ kind, party, onClose, onSaved, ca
                 <Typography variant="body2" fontWeight={800}>{cur.balance_label} {inr(cur.amount)}</Typography>
                 <Typography variant="caption" color="text.secondary">{formatDate(cur.date)} · {cur.entry_number}</Typography>
                 {cur.balance_type !== 'ADVANCE' && <Typography variant="caption" color="text.secondary">Settled {inr(cur.settled)} · Due {inr(cur.due)}</Typography>}
+                {cur.balance_type === 'ADVANCE' && Number(cur.settled) > 0 && <Typography variant="caption" color="text.secondary">Applied to bills {inr(cur.settled)} · Left {inr(cur.unused)}</Typography>}
               </Stack>
               {cur.vouchers.map(v => <Chip key={v.id} size="small" variant="outlined" sx={{ mt: 0.75, mr: 0.5 }}
                 label={`${v.type === 'RV' ? 'Receipt' : v.type === 'PV' ? 'Payment' : 'Voucher'} ${v.number} · ${inr(v.amount)}`} />)}
             </Box>
           )}
-          {locked && <Alert severity="info" sx={{ mb: 1.5 }}>Already settled by {cur.locked_by.join(', ')}. Reverse {cur.locked_by.length > 1 ? 'those vouchers' : 'that voucher'} before changing it.</Alert>}
+          {locked && <Alert severity="info" sx={{ mb: 1.5 }}>Already {cur.balance_type === 'ADVANCE' ? 'applied to bills' : 'settled'} by {cur.locked_by.join(', ')}. Reverse {cur.locked_by.length > 1 ? 'those vouchers' : 'that voucher'} before changing it.</Alert>}
           {elsewhere && <Alert severity="info" sx={{ mb: 1.5 }}>Already entered in {elsewhere.number} ({inr(elsewhere.amount)}) under Accounts → Opening Entries. Correct it there.</Alert>}
           {detail.legacy && !elsewhere && <Alert severity="warning" sx={{ mb: 1.5 }}>
             {detail.legacy.posted_as ? `An older opening balance is posted as ${detail.legacy.posted_as}.` : 'An older opening balance was typed but never posted to the ledger.'} Saving brings it onto the ledger correctly.

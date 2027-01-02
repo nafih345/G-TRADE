@@ -349,6 +349,10 @@ class WholesaleInvoicePolicy(Policy):
         for c in WholesalePaymentCollection.objects.filter(invoice_number=obj.invoice_number)[:20]:
             deps.append(dep('Payment Collection', f'{c.receipt_number} ({money(c.amount_paid)})', True,
                             'Remove or reallocate the dealer collection first.'))
+        from apps.financial.dealer_credits import invoice_adjustments
+        for number, _day, amount in invoice_adjustments(obj.pk)[:20]:
+            deps.append(dep('Advance applied', f'{number} ({money(amount)})', True,
+                            'Reverse that adjustment voucher first.'))
         order = (obj.details or {}).get('linkedOrder')
         if isinstance(order, dict) and order.get('number'):
             deps.append(dep('Wholesale Order', str(order.get('number')), False,

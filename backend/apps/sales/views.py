@@ -2,6 +2,7 @@ import re
 import secrets
 import time
 import uuid
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
@@ -2812,6 +2813,16 @@ def _inherit_branch(view, serializer, parent):
     return kwargs
 
 
+@contextmanager
+def accounting_refusals():
+    """Accounting rules broken inside come back as a 400 with their message."""
+    from apps.financial.services import AccountingError, error_text
+    try:
+        yield
+    except AccountingError as exc:
+        raise serializers.ValidationError({'detail': error_text(exc)})
+
+
 def _invoice_by_number(number):
     return WholesaleInvoice.all_objects.filter(invoice_number=number).first() if number else None
 
@@ -2870,18 +2881,37 @@ class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScope
             self._sync_stock(serializer.save(**self._branch_stamp_kwargs(serializer)))
 
     def perform_update(self, serializer):
+        from apps.financial.dealer_credits import check_dealer_credits, guard_adjusted_invoice, shift_wholesale_paid
         from .wholesale_delivery import guard_invoice_change
         from .wholesale_orders import _invoice_bills
         with transaction.atomic():
             old = WholesaleInvoice.all_objects.select_for_update().get(pk=serializer.instance.pk)
             guard_invoice_change(old)
-            self._sync_stock(serializer.save(), was_billing=_invoice_bills(old))
+            was_billing = _invoice_bills(old)
+            invoice = serializer.save()
+            with accounting_refusals():
+                applied = guard_adjusted_invoice(old, billing=_invoice_bills(invoice), total=invoice.grand_total,
+                                                 dealer_id=invoice.dealer_id)
+                if applied:
+                    # The screen may have loaded the bill before the advance went on it: what was
+                    # paid stays as recorded, only the due follows the new total.
+                    WholesaleInvoice.all_objects.filter(pk=old.pk).update(paid_amount=old.paid_amount)
+                    shift_wholesale_paid(old.pk, Decimal('0'))
+                elif not was_billing:
+                    # A cancelled bill coming back takes its receipts back from the advances.
+                    check_dealer_credits(invoice.dealer, f'Billing {invoice.invoice_number} again')
+            self._sync_stock(invoice, was_billing=was_billing)
+            if applied:
+                invoice.refresh_from_db()
 
     def perform_destroy(self, instance):
         from .wholesale_delivery import guard_invoice_change
         with transaction.atomic():
+            from apps.financial.dealer_credits import guard_adjusted_invoice
             invoice = WholesaleInvoice.all_objects.select_for_update().get(pk=instance.pk)
             guard_invoice_change(invoice)
+            with accounting_refusals():
+                guard_adjusted_invoice(invoice, billing=False)
             invoice.is_deleted = True   # nothing held any more: restore it all
             from .wholesale_stock import sync_wholesale_invoice_stock
             sync_wholesale_invoice_stock(invoice, self.request, enforce_stock=False)
@@ -2918,7 +2948,23 @@ class WholesalePaymentCollectionViewSet(BranchScopedViewSetMixin, viewsets.Model
                 from apps.common.branch_context import require_branch_permitted
                 require_branch_permitted(self.request, parent.branch_id,
                                          'That invoice belongs to a branch you cannot use.')
-        serializer.save()
+        with self._keeping_applied_advances(serializer.instance, 'Changing'):
+            serializer.save()
+
+    def perform_destroy(self, instance):
+        with self._keeping_applied_advances(instance, 'Deleting'):
+            instance.delete()
+
+    @contextmanager
+    def _keeping_applied_advances(self, receipt, verb):
+        """An on-account receipt already applied to a bill can't be changed under it."""
+        from apps.financial.dealer_credits import check_dealer_credits
+        with transaction.atomic():
+            dealer = Dealer.all_objects.select_for_update().get(pk=receipt.dealer_id)
+            number = receipt.receipt_number
+            yield
+            with accounting_refusals():
+                check_dealer_credits(dealer, f'{verb} {number}')
 
 
 class WholesaleReturnViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.ModelViewSet):

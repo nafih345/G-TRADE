@@ -10,17 +10,29 @@ import { notify } from '../../utils/notify';
 
 const num = (v) => parseFloat(v) || 0;
 const round2 = (v) => Math.round(v * 100) / 100;
-const KIND_LABELS = { purchase_return: 'Purchase Return', voucher: 'Payment / Advance' };
+const KIND_LABELS = {
+  supplier: { purchase_return: 'Purchase Return', voucher: 'Payment / Advance' },
+  dealer: { voucher: 'Advance / Receipt', collection: 'On-account receipt' },
+};
+const WORDS = {
+  supplier: { one: 'credit', many: 'credits', title: 'Adjust Supplier Credit',
+    help: "Sets credits (returns, advances, payments to the ledger) against open bills. No money moves and the supplier's balance stays the same." },
+  dealer: { one: 'advance', many: 'advances', title: 'Apply Customer Advance',
+    help: "Sets money the customer paid ahead against open bills. No money moves and the customer's balance stays the same." },
+};
 
 /**
  * Adjust Credit: set a supplier's unapplied credits — purchase returns beyond their bill, "On
- * Account" advances, plain payments to its ledger — against its open bills.
+ * Account" advances, plain payments to its ledger — or a wholesale customer's advances against the
+ * open bills.
  *
  * The server (POST settlements/adjust/) re-checks every figure under a lock and posts one Journal
- * Voucher that debits and credits the same supplier payable: the supplier's balance does not move,
+ * Voucher that debits and credits the same party ledger: the party's balance does not move,
  * the bills' dues and the credits' available amounts do. Reversing that voucher undoes it.
  */
-export default function SupplierCreditAdjustDialog({ open, supplier, onClose, onDone }) {
+export default function CreditAdjustDialog({ open, party, onClose, onDone }) {
+  const kind = party?.kind === 'dealer' ? 'dealer' : 'supplier';
+  const words = WORDS[kind];
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -32,12 +44,12 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
   const [key, setKey] = useState(newIdempotencyKey());
 
   useEffect(() => {
-    if (!open || !supplier?.id) return;
+    if (!open || !party?.id) return;
     let alive = true;
     setLoading(true);
     setError('');
     setKey(newIdempotencyKey());
-    finGet('settlements/supplier-credits/', { party: supplier.id })
+    finGet('settlements/supplier-credits/', { party: party.id, party_kind: kind })
       .then((d) => {
         if (!alive) return;
         setData(d);
@@ -52,10 +64,10 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
         const picked = round2(Math.min(num(d.available_credit), totalDue));
         setBills(fifoAllocate((d.bills || []).map((b) => ({ ...b, amount: '', selected: false })), picked));
       })
-      .catch((e) => alive && setError(apiError(e, 'Could not load the supplier credits.')))
+      .catch((e) => alive && setError(apiError(e, `Could not load the ${WORDS[kind].many}.`)))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
-  }, [open, supplier?.id]);
+  }, [open, party?.id, kind]);
 
   const creditTotal = useMemo(() => round2(credits.reduce((t, c) => t + num(c.use), 0)), [credits]);
   const billTotal = useMemo(() => round2(bills.reduce((t, b) => t + (b.selected ? num(b.amount) : 0), 0)), [bills]);
@@ -63,10 +75,10 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
     const out = [];
     credits.forEach((c) => { if (num(c.use) > num(c.available) + 0.004) out.push(`${c.number}: more than its available ${formatMoney(c.available)}.`); });
     bills.forEach((b) => { if (b.selected && num(b.amount) > num(b.due) + 0.004) out.push(`${b.number}: more than its due ${formatMoney(b.due)}.`); });
-    if (creditTotal <= 0) out.push('Enter how much of a credit to use.');
-    else if (Math.abs(creditTotal - billTotal) >= 0.005) out.push(`Credits used ${formatMoney(creditTotal)} must equal the bills adjusted ${formatMoney(billTotal)}.`);
+    if (creditTotal <= 0) out.push(`Enter how much of ${words.one === 'advance' ? 'an advance' : 'a credit'} to use.`);
+    else if (Math.abs(creditTotal - billTotal) >= 0.005) out.push(`${words.one === 'advance' ? 'Advances' : 'Credits'} used ${formatMoney(creditTotal)} must equal the bills adjusted ${formatMoney(billTotal)}.`);
     return out;
-  }, [credits, bills, creditTotal, billTotal]);
+  }, [credits, bills, creditTotal, billTotal, words]);
 
   const setUse = (id, use) => {
     const next = credits.map((c) => (c.id === id ? { ...c, use } : c));
@@ -80,15 +92,15 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
     setSaving(true);
     try {
       const res = await finPost('settlements/adjust/', {
-        party: supplier.id, date, narration, idempotency_key: key,
+        party: party.id, party_kind: kind, date, narration, idempotency_key: key,
         credits: credits.filter((c) => num(c.use) > 0).map((c) => ({ kind: c.kind, id: c.id, amount: round2(num(c.use)).toFixed(2) })),
         allocations: bills.filter((b) => b.selected && num(b.amount) > 0).map((b) => ({ bill: b.id, amount: round2(num(b.amount)).toFixed(2) })),
       });
-      notify(`Credit adjustment ${res.entry_number} posted: ${formatMoney(creditTotal)} set against ${supplier.name}'s bills.`, 'success');
+      notify(`${kind === 'dealer' ? 'Advance' : 'Credit'} adjustment ${res.entry_number} posted: ${formatMoney(creditTotal)} set against ${party.name}'s bills.`, 'success');
       onDone?.(res);
       onClose();
     } catch (e) {
-      setError(apiError(e, 'Could not post the credit adjustment.'));
+      setError(apiError(e, 'Could not post the adjustment.'));
       setKey(newIdempotencyKey());
     } finally {
       setSaving(false);
@@ -98,9 +110,9 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
   return (
     <Dialog open={open} onClose={saving ? undefined : onClose} maxWidth="lg" fullWidth PaperProps={{ 'data-own-enter': true }}>
       <DialogTitle sx={{ fontWeight: 800 }}>
-        Adjust Supplier Credit — {supplier?.name}
+        {words.title} — {party?.name}
         <Typography variant="body2" color="text.secondary">
-          Sets credits (returns, advances, payments to the ledger) against open bills. No money moves and the supplier's balance stays the same.
+          {words.help}
         </Typography>
       </DialogTitle>
       <DialogContent dividers>
@@ -108,16 +120,16 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {!loading && data && (
           <Stack spacing={2}>
-            {!credits.length && <Alert severity="info">{supplier?.name} has no credit left to adjust.</Alert>}
-            {!!credits.length && !bills.length && <Alert severity="info">{supplier?.name} has no open bills to adjust the credit against.</Alert>}
+            {!credits.length && <Alert severity="info">{party?.name} has no {words.one} left to adjust.</Alert>}
+            {!!credits.length && !bills.length && <Alert severity="info">{party?.name} has no open bills to adjust the {words.one} against.</Alert>}
             {!!credits.length && (
               <Box>
-                <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 0.5 }}>Available credits</Typography>
+                <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 0.5 }}>Available {words.many}</Typography>
                 <Table size="small">
                   <TableHead>
                     <TableRow>
-                      {['Voucher No.', 'Date', 'Type', 'Reference', 'Particulars', 'Credit', 'Used', 'Available', 'Use now'].map((h) => (
-                        <TableCell key={h} sx={{ fontWeight: 700, bgcolor: '#f1f5f9' }} align={['Credit', 'Used', 'Available', 'Use now'].includes(h) ? 'right' : 'left'}>{h}</TableCell>
+                      {['Voucher No.', 'Date', 'Type', 'Reference', 'Particulars', 'Amount', 'Used', 'Available', 'Use now'].map((h) => (
+                        <TableCell key={h} sx={{ fontWeight: 700, bgcolor: '#f1f5f9' }} align={['Amount', 'Used', 'Available', 'Use now'].includes(h) ? 'right' : 'left'}>{h}</TableCell>
                       ))}
                     </TableRow>
                   </TableHead>
@@ -126,7 +138,7 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
                       <TableRow key={`${c.kind}:${c.id}`}>
                         <TableCell sx={{ fontWeight: 700 }}>{c.number}</TableCell>
                         <TableCell>{formatDate(c.date)}</TableCell>
-                        <TableCell><Chip size="small" label={KIND_LABELS[c.kind] || c.kind} /></TableCell>
+                        <TableCell><Chip size="small" label={KIND_LABELS[kind][c.kind] || c.kind} /></TableCell>
                         <TableCell>{c.ref || '—'}</TableCell>
                         <TableCell sx={{ maxWidth: 260 }}><Typography variant="caption">{c.narration}</Typography></TableCell>
                         <TableCell align="right">{formatMoney(c.amount)}</TableCell>
@@ -148,7 +160,7 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
                 <Table size="small">
                   <TableHead>
                     <TableRow>
-                      {['Bill No.', 'Supplier Bill', 'Date', 'Bill Total', 'Paid / Returned', 'Due', 'Adjust', 'Due After'].map((h) => (
+                      {['Bill No.', kind === 'dealer' ? 'Reference' : 'Supplier Bill', 'Date', 'Bill Total', 'Paid / Returned', 'Due', 'Adjust', 'Due After'].map((h) => (
                         <TableCell key={h} sx={{ fontWeight: 700, bgcolor: '#f1f5f9' }} align={['Bill Total', 'Paid / Returned', 'Due', 'Adjust', 'Due After'].includes(h) ? 'right' : 'left'}>{h}</TableCell>
                       ))}
                     </TableRow>
@@ -178,7 +190,7 @@ export default function SupplierCreditAdjustDialog({ open, supplier, onClose, on
                 onChange={(e) => setDate(e.target.value)} sx={{ width: 180 }} />
               <TextField size="small" label="Narration (optional)" value={narration} onChange={(e) => setNarration(e.target.value)} sx={{ flex: 1 }} />
               <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>
-                Credits used <b>{formatMoney(creditTotal)}</b> · Bills adjusted <b>{formatMoney(billTotal)}</b>
+                {kind === 'dealer' ? 'Advances' : 'Credits'} used <b>{formatMoney(creditTotal)}</b> · Bills adjusted <b>{formatMoney(billTotal)}</b>
               </Typography>
             </Stack>
             {problems.length > 0 && (credits.length > 0 && bills.length > 0) && (

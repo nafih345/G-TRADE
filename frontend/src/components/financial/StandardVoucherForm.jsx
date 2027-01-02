@@ -14,7 +14,7 @@ import VoucherSearchDialog from './VoucherSearchDialog';
 import PaymentModeDetails from '../common/PaymentModeDetails';
 import ChequeDetailsDialog, { DaysLeftChip } from './ChequeDetailsDialog';
 import SettlementBreakdownDialog from './SettlementBreakdownDialog';
-import SupplierCreditAdjustDialog from './SupplierCreditAdjustDialog';
+import CreditAdjustDialog from './CreditAdjustDialog';
 import { useAuth } from '../../context/AuthContext';
 import { canUseFeature } from '../../utils/moduleAccess';
 import { fifoAllocate } from '../../utils/billSettlement';
@@ -130,9 +130,9 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
   const [billRows, setBillRows] = useState([]);
   const [billsLoading, setBillsLoading] = useState(false);
   const [billsError, setBillsError] = useState('');
-  // Supplier credits that can be adjusted against the loaded bills: [{party, available, count}].
-  const [supplierCredits, setSupplierCredits] = useState([]);
-  const [adjustFor, setAdjustFor] = useState(null);   // the supplier whose Adjust Credit dialog is open
+  // Supplier credits / customer advances that can go on the loaded bills: [{party, available, count}].
+  const [partyCredits, setPartyCredits] = useState([]);
+  const [adjustFor, setAdjustFor] = useState(null);   // the party whose Adjust Credit / Apply Advance dialog is open
   const [search, setSearch] = useState(null);   // { type: 'account', lineId } | { type: 'party' }
   const [saving, setSaving] = useState(false);
   const [chequeEdit, setChequeEdit] = useState(null);   // { lineId, row }: a posted voucher's cheque being corrected
@@ -339,8 +339,8 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
           return { ...b, narration: old?.narration || '', selected: !!old?.selected && num(amount) > 0, amount };
         });
       });
-      setSupplierCredits(answers.map((d, i) => ({ party: parties[i], available: num(d.available_credit), count: (d.credits || []).length }))
-        .filter(c => c.party.kind === 'supplier' && c.available > 0));
+      setPartyCredits(answers.map((d, i) => ({ party: parties[i], available: num(d.available_credit), count: (d.credits || []).length }))
+        .filter(c => c.available > 0));
       const totals = new Map(answers.map((d, i) => [`${parties[i].kind}:${parties[i].id}`, d.total_due]));
       setBillParties(ps => ps.map(p => (totals.has(`${p.kind}:${p.id}`) ? { ...p, outstanding: totals.get(`${p.kind}:${p.id}`) } : p)));
       const inRange = dates.from || dates.to ? ' in that date range' : '';
@@ -357,7 +357,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
     setBillParties(parties);
     setBillDates(dates);
     setBillRows([]);
-    setSupplierCredits([]);
+    setPartyCredits([]);
     setReceiving('');
     setReceivingSource('');
     setAllocMode('auto');
@@ -538,7 +538,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
     setBillParties([]);
     setBillDates({ from: '', to: '' });
     setBillRows([]);
-    setSupplierCredits([]);
+    setPartyCredits([]);
     setBillsError('');
     setReceiving('');
     setReceivingSource('');
@@ -969,14 +969,19 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
           </Box>
           <Box sx={{ height: 4 }}>{billsLoading && <LinearProgress />}</Box>
           {billsError && <Alert severity="error" sx={{ m: 2 }}>{billsError}</Alert>}
-          {supplierCredits.map(c => (
+          {partyCredits.map(c => (c.party.kind === 'dealer' ? (
+            <Alert key={c.party.id} severity="info" sx={{ mx: 2, mt: 1 }}
+              action={<Button size="small" variant="outlined" disabled={locked} onClick={() => setAdjustFor(c.party)}>Apply Advance</Button>}>
+              <b>{c.party.name}</b> has paid <b>{money(c.available)}</b> in advance. Apply it to these bills before taking more money.
+            </Alert>
+          ) : (
             <Alert key={c.party.id} severity="info" sx={{ mx: 2, mt: 1 }}
               action={<Button size="small" variant="outlined" disabled={locked} onClick={() => setAdjustFor(c.party)}>Adjust Credit</Button>}>
               <b>{c.party.name}</b> has <b>{money(c.available)}</b> unapplied credit ({c.count} return / advance / payment entr{c.count === 1 ? 'y' : 'ies'}).
               Adjust it against these bills before paying, so the same amount is not paid twice.
             </Alert>
-          ))}
-          <SupplierCreditAdjustDialog open={!!adjustFor} supplier={adjustFor} onClose={() => setAdjustFor(null)}
+          )))}
+          <CreditAdjustDialog open={!!adjustFor} party={adjustFor} onClose={() => setAdjustFor(null)}
             onDone={() => loadDueBills()} />
           <TableContainer component={Paper} elevation={0} sx={{ maxHeight: 460 }}>
             {/* Fits one screen: account details ride in the bill number's tooltip, so no sideways scroll. */}
