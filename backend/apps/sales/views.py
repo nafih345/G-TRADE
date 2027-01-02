@@ -265,7 +265,7 @@ def _shift_invoice_paid(invoice_id, delta):
 
 
 def lock_receipt_customer(payment):
-    """The receipt's customer, locked: an advance can't be applied while its receipt changes."""
+    """The customer of a receipt / return, locked: its credit can't be applied while it changes."""
     return Customer.all_objects.select_for_update().filter(pk=payment.customer_id).first() if payment.customer_id else None
 
 

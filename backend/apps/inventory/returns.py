@@ -731,6 +731,14 @@ def cancel_return(kind, pk, *, reason, request):
             check_supplier_credits(ret.supplier, f"Cancelling {ret.return_number}")
         except AccountingError as exc:
             raise ReturnError({'detail': str(exc)})
+    if kind is SalesKind and ret.customer_id:
+        from apps.financial.customer_credits import check_customer_credits
+        from apps.financial.services import AccountingError
+        from apps.sales.views import lock_receipt_customer
+        try:
+            check_customer_credits(lock_receipt_customer(ret), f"Cancelling {ret.return_number}")
+        except AccountingError as exc:
+            raise ReturnError({'detail': str(exc)})
     _move_stock(kind, ret, list(ret.items.select_related('product')), sign=-1)
     kind.after_save(ret, -1)
     return ret

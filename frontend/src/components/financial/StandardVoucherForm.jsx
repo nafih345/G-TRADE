@@ -971,10 +971,8 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
           {billsError && <Alert severity="error" sx={{ m: 2 }}>{billsError}</Alert>}
           {partyCredits.map(c => (c.party.kind !== 'supplier' ? (
             <Alert key={c.party.id} severity="info" sx={{ mx: 2, mt: 1 }}
-              action={<Button size="small" variant="outlined" disabled={locked} onClick={() => setAdjustFor(c.party)}>{c.party.kind === 'dealer' ? 'Apply Advance / Credit' : 'Apply Advance'}</Button>}>
-              <b>{c.party.name}</b> {c.party.kind === 'dealer'
-                ? <>has <b>{money(c.available)}</b> unused from advances / credit notes.</>
-                : <>has paid <b>{money(c.available)}</b> in advance.</>} Apply it to these bills before taking more money.
+              action={<Button size="small" variant="outlined" disabled={locked} onClick={() => setAdjustFor(c.party)}>Apply Advance / Credit</Button>}>
+              <b>{c.party.name}</b> has <b>{money(c.available)}</b> unused from advances / credit notes. Apply it to these bills before taking more money.
             </Alert>
           ) : (
             <Alert key={c.party.id} severity="info" sx={{ mx: 2, mt: 1 }}

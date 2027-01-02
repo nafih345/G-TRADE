@@ -543,6 +543,11 @@ class SalesReturnPolicy(_ReturnPolicy):
         from apps.inventory.returns import SalesKind
         return SalesKind
 
+    def dependencies(self, obj, state, request=None):
+        from apps.financial.supplier_credits import credit_usage_of
+        return [dep('Credit applied', f'{number} ({money(amount)})', True, 'Reverse that adjustment voucher first.')
+                for number, amount in credit_usage_of('sales_return', obj.pk)[:20]]
+
     def describe(self, obj):
         return {'number': obj.return_number, 'party': obj.customer_name or '', 'date': obj.return_date,
                 'amount': money(obj.total_amount), 'status': obj.status}

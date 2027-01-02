@@ -108,8 +108,8 @@ export default function PaymentHistoryPanel({ invoiceId, invoiceRef = '', onChan
 
       {toAmount(s.advance_applied) > 0 && (
         <Alert severity="info" sx={{ mb: 1.5 }}>
-          {money(s.advance_applied)} of Total Paid came from the customer's advance. It was received earlier, so it has no
-          payment row here. Undo it by reversing its adjustment voucher in Accounts.
+          {money(s.advance_applied)} of Total Paid came from the customer's advances or credit notes, so it has no payment
+          row here. Undo it by reversing its adjustment voucher in Accounts.
         </Alert>
       )}
       {toAmount(s.without_receipt) !== 0 && (

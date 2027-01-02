@@ -471,6 +471,11 @@ function ReturnForm({ kind, onSaved }) {
                   {s.mode === 'CREDIT' && (
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>{cfg.creditText}. No cash / bank movement.</Typography>
                   )}
+                  {s.mode === 'CREDIT' && kind === 'sales' && toNum(s.amount) > 0 && (
+                    <Typography variant="caption" color="warning.dark" sx={{ display: 'block', mt: 0.5 }}>
+                      {fmtMoney(toNum(s.amount))} becomes the customer's credit — use Receipt Voucher → Bill to Bill → Apply Advance / Credit to set it against a bill. This needs a registered customer.
+                    </Typography>
+                  )}
                   {s.mode === 'CREDIT' && kind === 'purchase' && toNum(s.amount) > 0 && (() => {
                     // Mirrors the server: the credit first lowers this bill's due; anything beyond it
                     // (or all of it, with no bill) stays as supplier credit to adjust later.

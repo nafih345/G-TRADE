@@ -2,7 +2,8 @@
 import uuid
 
 from apps.financial.models import JournalEntry
-from apps.sales.models import Customer, Invoice, Payment
+from apps.products.models import Product
+from apps.sales.models import Customer, Invoice, InvoiceItem, Payment, SalesReturn
 
 from .helpers import D, TODAY, balance, ledger_is_balanced, lines_of, make_user
 from .test_settlements import API, SettlementApiBase
@@ -10,7 +11,7 @@ from .test_settlements import API, SettlementApiBase
 INV, PAY = '/api/sales/invoices/', '/api/sales/payments/'
 
 
-class CustomerAdvanceTests(SettlementApiBase):
+class CustomerAdvanceBase(SettlementApiBase):
     def setUp(self):
         super().setUp()
         self.boss = make_user('ADMINISTRATOR', username='boss')
@@ -40,7 +41,7 @@ class CustomerAdvanceTests(SettlementApiBase):
     def apply(self, pay, bill, amount, ok=True, key=None):
         res = self.post('adjust', {
             'party_kind': 'customer', 'party': str(self.asha.pk), 'date': str(TODAY), 'idempotency_key': key or uuid.uuid4().hex,
-            'credits': [{'kind': 'receipt', 'id': str(pay.pk), 'amount': amount}],
+            'credits': [{'kind': 'receipt' if isinstance(pay, Payment) else 'sales_return', 'id': str(pay.pk), 'amount': amount}],
             'allocations': [{'bill': str(bill.pk), 'amount': amount}]})
         self.assertEqual(res.status_code, 201 if ok else 400, res.data)
         return res.data
@@ -61,6 +62,8 @@ class CustomerAdvanceTests(SettlementApiBase):
             self.assertEqual(res.status_code, status, getattr(res, 'data', ''))
         return res
 
+
+class CustomerAdvanceTests(CustomerAdvanceBase):
     def test_advance_moves_from_customer_advances_to_the_bill(self):
         pay, inv = self.advance(), self.bill()
         self.assertEqual((balance('2030'), balance('1004')), (D('600'), D('1000')))
@@ -81,7 +84,7 @@ class CustomerAdvanceTests(SettlementApiBase):
         history = self.send('get', f'{INV}{inv.pk}/payment-history/', status=200)
         self.assertEqual((history.data['summary']['advance_applied'], history.data['summary']['without_receipt']), ('400.00', '0.00'))
         report = self.send('get', f'{INV}report/?date_from={TODAY}&date_to={TODAY}', status=200).data['results']
-        self.assertEqual(report[0]['payment']['mode'], 'Advance')
+        self.assertEqual(report[0]['payment']['mode'], 'Advance / Credit')
 
         self.reverse(je['entry_number'])
         inv.refresh_from_db()
@@ -184,3 +187,81 @@ class CustomerAdvanceTests(SettlementApiBase):
         je = self.apply(pay, self.bill('INV-C2'), '300')
         res = self.send('patch', f'{INV}{first.pk}/', {'status': 'PARTIAL'}, status=400)
         self.assertIn(je['entry_number'], str(res.data))
+
+
+class RetailCreditNoteTests(CustomerAdvanceBase):
+    """The Credit part of a Sales Return, applied to bills."""
+    def note(self, amount='300', cash='0', bill=None, **extra):
+        product = Product.objects.create(name=f'Frame {uuid.uuid4().hex[:5]}', stock=5, cost_price=D('0'), retail_price=D('1'))
+        total = D(amount) + D(cash)
+        bill = bill or self.bill(f'INV-S{uuid.uuid4().hex[:4]}', str(total), paid_amount=total, status='PAID')
+        item = InvoiceItem.objects.create(invoice=bill, product=product, quantity=1, unit_price=total, subtotal=total)
+        rows = [{'mode': 'CREDIT', 'amount': amount}] + ([{'mode': 'CASH', 'amount': cash}] if D(cash) else [])
+        res = self.send('post', '/api/sales/returns/', {
+            'original_document': str(bill.pk), 'settlements': rows,
+            'items': [{'original_item': str(item.pk), 'return_qty': 1, 'return_reason_category': 'DAMAGED'}]}, status=201)
+        return SalesReturn.objects.get(pk=res.data['id'])
+
+    def test_credit_note_pays_a_later_bill(self):
+        cn = self.note('300', cash='200')   # only the Credit part is the customer's to use
+        later, before = self.bill('INV-L'), balance('1004')
+        got = self.screen()
+        self.assertEqual([(c['kind'], c['number'], c['available']) for c in got['credits']],
+                         [('sales_return', cn.return_number, '300.00')])
+        je = self.apply(cn, later, '300')
+        later.refresh_from_db()
+        self.assertEqual((later.paid_amount, later.status), (D('300'), 'PARTIAL'))
+        self.assertEqual(balance('1004'), before)           # receivable to receivable
+        entry = JournalEntry.objects.get(pk=je['id'])
+        self.assertEqual({(l.account.code, l.debit, l.credit) for l in entry.lines.all()},
+                         {('1004', D('300'), D('0')), ('1004', D('0'), D('300'))})
+        self.apply(cn, later, '1', ok=False)
+        self.reverse(je['entry_number'])
+        later.refresh_from_db()
+        self.assertEqual((later.paid_amount, self.screen()['available_credit']), (D('0'), '300.00'))
+
+    def test_it_can_go_on_its_own_bill_and_the_statement_agrees(self):
+        own = self.bill('INV-OWN', '400')
+        cn = self.note('400', bill=own)
+        ledger = lambda: self.client.get(f'{API}/party-ledger/', {'party_kind': 'customer', 'party': str(self.asha.pk)}).data
+        self.assertEqual((ledger()['closing_balance'], ledger()['outstanding_bills']), ('0.00', '400.00'))
+        self.assertEqual(balance('1004'), D('0'))
+        self.apply(cn, own, '400')
+        own.refresh_from_db()
+        self.assertEqual((own.status, ledger()['closing_balance'], ledger()['outstanding_bills']), ('PAID', '0.00', '0.00'))
+
+    def test_applied_credit_note_is_locked(self):
+        cn, later = self.note(), self.bill('INV-L')
+        je = self.apply(cn, later, '300')
+        stock = [i.product.stock for i in cn.items.select_related('product')]
+        res = self.send('post', f'/api/sales/returns/{cn.pk}/cancel/', {'reason': 'Twice'}, status=400)
+        self.assertIn(je['entry_number'], str(res.data))
+        cn.refresh_from_db()
+        self.assertEqual((cn.status, [i.product.stock for i in cn.items.select_related('product')]), ('COMPLETED', stock))
+        from apps.deletions.policies import POSTED, SalesReturnPolicy
+        self.assertIn(je['entry_number'], str(SalesReturnPolicy().dependencies(cn, POSTED)))
+        journal = JournalEntry.objects.get(source_event='sales_return', reference_id=str(cn.pk))
+        self.assertIn(je['entry_number'], str(self.reverse(journal.entry_number, status=400, confirm_automated=True)))
+        self.send('post', PAY, {'customer': str(self.asha.pk), 'method': 'Cash', 'payment_date': str(TODAY), 'amount': '-50'}, status=400)
+        self.reverse(je['entry_number'])
+        self.send('post', f'/api/sales/returns/{cn.pk}/cancel/', {'reason': 'Twice'}, status=200)
+        self.assertEqual(self.screen()['credits'], [])
+
+    def test_advance_and_credit_note_together(self):
+        pay, cn, later = self.advance('200'), self.note('300'), self.bill('INV-L')
+        res = self.post('adjust', {
+            'party_kind': 'customer', 'party': str(self.asha.pk), 'date': str(TODAY), 'idempotency_key': 'both',
+            'credits': [{'kind': 'receipt', 'id': str(pay.pk), 'amount': '200'}, {'kind': 'sales_return', 'id': str(cn.pk), 'amount': '300'}],
+            'allocations': [{'bill': str(later.pk), 'amount': '500'}]})
+        self.assertEqual(res.status_code, 201, res.data)
+        later.refresh_from_db()
+        self.assertEqual((later.paid_amount, balance('2030'), balance('1004')), (D('500'), D('0'), D('800')))   # 1000 + 300 billed - 300 note - 200 advance
+
+    def test_cash_refund_leaves_no_credit(self):
+        bill = self.bill('INV-C', '300')
+        product = Product.objects.create(name='F', stock=5, cost_price=D('0'), retail_price=D('1'))
+        item = InvoiceItem.objects.create(invoice=bill, product=product, quantity=1, unit_price=300, subtotal=300)
+        self.send('post', '/api/sales/returns/', {
+            'original_document': str(bill.pk), 'settlements': [{'mode': 'CASH', 'amount': '300'}],
+            'items': [{'original_item': str(item.pk), 'return_qty': 1, 'return_reason_category': 'DAMAGED'}]}, status=201)
+        self.assertEqual(self.screen()['credits'], [])

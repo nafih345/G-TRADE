@@ -28,7 +28,7 @@ supplier's balance does not move), whose metadata names both sides:
 
 Wholesale customers' advances and credit notes (dealer_credits.py) are applied to their bills by the same voucher on
 the customer's receivable, with party kind 'dealer'; a retail customer's (customer_credits.py) by one
-from Customer Advances to the receivable, with party kind 'customer'.
+from the account that holds the credit to the bill's receivable, with party kind 'customer'.
 
 Reversing it puts both back. A credit that an adjustment uses cannot be undone or shrunk (its
 voucher reversed, its return cancelled, a payment reversed so a return's spare credit falls back
@@ -45,7 +45,7 @@ from .models import JournalEntry
 from .services import AccountingError, audit, create_journal, money
 
 ZERO = Decimal('0.00')
-CREDIT_KINDS = ('purchase_return', 'voucher', 'collection', 'receipt', 'credit_note')
+CREDIT_KINDS = ('purchase_return', 'voucher', 'collection', 'receipt', 'credit_note', 'sales_return')
 ADJUSTMENT_REFERENCE_TYPE = 'CREDIT_ADJUSTMENT'
 # Manual journals whose supplier lines are accounted elsewhere (opening balances / entries).
 _NOT_CREDIT_EVENTS = ('opening_entry', 'opening_balance')
@@ -361,8 +361,8 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
         credits = {'dealer': dealer_credits.dealer_credits, 'customer': customer_credits.customer_credits}.get(
             kind, supplier_credits)
         available = {(c['kind'], c['id']): c for c in credits(party, branch_ids=branch_ids)}
-        if kind == 'customer':  # each receipt's own Customer Advances account
-            sources_at = customer_credits.advance_accounts([c['id'] for c in data['credits']])
+        if kind == 'customer':  # each credit's own account: Customer Advances or the receivable
+            sources_at = customer_credits.credit_accounts([c['id'] for c in data['credits']])
         else:
             sources_at = defaultdict(lambda: dealer_receivable(party) if dealer else supplier_payable(party))
         # What uses the credit up / what settles the bill: a receivable is debited / credited,
@@ -380,7 +380,7 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
             credit_allocs.append({'kind': c['kind'], 'id': str(c['id']), 'number': credit['number'],
                                   'amount': str(c['amount'])})
             lines.append({'account': sources_at[str(c['id'])], 'debit': ZERO, 'credit': ZERO, use: c['amount'],
-                          'memo': f"{'Credit note' if c['kind'] == dealer_credits.NOTE_KIND else word.capitalize() + ' from'} "
+                          'memo': f"{'Credit note' if c['kind'] in (dealer_credits.NOTE_KIND, customer_credits.NOTE_KIND) else word.capitalize() + ' from'} "
                                   f"{credit['number']} adjusted"[:255]})
         sources = ', '.join(c['number'] for c in credit_allocs)
         for a in data['allocations']:

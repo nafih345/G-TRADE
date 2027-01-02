@@ -5126,7 +5126,7 @@ export default function NewSaleWizard({
                     </Grid>
 
                     {receivedLater > 0 && (<>
-                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700} title="Received after this bill was made: later payments and advances applied to it">Received later</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700} title="Received after this bill was made: later payments, and advances or credit notes applied to it">Received later</Typography></Grid>
                     <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="success.main" align="right" data-summary="received-later">{billFigure(receivedLater)}</Typography></Grid>
                     </>)}
 

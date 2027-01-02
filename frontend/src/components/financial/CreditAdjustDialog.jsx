@@ -12,13 +12,13 @@ const num = (v) => parseFloat(v) || 0;
 const round2 = (v) => Math.round(v * 100) / 100;
 const KIND_LABELS = {
   supplier: { purchase_return: 'Purchase Return', voucher: 'Payment / Advance' },
-  customer: { voucher: 'Advance / Receipt', collection: 'On-account receipt', receipt: 'On-account receipt', credit_note: 'Credit Note' },
+  customer: { voucher: 'Advance / Receipt', collection: 'On-account receipt', receipt: 'On-account receipt', credit_note: 'Credit Note', sales_return: 'Credit Note' },
 };
 const WORDS = {
   supplier: { one: 'credit', many: 'credits', title: 'Adjust Supplier Credit',
     help: "Sets credits (returns, advances, payments to the ledger) against open bills. No money moves and the supplier's balance stays the same." },
-  customer: { one: 'advance', many: 'advances', title: 'Apply Customer Advance',
-    help: "Sets money the customer paid ahead against open bills. No money moves and the customer's balance stays the same." },
+  customer: { one: 'advance or credit note', many: 'advances and credit notes', title: 'Apply Customer Advance / Credit Note',
+    help: "Sets money the customer paid ahead, and credit notes from returns, against open bills. No money moves and the customer's balance stays the same." },
   dealer: { one: 'advance or credit note', many: 'advances and credit notes', title: 'Apply Customer Advance / Credit Note',
     help: "Sets money the customer paid ahead, and credit notes their own bill could not take, against open bills. No money moves and the customer's balance stays the same." },
 };

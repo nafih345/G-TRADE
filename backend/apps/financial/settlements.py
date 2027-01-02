@@ -733,7 +733,7 @@ def _check_credit_parties(entry):
     from .supplier_credits import credit_usage_of
     # A receipt's own journal: reversing it would leave the advance it holds without its money.
     kind = {'sales.payment': 'receipt', 'sales.wholesale_collection': 'collection',
-            'sales.wholesale_return': 'credit_note'}.get(entry.source_key)
+            'sales.wholesale_return': 'credit_note', 'sales.sales_return': 'sales_return'}.get(entry.source_key)
     users = credit_usage_of(kind, entry.reference_id) if kind else []
     if users:
         raise AccountingError(f"Reversing {entry.entry_number} would undo an advance or credit that {users[0][0]} has already "

@@ -247,7 +247,8 @@ def _entry(date, kind, number, description, bill=ZERO, paid=ZERO, *, ref='', set
 
 def _customer_entries(party_id, branch_ids):
     from apps.sales.models import Invoice, Payment
-    from .supplier_credits import bill_settlements
+    from .customer_credits import _credit_returns
+    from .supplier_credits import _outside, bill_settlements
     invoices = Invoice.objects.filter(customer_id=party_id) \
         .filter(Q(document_type='INVOICE') | Q(document_type='') | Q(document_type__isnull=True)) \
         .exclude(status__in=('DRAFT', 'CANCELLED'))
@@ -292,6 +293,12 @@ def _customer_entries(party_id, branch_ids):
                               f"{' — ' + methods if methods else ''}",
                               bill=-g['amount'] if refund else ZERO, paid=ZERO if refund else g['amount'],
                               settles=g['settles'], settlement=g['number'] if g['br'] else '', created=g['created']))
+    # Sales Returns left on the customer's account. Money paid back at once never was on it.
+    for r, amount in _credit_returns(party_id):
+        if not _outside(r.branch_id, branch_ids):
+            entries.append(_entry(_d(r.return_date), 'RETURN', r.return_number,
+                                  f"Sales Return / credit note{' — ' + r.original_invoice_number if r.original_invoice_number else ''}",
+                                  paid=amount, settles=[{'bill_number': 'On account', 'amount': _s(amount)}], created=_d(r.created_at)))
     return entries
 
 

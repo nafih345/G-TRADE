@@ -250,7 +250,7 @@ def _payment(inv, advance_applied=False):
     elif modes:
         label = modes[0]['mode']
     elif advance_applied:
-        label = 'Advance'
+        label = 'Advance / Credit'
     elif Decimal(str(inv.paid_amount or 0)) > 0:
         label = inv.payment_method or 'Cash'
     else:
