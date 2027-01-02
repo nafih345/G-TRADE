@@ -225,7 +225,7 @@ def _line(it, kind):
 # Payment
 # ---------------------------------------------------------------------------
 
-def _payment(inv):
+def _payment(inv, advance_applied=False):
     from .views import BILLING_SOURCE, _pay_mode_key
 
     labels = {'cash': 'Cash', 'card': 'Card', 'upi': 'UPI', 'bank': 'Bank'}
@@ -249,6 +249,8 @@ def _payment(inv):
         label = 'Split'
     elif modes:
         label = modes[0]['mode']
+    elif advance_applied:
+        label = 'Advance'
     elif Decimal(str(inv.paid_amount or 0)) > 0:
         label = inv.payment_method or 'Cash'
     else:
@@ -298,6 +300,9 @@ def build_sales_report(invoices, show_cost=False):
     for e in exams:
         if e.test_no:
             exam_by_test_no.setdefault(str(e.test_no), e)
+
+    from apps.financial.supplier_credits import bill_settlements
+    settled = bill_settlements([inv.pk for inv in invoices], kind='invoice')
 
     rows = []
     for inv in invoices:
@@ -361,7 +366,7 @@ def build_sales_report(invoices, show_cost=False):
                 'balance': _money(max(net - paid, Decimal('0'))),
             },
             **({'costing': costing} if costing is not None else {}),
-            'payment': _payment(inv),
+            'payment': _payment(inv, bool((settled.get(str(inv.pk)) or {}).get('adjustments'))),
             'salesman': inv.salesman or '',
             'created_by': (inv.created_by.get_full_name() or inv.created_by.username)
             if inv.created_by_id and inv.created_by else '',

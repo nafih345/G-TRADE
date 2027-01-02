@@ -75,23 +75,10 @@ def _collections(dealer):
     return [(c, c.invoice_number or '') for c in rows if not c.invoice_number or c.invoice_number in cancelled]
 
 
-def dealer_credits(dealer, branch_ids=None, include_gone=False):
-    """Advances of one wholesale customer, oldest first, in supplier_credits()' shape."""
-    used = _credit_usage(dealer.pk)
-    vouchers, taken_back = _voucher_rows(dealer)
-    rows = []
-    for je, amount in vouchers:
-        meta = je.metadata or {}
-        opening = bool(meta.get('party_opening'))
-        rows.append({'kind': 'voucher', 'id': str(je.pk), 'number': je.entry_number, 'date': je.date,
-                     'ref': meta.get('reference') or (meta.get('party_opening') or {}).get('ref_no') or '',
-                     'amount': amount, '_branch': je.branch_id,
-                     'narration': (je.narration or ('Opening advance' if opening else 'Voucher against the customer ledger'))[:200]})
-    for c, bill in _collections(dealer):
-        rows.append({'kind': 'collection', 'id': str(c.pk), 'number': c.receipt_number, 'date': c.payment_date,
-                     'ref': bill, 'amount': money(c.amount_paid), '_branch': c.branch_id,
-                     'narration': f'Received against {bill} (bill cancelled)' if bill
-                     else ' · '.join(x for x in ('On account', c.payment_method, c.reference_note) if x)[:200]})
+def finish_rows(party_id, rows, taken_back, branch_ids=None):
+    """Advance rows with what is used / available, oldest first, and the used ones that no longer
+    exist: (rows, gone). `taken_back` (refunds) uses the advances up, oldest first."""
+    used = _credit_usage(party_id)
     rows.sort(key=lambda r: (r['date'], r['number']))
     seen = set()
     for row in rows:
@@ -107,20 +94,43 @@ def dealer_credits(dealer, branch_ids=None, include_gone=False):
             if (k, i) not in seen and amount > 0]
     # Branch filter last: refunds are matched against every advance, whoever is looking.
     rows = [{k: v for k, v in r.items() if k != '_branch'} for r in rows if not _outside(r['_branch'], branch_ids)]
+    return rows, gone
+
+
+def refuse_overused(rows, gone, action):
+    bad = [r for r in rows if r['overused'] > Decimal('0.004')] + gone
+    if bad:
+        names = ', '.join(sorted({n for r in bad for n, _ in credit_usage_of(r['kind'], r['id'])}))[:200]
+        raise AccountingError(f"{action} would undo an advance that {names or 'an adjustment'} has already applied "
+                              f"to bills. Reverse that adjustment first.")
+
+
+def dealer_credits(dealer, branch_ids=None, include_gone=False):
+    """Advances of one wholesale customer, oldest first, in supplier_credits()' shape."""
+    vouchers, taken_back = _voucher_rows(dealer)
+    rows = []
+    for je, amount in vouchers:
+        meta = je.metadata or {}
+        opening = bool(meta.get('party_opening'))
+        rows.append({'kind': 'voucher', 'id': str(je.pk), 'number': je.entry_number, 'date': je.date,
+                     'ref': meta.get('reference') or (meta.get('party_opening') or {}).get('ref_no') or '',
+                     'amount': amount, '_branch': je.branch_id,
+                     'narration': (je.narration or ('Opening advance' if opening else 'Voucher against the customer ledger'))[:200]})
+    for c, bill in _collections(dealer):
+        rows.append({'kind': 'collection', 'id': str(c.pk), 'number': c.receipt_number, 'date': c.payment_date,
+                     'ref': bill, 'amount': money(c.amount_paid), '_branch': c.branch_id,
+                     'narration': f'Received against {bill} (bill cancelled)' if bill
+                     else ' · '.join(x for x in ('On account', c.payment_method, c.reference_note) if x)[:200]})
+    rows, gone = finish_rows(dealer.pk, rows, taken_back, branch_ids)
     return (rows, gone) if include_gone else rows
 
 
 def check_dealer_credits(dealer, action):
     """Refuse an action (raise -> its transaction rolls back) that leaves an adjustment using more
     of an advance than there now is."""
-    if dealer is None:
-        return
-    rows, gone = dealer_credits(dealer, include_gone=True)
-    bad = [r for r in rows if r['overused'] > Decimal('0.004')] + gone
-    if bad:
-        names = ', '.join(sorted({n for r in bad for n, _ in credit_usage_of(r['kind'], r['id'])}))[:200]
-        raise AccountingError(f"{action} would undo an advance that {names or 'an adjustment'} has already applied "
-                              f"to bills. Reverse that adjustment first.")
+    if dealer is not None:
+        rows, gone = dealer_credits(dealer, include_gone=True)
+        refuse_overused(rows, gone, action)
 
 
 def open_dealer_bills(dealer, branch_ids=None):
@@ -150,24 +160,28 @@ def shift_wholesale_paid(invoice_id, delta):
         paid_amount=paid, due_amount=due, status='Paid' if due <= 0 else 'Partial', updated_at=timezone.now())
 
 
-def undo_invoice_allocations(entry):
-    """A reversed adjustment: its wholesale bills are owed again."""
-    for a in (entry.metadata or {}).get('bill_allocations') or []:
+def move_bills_paid(allocations, sign):
+    """An adjustment posted (+1) / reversed (-1): move Total Paid on its wholesale and retail bills.
+    Opening and supplier bills need nothing, their dues are read from the live vouchers."""
+    for a in allocations or []:
         if a.get('kind') == INVOICE_KIND:
-            shift_wholesale_paid(a['id'], -money(a.get('amount')))
+            shift_wholesale_paid(a['id'], sign * money(a.get('amount')))
+        elif a.get('kind') == 'invoice':
+            from apps.sales.views import _shift_invoice_paid
+            _shift_invoice_paid(a['id'], sign * money(a.get('amount')))
 
 
-def invoice_adjustments(invoice_id):
-    """[(adjustment number, date, amount)] of advances applied to one wholesale bill."""
-    got = bill_settlements([invoice_id], kind=INVOICE_KIND).get(str(invoice_id))
+def invoice_adjustments(invoice_id, kind=INVOICE_KIND):
+    """[(adjustment number, date, amount)] of advances applied to one bill."""
+    got = bill_settlements([invoice_id], kind=kind).get(str(invoice_id))
     return got['adjustments'] if got else []
 
 
-def guard_adjusted_invoice(old, *, billing, total=None, dealer_id=None):
+def guard_adjusted_invoice(old, *, billing, total=None, party_id=None, kind=INVOICE_KIND):
     """Refuse a change that leaves an applied advance with nowhere to sit: the bill cancelled,
     drafted or deleted, moved to another customer, or cut below the advance. Returns the amount
     applied (0 when there is none)."""
-    rows = invoice_adjustments(old.pk)
+    rows = invoice_adjustments(old.pk, kind)
     if not rows:
         return ZERO
     applied = sum((a for _, _, a in rows), ZERO)
@@ -175,7 +189,7 @@ def guard_adjusted_invoice(old, *, billing, total=None, dealer_id=None):
     why = None
     if not billing:
         why = 'it can’t be cancelled, drafted or deleted'
-    elif dealer_id is not None and str(dealer_id) != str(old.dealer_id):
+    elif party_id is not None and str(party_id) != str(old.dealer_id if kind == INVOICE_KIND else old.customer_id):
         why = 'its customer can’t be changed'
     elif total is not None and money(total) < applied:
         why = f'its total can’t go below {applied:,.2f}'

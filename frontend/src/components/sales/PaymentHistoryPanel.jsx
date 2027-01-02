@@ -106,6 +106,12 @@ export default function PaymentHistoryPanel({ invoiceId, invoiceRef = '', onChan
         </Box>
       </Stack>
 
+      {toAmount(s.advance_applied) > 0 && (
+        <Alert severity="info" sx={{ mb: 1.5 }}>
+          {money(s.advance_applied)} of Total Paid came from the customer's advance. It was received earlier, so it has no
+          payment row here. Undo it by reversing its adjustment voucher in Accounts.
+        </Alert>
+      )}
       {toAmount(s.without_receipt) !== 0 && (
         <Alert severity="info" sx={{ mb: 1.5 }}>
           {money(s.without_receipt)} of Total Paid was recorded on this bill before payments were kept one by one,

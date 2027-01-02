@@ -229,8 +229,10 @@ VOID_RECEIPT_STATUSES = ('CANCELLED', 'VOID', 'VOIDED', 'FAILED', 'REVERSED')
 
 def _collected_later_total(invoice_id):
     """Money collected against a bill after it was made (Payments tab / Record Payment): every
-    live receipt linked to it except the BILLING ones, which are already inside paid_amount."""
-    total = Decimal('0')
+    live receipt linked to it except the BILLING ones, which are already inside paid_amount, plus
+    the customer's advances applied to it."""
+    from apps.financial.customer_credits import applied_total
+    total = applied_total(invoice_id)
     for p in Payment.objects.filter(invoice_id=invoice_id).exclude(source=BILLING_SOURCE):
         if (p.status or '').upper() not in VOID_RECEIPT_STATUSES:
             total += p.amount or 0
@@ -260,6 +262,18 @@ def _shift_invoice_paid(invoice_id, delta):
         status=settle_payment_status(invoice.status, invoice.net_amount, paid),
         updated_at=timezone.now(),
     )
+
+
+def lock_receipt_customer(payment):
+    """The receipt's customer, locked: an advance can't be applied while its receipt changes."""
+    return Customer.all_objects.select_for_update().filter(pk=payment.customer_id).first() if payment.customer_id else None
+
+
+def keep_receipt_advance(customer, action):
+    """After a receipt changed: refuse when it held an advance already applied to a bill."""
+    from apps.financial.customer_credits import check_customer_credits
+    with accounting_refusals():
+        check_customer_credits(customer, action)
 
 
 def _looks_like_uuid(value):
@@ -1154,6 +1168,7 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         self._lock_for_change(instance, serializer.validated_data.get('document_type') or '')
         previous = self._lifecycle_snapshot(instance)
         previous_number = instance.invoice_number
+        was_customer = instance.customer_id
         self._validate_line_discounts()
         splits = self._payment_splits(serializer)
         banks, refs = self._payment_banks(splits)
@@ -1188,6 +1203,11 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
         if balance_total:
             extra['paid_amount'] = extra.get('paid_amount', Decimal(str(instance.paid_amount or 0))) + balance_total
         paid = extra.get('paid_amount', data.get('paid_amount', instance.paid_amount))
+        from apps.financial.customer_credits import applied_total
+        applied = applied_total(instance.pk)
+        if applied and Decimal(str(paid or 0)) < applied:
+            # A screen opened before the customer's advance went on the bill.
+            paid = extra['paid_amount'] = applied
         extra['status'] = settle_payment_status(
             data.get('status', instance.status), data.get('net_amount', instance.net_amount), paid
         )
@@ -1227,10 +1247,37 @@ class InvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScopedViewSetM
             sync_invoice_eye_test_fees(invoice)
         self._remember_order_number(invoice, previous[0], previous_number)
         self._after_save(invoice, previous=previous)
+        if applied:
+            self._keep_applied_advance(invoice, was_customer)
+        elif previous[1] == 'CANCELLED' and invoice.status != 'CANCELLED':
+            # A cancelled bill coming back takes its receipts back from the customer's advances.
+            from apps.financial.customer_credits import check_customer_credits
+            with accounting_refusals():
+                check_customer_credits(invoice.customer, f'Billing {invoice.invoice_number} again')
         self._prefetch_for_response(invoice)
+
+    @staticmethod
+    def _keep_applied_advance(invoice, customer_id):
+        from apps.financial.dealer_credits import guard_adjusted_invoice
+        from apps.financial.posting_rules import invoice_is_live
+        before = Invoice(pk=invoice.pk, customer_id=customer_id, invoice_number=invoice.invoice_number)
+        with accounting_refusals():
+            guard_adjusted_invoice(before, kind='invoice', billing=invoice_is_live(invoice),
+                                   total=invoice.net_amount, party_id=invoice.customer_id or '')
+
+    def retrieve(self, request, *args, **kwargs):
+        """+ collected_later: what Total Paid holds beyond the billing split. New Sale's edit mode
+        shows it as already received instead of putting it back into a pay-mode box, which would
+        save the same money a second time."""
+        response = super().retrieve(request, *args, **kwargs)
+        response.data = {**response.data, 'collected_later': str(_collected_later_total(response.data['id']).quantize(_CENT))}
+        return response
 
     @transaction.atomic
     def perform_destroy(self, instance):
+        from apps.financial.dealer_credits import guard_adjusted_invoice
+        with accounting_refusals():
+            guard_adjusted_invoice(instance, kind='invoice', billing=False)
         # A deleted bill's deferred eye test fees go back to pending for the next sale.
         sync_invoice_eye_test_fees(instance, released=True)
         super().perform_destroy(instance)
@@ -2051,7 +2098,11 @@ class PaymentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.Mode
             # refused the receipt. all_objects: a voided receipt still holds its number.
             if Payment.all_objects.filter(receipt_no=receipt_no).exists():
                 receipt_no = f"RCP-{uuid.uuid4().hex[:10].upper()}"
+        refund = (serializer.validated_data.get('amount') or 0) < 0
+        owner = lock_receipt_customer(Payment(customer=serializer.validated_data.get('customer'))) if refund else None
         payment = serializer.save(receipt_no=receipt_no, **self._branch_stamp_kwargs(serializer))
+        if refund:
+            keep_receipt_advance(owner, 'This refund')
         # Money collected against a bill raises that bill's Total Paid.
         _shift_invoice_paid(*_later_receipt_share(payment))
 
@@ -2075,7 +2126,9 @@ class PaymentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.Mode
                     'endpoint': f'/api/sales/payments/{inst.pk}/correct/',
                 })
         old_invoice, old_amount = _later_receipt_share(serializer.instance)
+        owner = lock_receipt_customer(inst)
         payment = serializer.save()
+        keep_receipt_advance(owner, f"Changing {inst.receipt_no or 'this receipt'}")
         new_invoice, new_amount = _later_receipt_share(payment)
         if old_invoice == new_invoice:
             _shift_invoice_paid(new_invoice, new_amount - old_amount)
@@ -2086,7 +2139,9 @@ class PaymentViewSet(ManagedDeleteMixin, BranchScopedViewSetMixin, viewsets.Mode
     @transaction.atomic
     def perform_destroy(self, instance):
         invoice_id, amount = _later_receipt_share(instance)
+        owner = lock_receipt_customer(instance)
         instance.delete()
+        keep_receipt_advance(owner, f"Deleting {instance.receipt_no or 'this receipt'}")
         _shift_invoice_paid(invoice_id, -amount)
 
     @action(detail=True, methods=['post'], url_path='correct')
@@ -2891,7 +2946,7 @@ class WholesaleInvoiceViewSet(ManagedDeleteMixin, EditApprovalMixin, BranchScope
             invoice = serializer.save()
             with accounting_refusals():
                 applied = guard_adjusted_invoice(old, billing=_invoice_bills(invoice), total=invoice.grand_total,
-                                                 dealer_id=invoice.dealer_id)
+                                                 party_id=invoice.dealer_id)
                 if applied:
                     # The screen may have loaded the bill before the advance went on it: what was
                     # paid stays as recorded, only the due follows the new total.

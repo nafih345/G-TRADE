@@ -729,6 +729,13 @@ def _check_credit_parties(entry):
     customers must still be covered."""
     from .dealer_credits import check_dealer_credits
     from .supplier_credits import check_supplier_credits
+    from .supplier_credits import credit_usage_of
+    # A receipt's own journal: reversing it would leave the advance it holds without its money.
+    kind = {'sales.payment': 'receipt', 'sales.wholesale_collection': 'collection'}.get(entry.source_key)
+    users = credit_usage_of(kind, entry.reference_id) if kind else []
+    if users:
+        raise AccountingError(f"Reversing {entry.entry_number} would undo an advance that {users[0][0]} has already "
+                              f"applied to bills. Reverse that adjustment first.")
     party = (entry.metadata or {}).get('party') or {}
     for kind, check in (('supplier', check_supplier_credits), ('dealer', check_dealer_credits)):
         model = _party_models()[kind]
@@ -752,8 +759,8 @@ def on_voucher_reversed(entry):
         # A credit adjustment moves nothing on the party's balance (net zero on its ledger):
         # reversing it simply re-opens its bills and frees its credits.
         if meta.get('credit_adjustment'):
-            from .dealer_credits import undo_invoice_allocations
-            undo_invoice_allocations(entry)
+            from .dealer_credits import move_bills_paid
+            move_bills_paid(meta.get('bill_allocations'), -1)
         return
     if party.get('kind') in ('customer', 'dealer'):
         # An Opening Entry receipt (RV journal): its bills re-open by themselves; the settlement

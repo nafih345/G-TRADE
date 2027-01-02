@@ -1035,6 +1035,9 @@ export default function NewSaleWizard({
   const [outRx, setOutRx] = useState('');
   
   const [multiPay, setMultiPay] = useState({ ...EMPTY_MULTI_PAY });
+  // Editing a saved bill: money it got after billing (later receipts, an applied advance). It has
+  // its own records, so it lowers the balance but never goes into a pay-mode box.
+  const [receivedLater, setReceivedLater] = useState(0);
   const [payBanks, setPayBanks] = useState({ ...EMPTY_PAY_BANKS });
   const [payRefs, setPayRefs] = useState({ ...EMPTY_PAY_REFS });
   // Cash marked Unpaid = no cash taken on this bill: the Cash box is ignored (kept, not wiped,
@@ -2053,7 +2056,7 @@ export default function NewSaleWizard({
     balanceDue,
     paidAmount: recordedPaidAmount,
     totalPaidAmount: recordedPaidAmount,
-    amountTendered: totalPaidAmount,
+    amountTendered: round2(totalPaidAmount + receivedLater),
     changeReturned: changeDue,
     paymentStatusLabel,
     paymentMode: paymentMethodLabel,
@@ -2158,6 +2161,7 @@ export default function NewSaleWizard({
     setBulkApplied(null);
     setOutRx('');
     setMultiPay({ ...EMPTY_MULTI_PAY });
+    setReceivedLater(0);
     setPayBanks({ ...EMPTY_PAY_BANKS });
     setPayRefs({ ...EMPTY_PAY_REFS });
     setCashStatus(CASH_PAID);
@@ -2386,10 +2390,12 @@ export default function NewSaleWizard({
 
     // Payment — the per-mode split saved against the bill (its billing receipts) when the
     // database has one, else this device's copy. Whatever was paid beyond that split (an old bill's
-    // separately typed "Advance", or a payment recorded since from the Orders tab) goes under the
-    // bill's own payment method, so the boxes always add up to what the bill says was paid.
+    // separately typed "Advance") goes under the bill's own payment method, so the boxes and what
+    // was received later always add up to what the bill says was paid.
+    const later = round2(Math.min(parseFloat(backend?.collected_later) || 0, parseFloat(backend?.paid_amount) || 0));
+    setReceivedLater(later);
     const paid = round2(backend
-      ? (parseFloat(backend.paid_amount) || 0)
+      ? (parseFloat(backend.paid_amount) || 0) - later
       : (parseFloat(local?.totalPaidAmount ?? local?.paidAmount) || 0));
     const dbSplit = backend?.payment_splits;
     const dbSplitTotal = dbSplit ? PAY_MODES.reduce((s, m) => s + payAmount(dbSplit[m.apiKey]), 0) : 0;
@@ -2812,7 +2818,7 @@ export default function NewSaleWizard({
   // While the Advance Paid box is being typed in, everything previews the split it will produce.
   const draftPay = advanceDraft === null ? multiPay : applyAdvanceTotal(multiPay, advanceDraft);
   const effectivePay = cashUnpaid ? { ...draftPay, cash: '' } : draftPay;
-  const paySettlement = settlePaySplit(effectivePay, netTotal);
+  const paySettlement = settlePaySplit(effectivePay, Math.max(0, round2(netTotal - receivedLater)));
   const commitAdvanceDraft = () => {
     if (advanceDraft === null) return;
     const draft = advanceDraft;
@@ -2822,13 +2828,13 @@ export default function NewSaleWizard({
   const totalPaidAmount = paySettlement.tendered;
   const changeDue = paySettlement.change;
   // Paid as recorded against the bill: the tendered sum less any change handed back.
-  const recordedPaidAmount = paySettlement.paid;
-  const balanceDue = round2(Math.max(0, netTotal - totalPaidAmount));
+  const recordedPaidAmount = round2(paySettlement.paid + receivedLater);
+  const balanceDue = round2(Math.max(0, netTotal - totalPaidAmount - receivedLater));
   const paymentMethodLabel = paySplitLabel(paySettlement.recorded) || paymentMode;
   // PAID once nothing is owed, PARTIAL while some money is in, UNPAID when nothing is.
   const paymentStatusLabel = balanceDue <= 0.009
     ? 'PAID'
-    : (totalPaidAmount > 0 ? 'PARTIALLY PAID' : 'UNPAID');
+    : (recordedPaidAmount > 0 ? 'PARTIALLY PAID' : 'UNPAID');
 
   const completeLabel = editingDoc
     ? (docType === 'Order' ? 'Update Spectacle Order' : docType === 'Quotation' ? 'Update Quotation' : 'Update Tax Invoice')
@@ -2918,7 +2924,7 @@ export default function NewSaleWizard({
         .map(m => `${m.label} ${formatCurrency(paySettlement.recorded[m.key])}`)
         .join(' + ') || 'no payment';
       const ok = window.confirm(
-        `Total Paid ${formatCurrency(totalPaidAmount)} is more than the Net Payable ${formatCurrency(round2(netTotal))}.\n\n` +
+        `Total Paid ${formatCurrency(round2(totalPaidAmount + receivedLater))} is more than the Net Payable ${formatCurrency(round2(netTotal))}.\n\n` +
         `OK: return ${formatCurrency(changeDue)} to the customer as change / refund, and record ${kept} against this bill.\n` +
         'Cancel: go back and correct the amounts.'
       );
@@ -3168,7 +3174,7 @@ export default function NewSaleWizard({
     // A settled order's bill shows the advance plus the balance just collected (the server's
     // Total Paid when it sent one back).
     let paidOut = { paid: recordedPaidAmount, balance: balanceDue, status: paymentStatusLabel,
-      method: paymentMethodLabel, multiPay: paySettlement.recorded, tendered: totalPaidAmount, change: changeDue };
+      method: paymentMethodLabel, multiPay: paySettlement.recorded, tendered: round2(totalPaidAmount + receivedLater), change: changeDue };
     if (settle) {
       const paid = round2(Number.isFinite(serverPaid) ? serverPaid : recordedPaidAmount + settle.collected);
       const multi = { ...paySettlement.recorded };
@@ -5119,6 +5125,11 @@ export default function NewSaleWizard({
                       </Tooltip>
                     </Grid>
 
+                    {receivedLater > 0 && (<>
+                    <Grid item xs={6}><Typography variant="caption" color="text.secondary" fontWeight={700} title="Received after this bill was made: later payments and advances applied to it">Received later</Typography></Grid>
+                    <Grid item xs={6}><Typography variant="body2" fontWeight={800} color="success.main" align="right" data-summary="received-later">{billFigure(receivedLater)}</Typography></Grid>
+                    </>)}
+
                     <Grid item xs={6}><Typography variant="caption" fontWeight={900} color="error.main">Balance Due</Typography></Grid>
                     <Grid item xs={6}><Typography variant="body2" fontWeight={900} color="error.main" align="right" data-summary="balance-due">{billFigure(balanceDue)}</Typography></Grid>
                   </Grid>
@@ -5215,7 +5226,7 @@ export default function NewSaleWizard({
                   <Box sx={{ px: 1 }}>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <Typography variant="caption" fontWeight={900}>Total Paid:</Typography>
-                      <Typography variant="subtitle1" fontWeight={900} color="success.main">{billFigure(totalPaidAmount)}</Typography>
+                      <Typography variant="subtitle1" fontWeight={900} color="success.main">{billFigure(round2(totalPaidAmount + receivedLater))}</Typography>
                     </Box>
                     {changeDue > 0.009 ? (
                       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

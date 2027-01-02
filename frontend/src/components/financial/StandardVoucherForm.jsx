@@ -969,7 +969,7 @@ export default function StandardVoucherForm({ voucherType, accounts, cashOrBankA
           </Box>
           <Box sx={{ height: 4 }}>{billsLoading && <LinearProgress />}</Box>
           {billsError && <Alert severity="error" sx={{ m: 2 }}>{billsError}</Alert>}
-          {partyCredits.map(c => (c.party.kind === 'dealer' ? (
+          {partyCredits.map(c => (c.party.kind !== 'supplier' ? (
             <Alert key={c.party.id} severity="info" sx={{ mx: 2, mt: 1 }}
               action={<Button size="small" variant="outlined" disabled={locked} onClick={() => setAdjustFor(c.party)}>Apply Advance</Button>}>
               <b>{c.party.name}</b> has paid <b>{money(c.available)}</b> in advance. Apply it to these bills before taking more money.

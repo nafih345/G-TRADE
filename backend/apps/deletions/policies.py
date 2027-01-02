@@ -186,6 +186,10 @@ class RetailDocumentPolicy(Policy):
         for r in SalesReturn.objects.filter(original_invoice_id=obj.pk).exclude(status='CANCELLED')[:20]:
             deps.append(dep('Sales Return', f'{r.return_number} ({money(r.total_amount)})', True,
                             'Cancel this return first in Sales → Sales Return.'))
+        from apps.financial.customer_credits import applied_advances
+        for number, _day, amount in applied_advances(obj.pk)[:20]:
+            deps.append(dep('Advance applied', f'{number} ({money(amount)})', True,
+                            'Reverse that adjustment voucher in Accounts first.'))
         receipts = self._live_receipts(obj)
         for p in receipts:
             if self._is_voucher_receipt(p):
@@ -298,6 +302,10 @@ class SalesReceiptPolicy(Policy):
         if (obj.notes or '').startswith('Receipt Voucher'):
             deps.append(dep('Receipt Voucher', obj.notes.split(' · ')[0], True,
                             'Reverse the receipt voucher in Accounts instead.'))
+        from apps.financial.supplier_credits import credit_usage_of
+        for number, amount in credit_usage_of('receipt', obj.pk)[:20]:
+            deps.append(dep('Advance applied', f'{number} ({money(amount)})', True,
+                            'This money is already applied to a bill. Reverse that adjustment voucher first.'))
         return deps
 
     def effects(self, obj, state, action):

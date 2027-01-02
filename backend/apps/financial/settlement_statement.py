@@ -247,6 +247,7 @@ def _entry(date, kind, number, description, bill=ZERO, paid=ZERO, *, ref='', set
 
 def _customer_entries(party_id, branch_ids):
     from apps.sales.models import Invoice, Payment
+    from .supplier_credits import bill_settlements
     invoices = Invoice.objects.filter(customer_id=party_id) \
         .filter(Q(document_type='INVOICE') | Q(document_type='') | Q(document_type__isnull=True)) \
         .exclude(status__in=('DRAFT', 'CANCELLED'))
@@ -264,6 +265,11 @@ def _customer_entries(party_id, branch_ids):
             settled_by.setdefault(p.invoice_id, []).append(
                 {'number': base_number(p.receipt_no), 'receipt': p.receipt_no or '', 'date': _d(p.payment_date),
                  'amount': _s(p.amount)})
+    applied = bill_settlements(inv_ids, kind='invoice')
+    for i in invoices:
+        for number, day, amount in (applied.get(str(i.pk)) or {}).get('adjustments', []):
+            settled_by.setdefault(i.pk, []).append(
+                {'number': number, 'receipt': number, 'date': _d(day), 'amount': _s(amount), 'kind': 'advance'})
     entries = [_entry(_d(i.invoice_date), 'BILL', i.invoice_number, 'Sales Invoice', bill=i.net_amount,
                       settled_by=settled_by.get(i.pk), created=_d(i.created_at), bill_id=str(i.pk)) for i in invoices]
     # BR- receipts of one settlement are one voucher on the statement.

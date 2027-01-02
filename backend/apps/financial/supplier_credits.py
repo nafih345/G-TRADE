@@ -27,7 +27,8 @@ supplier's balance does not move), whose metadata names both sides:
     credit_allocations [{kind, id, number, amount}]  -> uses up those credits
 
 Wholesale customers' advances (dealer_credits.py) are applied to their bills by the same voucher on
-the customer's receivable, with party kind 'dealer'.
+the customer's receivable, with party kind 'dealer'; a retail customer's (customer_credits.py) by one
+from Customer Advances to the receivable, with party kind 'customer'.
 
 Reversing it puts both back. A credit that an adjustment uses cannot be undone or shrunk (its
 voucher reversed, its return cancelled, a payment reversed so a return's spare credit falls back
@@ -44,7 +45,7 @@ from .models import JournalEntry
 from .services import AccountingError, audit, create_journal, money
 
 ZERO = Decimal('0.00')
-CREDIT_KINDS = ('purchase_return', 'voucher', 'collection')
+CREDIT_KINDS = ('purchase_return', 'voucher', 'collection', 'receipt')
 ADJUSTMENT_REFERENCE_TYPE = 'CREDIT_ADJUSTMENT'
 # Manual journals whose supplier lines are accounted elsewhere (opening balances / entries).
 _NOT_CREDIT_EVENTS = ('opening_entry', 'opening_balance')
@@ -298,7 +299,7 @@ class CreditPickSerializer(serializers.Serializer):
 
 
 class CreditAdjustmentSerializer(serializers.Serializer):
-    party_kind = serializers.ChoiceField(choices=('supplier', 'dealer'), required=False, default='supplier')
+    party_kind = serializers.ChoiceField(choices=('supplier', 'dealer', 'customer'), required=False, default='supplier')
     party = serializers.UUIDField()
     date = serializers.DateField()
     narration = serializers.CharField(required=False, allow_blank=True, default='', max_length=500)
@@ -330,7 +331,7 @@ class CreditAdjustmentSerializer(serializers.Serializer):
 def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
     """Apply a supplier's credits / a wholesale customer's advances to their open bills.
     Returns (journal, created)."""
-    from . import dealer_credits
+    from . import customer_credits, dealer_credits
     from .settlements import _checked_bills, _party_models, _party_row, dealer_receivable, supplier_payable
 
     key = data['idempotency_key'].strip()[:100]
@@ -338,13 +339,13 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
     if existing:
         return existing, False
     kind = data.get('party_kind') or 'supplier'
-    dealer = kind == 'dealer'
+    dealer, customer = kind == 'dealer', kind != 'supplier'
     model = _party_models()[kind]
-    party = model.objects.select_related('ledger_account').filter(pk=data['party']).first()
+    party = model.objects.filter(pk=data['party']).first()
     if party is None:
-        raise AccountingError(f"That {'customer' if dealer else 'supplier'} was not found.")
+        raise AccountingError(f"That {'customer' if customer else 'supplier'} was not found.")
     who = _party_row(kind, party)
-    word = 'advance' if dealer else 'credit'
+    word = 'advance' if customer else 'credit'
 
     with transaction.atomic():
         # One adjustment / payment of this party at a time: dues and credits are recomputed
@@ -357,12 +358,16 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
         if dealer and dealer_credits.held_bill_ids([b['id'] for b in bills.values() if b['kind'] == dealer_credits.INVOICE_KIND]):
             raise AccountingError('One of the selected bills is waiting for delivery and is not in Accounts yet. '
                                   'Mark it Delivered first.')
-        credits = dealer_credits.dealer_credits if dealer else supplier_credits
+        credits = {'dealer': dealer_credits.dealer_credits, 'customer': customer_credits.customer_credits}.get(
+            kind, supplier_credits)
         available = {(c['kind'], c['id']): c for c in credits(party, branch_ids=branch_ids)}
-        account = dealer_receivable(party) if dealer else supplier_payable(party)
+        if kind == 'customer':  # each receipt's own Customer Advances account
+            sources_at = customer_credits.advance_accounts([c['id'] for c in data['credits']])
+        else:
+            sources_at = defaultdict(lambda: dealer_receivable(party) if dealer else supplier_payable(party))
         # What uses the credit up / what settles the bill: a receivable is debited / credited,
         # a payable the other way round.
-        use, settle = ('debit', 'credit') if dealer else ('credit', 'debit')
+        use, settle = ('debit', 'credit') if customer else ('credit', 'debit')
         lines, bill_allocs, credit_allocs = [], [], []
         for c in data['credits']:
             credit = available.get((c['kind'], str(c['id'])))
@@ -374,7 +379,7 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
                                       f"{word} ₹{credit['available']:,.2f}.")
             credit_allocs.append({'kind': c['kind'], 'id': str(c['id']), 'number': credit['number'],
                                   'amount': str(c['amount'])})
-            lines.append({'account': account, 'debit': ZERO, 'credit': ZERO, use: c['amount'],
+            lines.append({'account': sources_at[str(c['id'])], 'debit': ZERO, 'credit': ZERO, use: c['amount'],
                           'memo': f"{word.capitalize()} from {credit['number']} adjusted"[:255]})
         sources = ', '.join(c['number'] for c in credit_allocs)
         for a in data['allocations']:
@@ -398,11 +403,9 @@ def post_credit_adjustment(data, user=None, branch=None, branch_ids=None):
             )
         except IntegrityError:  # same key saved concurrently
             return JournalEntry.all_objects.get(idempotency_key=key), False
-        for b in bill_allocs:
-            if b['kind'] == dealer_credits.INVOICE_KIND:
-                dealer_credits.shift_wholesale_paid(b['id'], money(b['amount']))
+        dealer_credits.move_bills_paid(bill_allocs, 1)
     audit('CREDIT_ADJUSTED', 'journal', entry.pk,
-          f"{entry.entry_number} {'customer' if dealer else 'supplier'} {who['name']}: ₹{total} of {sources} adjusted against "
+          f"{entry.entry_number} {'customer' if customer else 'supplier'} {who['name']}: ₹{total} of {sources} adjusted against "
           f"{', '.join(b['number'] for b in bill_allocs)}", user=user,
           after={'bill_allocations': bill_allocs, 'credit_allocations': credit_allocs})
     return entry, True

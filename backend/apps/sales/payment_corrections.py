@@ -230,6 +230,8 @@ def payment_history(invoice, user=None, include_cancelled=False):
         count += 1
         if p.source == 'BILLING':
             advance += amt
+    from apps.financial.customer_credits import applied_total
+    applied = money(applied_total(invoice.pk))
     net = money(invoice.net_amount)
     paid = money(invoice.paid_amount)
     direct = bool(user is not None and getattr(user, 'is_authenticated', False) and can_edit_directly(user, 'sales'))
@@ -253,7 +255,9 @@ def payment_history(invoice, user=None, include_cancelled=False):
             'bank': str(by_mode['bank']), 'other': str(by_mode['cheque'] + by_mode['other']),
             # Total Paid recorded on older bills without a matching receipt (before receipts were
             # kept per payment). Shown, never guessed into a pay mode.
-            'without_receipt': str(paid - received) if paid != received else '0.00',
+            'without_receipt': str(paid - received - applied) if paid != received + applied else '0.00',
+            # Money from the customer's earlier advance, applied by a Journal Voucher.
+            'advance_applied': str(applied),
         },
         'permissions': {
             'can_view_history': True,
@@ -325,7 +329,7 @@ def correct_payment(request, payment_id, data):
     """Correct one saved receipt in place. Returns (payment, correction or None)."""
     from apps.authentication.edit_permissions import require_clearance, complete
     from apps.financial.services import audit
-    from .views import _shift_invoice_paid
+    from .views import _shift_invoice_paid, keep_receipt_advance, lock_receipt_customer
 
     payment = Payment.all_objects.select_for_update().filter(pk=payment_id).first()
     if payment is None or payment.is_deleted:
@@ -396,7 +400,9 @@ def correct_payment(request, payment_id, data):
     user = request.user if getattr(request.user, 'is_authenticated', False) else None
     if user is not None:
         payment.updated_by = user
+    owner = lock_receipt_customer(payment)
     payment.save()
+    keep_receipt_advance(owner, f"Changing {payment.receipt_no or 'this receipt'}")
 
     if 'amount' in changed:
         # Every live receipt (BILLING or later) is inside the bill's Total Paid.

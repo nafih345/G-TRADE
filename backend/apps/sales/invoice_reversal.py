@@ -120,6 +120,11 @@ def blockers(invoice):
     for r in SalesReturn.objects.filter(original_invoice_id=invoice.pk).exclude(status='CANCELLED')[:5]:
         no('has_return', f'Sales return {r.return_number} was made against this invoice. Cancel it first in Sales → Sales Return.')
 
+    from apps.financial.customer_credits import applied_advances
+    for number, _day, amount in applied_advances(invoice.pk)[:5]:
+        no('advance_applied', f"{amount} of the customer's advance was applied to this invoice by {number}. "
+                              'Reverse that voucher in Accounts first.')
+
     period = closed_period_for(invoice.invoice_date)
     if period:
         no('period_closed', f"The invoice date is in the closed accounting period '{period.name}'. An authorised user must "
